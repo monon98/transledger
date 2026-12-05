@@ -1,8 +1,9 @@
 /**
- * 守护进程 HTTP/WebSocket 路由注册：任务、节点、术语、审计、日志、调试、鉴权相关路由。
+ * 守护进程 HTTP/WebSocket 路由注册：任务、节点、术语、审计、日志、调试、鉴权、代理相关路由。
  */
 
 import Fastify from 'fastify';
+import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 
 export interface RouteContext {
   broadcast: (msg: any) => void;
@@ -20,6 +21,28 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const data = JSON.stringify(msg);
     for (const s of wsClients) { try { s.send(data); } catch {} }
   };
+
+  // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取
+  const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
+  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints }));
+  app.post('/proxy/enabled', async (req: any) => {
+    const body = req.body as any;
+    proxyPool.enabled = !!body?.enabled;
+    return { enabled: proxyPool.enabled };
+  });
+  app.post('/proxy/import', async (req: any) => {
+    const body = req.body as any;
+    const n = proxyPool.importFromClashYaml(body?.yaml ?? '');
+    return { imported: n, total: proxyPool.endpoints.length };
+  });
+  app.post('/proxy/health', async () => {
+    await proxyPool.healthCheck();
+    return { endpoints: proxyPool.endpoints };
+  });
+  app.post('/proxy/pick', async () => {
+    const ep = proxyPool.pick();
+    return { endpoint: ep ?? null };
+  });
 
   app.register(async (fastify: any) => {
     fastify.get('/ws', { websocket: true }, (conn: any) => {

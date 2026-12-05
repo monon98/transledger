@@ -34,6 +34,7 @@
   <a href="#/audit" data-route="audit">审计</a>
   <a href="#/logs" data-route="logs">日志</a>
   <a href="#/debug" data-route="debug">调试</a>
+  <a href="#/proxy" data-route="proxy">代理</a>
 </nav>
 <main>
   <div id="view-tasks" class="view">
@@ -79,10 +80,26 @@
       </div>
     </section>
   </div>
+  <div id="view-proxy" class="view">
+    <section>
+      <h2>代理池（多 IP / Clash 订阅）</h2>
+      <div class="row">
+        <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
+        <button id="proxyHealthBtn">健康检查</button>
+      </div>
+      <p>导入 Clash 订阅 YAML：</p>
+      <textarea id="proxyYaml" rows="6" style="width:100%;font-family:monospace;font-size:12px;"></textarea>
+      <div class="row" style="margin-top:8px;">
+        <button id="proxyImportBtn">导入</button>
+        <span id="proxyStatus" class="badge">-</span>
+      </div>
+      <table style="margin-top:12px;"><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>健康</th><th>失败次数</th></tr></thead><tbody id="proxyBody"></tbody></table>
+    </section>
+  </div>
 </main>
 
 <script>
-const routes = ['tasks','nodes','terms','audit','logs','debug'];
+const routes = ['tasks','nodes','terms','audit','logs','debug','proxy'];
 
 function currentRoute() {
   const h = location.hash.replace(/^#\/?/, '');
@@ -204,8 +221,36 @@ async function loadDebug() {
   }
 }
 
+async function loadProxy() {
+  const p = await api('/proxy').catch(() => ({ enabled: false, endpoints: [] }));
+  document.getElementById('proxyToggle').checked = !!p.enabled;
+  const tbody = document.getElementById('proxyBody');
+  tbody.innerHTML = '';
+  (p.endpoints || []).forEach(e => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.failCount}</td>`;
+    tbody.appendChild(tr);
+  });
+  document.getElementById('proxyStatus').textContent = `共 ${ (p.endpoints||[]).length } 个端点`;
+}
+
+document.getElementById('proxyToggle').addEventListener('change', async (e) => {
+  await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) }).catch(()=>{});
+  loadProxy();
+});
+document.getElementById('proxyImportBtn').addEventListener('click', async () => {
+  const yaml = document.getElementById('proxyYaml').value;
+  const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) }).catch(()=>null);
+  if (r) document.getElementById('proxyStatus').textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+  loadProxy();
+});
+document.getElementById('proxyHealthBtn').addEventListener('click', async () => {
+  await api('/proxy/health', { method: 'POST' }).catch(()=>{});
+  loadProxy();
+});
+
 async function loadAll() {
-  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug()]);
+  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy()]);
 }
 
 document.getElementById('createTaskBtn').addEventListener('click', async () => {
