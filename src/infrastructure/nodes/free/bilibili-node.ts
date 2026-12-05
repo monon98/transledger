@@ -3,6 +3,7 @@
  */
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
+import { proxyFetch } from '../../proxy/proxy-fetch.js';
 
 /** Bilibili 翻译节点。 */
 export class BilibiliNode implements TranslationNode {
@@ -19,7 +20,7 @@ export class BilibiliNode implements TranslationNode {
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     // Bilibili index-translate 为聊天模型，仅作回退
     try {
-      const res = await fetch('https://api.bilibili.com/x/web-interface/zone', { method: 'GET' });
+      const res = await proxyFetch('https://api.bilibili.com/x/web-interface/zone', { method: 'GET' });
       return { text: req.text, ok: res.ok };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }

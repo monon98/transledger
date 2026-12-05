@@ -3,6 +3,7 @@
  */
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
+import { proxyFetch } from '../../proxy/proxy-fetch.js';
 
 /** Bing 翻译节点。 */
 export class BingNode implements TranslationNode {
@@ -19,7 +20,7 @@ export class BingNode implements TranslationNode {
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
       const url = `https://www.bing.com/ttranslatev3?isVertical=1&IG=abc&IID=def`;
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `fromLang=auto&to=${req.targetLang}&text=${encodeURIComponent(req.text)}` });
+      const res = await proxyFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `fromLang=auto&to=${req.targetLang}&text=${encodeURIComponent(req.text)}` });
       return { text: req.text, ok: res.ok };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }

@@ -3,6 +3,7 @@
  */
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
+import { proxyFetch } from '../../proxy/proxy-fetch.js';
 
 /** Lingvanex 翻译节点。 */
 export class LingvanexNode implements TranslationNode {
@@ -18,7 +19,7 @@ export class LingvanexNode implements TranslationNode {
    */
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
-      const res = await fetch('https://api-b2b.backenster.com/b1/api/v3/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'api', text: req.text, to: req.targetLang, from: 'auto' }) });
+      const res = await proxyFetch('https://api-b2b.backenster.com/b1/api/v3/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'api', text: req.text, to: req.targetLang, from: 'auto' }) });
       const data = await res.json() as any;
       return { text: data?.result ?? req.text, ok: res.ok };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }

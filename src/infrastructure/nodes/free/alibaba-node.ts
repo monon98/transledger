@@ -3,6 +3,7 @@
  */
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
+import { proxyFetch } from '../../proxy/proxy-fetch.js';
 
 /** 阿里翻译免费节点。 */
 export class AlibabaNode implements TranslationNode {
@@ -18,7 +19,7 @@ export class AlibabaNode implements TranslationNode {
    */
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
-      const res = await fetch('https://translate.alibaba.com/api/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceText: req.text, sourceLanguage: 'auto', targetLanguage: req.targetLang }) });
+      const res = await proxyFetch('https://translate.alibaba.com/api/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceText: req.text, sourceLanguage: 'auto', targetLanguage: req.targetLang }) });
       const data = await res.json() as any;
       return { text: data?.translatedText ?? req.text, ok: res.ok };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }

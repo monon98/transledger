@@ -3,6 +3,7 @@
  */
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
+import { proxyFetch } from '../../proxy/proxy-fetch.js';
 
 /** MyMemory 翻译节点。 */
 export class MyMemoryNode implements TranslationNode {
@@ -19,7 +20,7 @@ export class MyMemoryNode implements TranslationNode {
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
       const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(req.text)}&langpair=auto|${req.targetLang}`;
-      const res = await fetch(url);
+      const res = await proxyFetch(url);
       const data = await res.json() as any;
       return { text: data?.responseData?.translatedText ?? '', ok: res.ok };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
