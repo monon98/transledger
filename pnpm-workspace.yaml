@@ -1,2 +1,3 @@
+dangerouslyAllowAllBuilds: true
 onlyBuiltDependencies:
-  - better-sqlite3
+  - esbuild
