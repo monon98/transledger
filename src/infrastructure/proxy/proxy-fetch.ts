@@ -35,5 +35,7 @@ export async function proxyFetch(input: any, init?: RequestInit): Promise<Respon
   const agent = ep.protocol === 'socks5'
     ? new SocksProxyAgent(proxyUrl)
     : new HttpsProxyAgent(proxyUrl);
+  const urlStr = typeof input === 'string' ? input : (input as any)?.url ?? String(input);
+  try { (await import('node:fs')).appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
   return fetch(input, { ...init, agent } as any);
 }

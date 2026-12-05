@@ -4,7 +4,7 @@
 
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
 
@@ -14,9 +14,13 @@ import { registerRoutes } from './routes.js';
  * @returns Fastify 实例。
  */
 export async function buildServer(dbPath: string) {
+  mkdirSync('data', { recursive: true });
+  const logPath = process.env.LOG_PATH ?? 'data/daemon.log';
   const app = Fastify({ logger: false });
   await app.register(websocket);
   const storage = createStorage(dbPath);
+  const log = (msg: string) => { try { appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`); } catch {} };
+  log('daemon starting');
 
   const tokens = new Set<string>();
   const authEnabled = process.env.AUTH_ENABLED === 'true';
@@ -74,6 +78,7 @@ if (isMain) {
   buildServer(process.env.DB_PATH ?? 'data/translate.sqlite').then(app => {
     app.listen({ port, host: '0.0.0.0' }).then(() => {
       console.log(`daemon listening on ${port}; UI at http://localhost:${port}/ui`);
+      try { appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[${new Date().toISOString()}] daemon listening on ${port}\n`); } catch {}
     });
     // 优雅停机：SIGTERM/SIGINT → 完成当前批次 → checkpoint → 退出
     const shutdown = async (signal: string) => {
