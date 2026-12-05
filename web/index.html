@@ -63,6 +63,9 @@
   <div id="view-terms" class="view">
     <section>
       <h2>术语管理（可标记是否需重新翻译）</h2>
+      <div class="row">
+        <label>范围 <select id="termScopeSelect"><option value="all">全部</option><option value="global">全局</option></select></label>
+      </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>范围</th><th>需重译</th></tr></thead><tbody id="glossaryBody"></tbody></table>
     </section>
   </div>
@@ -71,9 +74,10 @@
       <h2>检查翻译（可标记需重新翻译）</h2>
       <div class="row">
         <label>任务 <select id="reviewTaskSelect"></select></label>
+        <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="done">已翻译</option><option value="pending">未翻译</option></select></label>
         <button id="reviewLoadBtn">加载</button>
       </div>
-      <table><thead><tr><th>任务</th><th>序号</th><th>译文</th><th>节点</th><th>状态</th><th>需重译</th></tr></thead><tbody id="reviewBody"></tbody></table>
+      <table><thead><tr><th>任务</th><th>序号</th><th>译文</th><th>节点</th><th>状态</th><th>需重译</th><th>操作</th></tr></thead><tbody id="reviewBody"></tbody></table>
     </section>
   </div>
   <div id="view-audit" class="view">
@@ -133,6 +137,7 @@
 
 <script>
 const routes = ['tasks','nodes','terms','review','audit','logs','debug','proxy'];
+let termScopeFilter = 'all';
 
 function currentRoute() {
   const h = location.hash.replace(/^#\/?/, '');
@@ -208,6 +213,8 @@ async function loadTasks() {
         <button data-action="resume" data-id="${t.id}">恢复</button>
         <button data-action="cancel" data-id="${t.id}">取消</button>
         <button data-action="delete" data-id="${t.id}">删除(导出)</button>
+         <button data-action="terms" data-id="${t.id}">术语</button>
+         <button data-action="review" data-id="${t.id}">检查翻译</button>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -215,7 +222,9 @@ async function loadTasks() {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.id;
       const action = btn.dataset.action;
-      if (action === 'delete' && !confirm('删除任务将强制导出已翻译文件，确认？')) return;
+      if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
+       if (action === 'review') { location.hash = '#/review'; document.getElementById('reviewTaskSelect').value = id; loadReview(); return; }
+       if (action === 'delete' && !confirm('删除任务将强制导出已翻译文件，确认？')) return;
       const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
       const method = action === 'delete' ? 'DELETE' : 'POST';
       await api(path, { method }).catch(()=>{});
@@ -225,10 +234,24 @@ async function loadTasks() {
 }
 
 async function loadGlossary() {
+  const sel = document.getElementById('termScopeSelect');
+  const tasks = await api('/tasks').catch(() => []);
+  // populate options (keep current selection)
+  const cur = sel.value || termScopeFilter;
+  const opts = ['<option value="all">全部</option>', '<option value="global">全局</option>'];
+  (Array.isArray(tasks) ? tasks : []).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
+  sel.innerHTML = opts.join('');
+  if (cur) sel.value = cur;
+  if (sel.value) termScopeFilter = sel.value;
+
   const g = await api('/glossary').catch(() => []);
   const tbody = document.getElementById('glossaryBody');
   tbody.innerHTML = '';
-  (Array.isArray(g) ? g : []).forEach(x => {
+  (Array.isArray(g) ? g : []).filter(x => {
+    if (termScopeFilter === 'all') return true;
+    if (termScopeFilter === 'global') return !x.task_id;
+    return x.task_id === termScopeFilter;
+  }).forEach(x => {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${x.term}</td><td>${x.kind}</td><td>${x.target || '-'}</td>
       <td>${x.task_id ? ('任务 ' + x.task_id) : '全局'}</td>
@@ -242,6 +265,7 @@ async function loadGlossary() {
     });
   });
 }
+document.getElementById('termScopeSelect').addEventListener('change', (e) => { termScopeFilter = e.target.value; loadGlossary(); });
 
 async function loadAudit() {
   const a = await api('/audit').catch(() => []);
@@ -441,13 +465,19 @@ async function loadReview() {
   });
   if (cur) sel.value = cur;
   const tid = sel.value;
+  const statusFilter = document.getElementById('reviewStatusFilter').value;
   const rows = await api('/ledger' + (tid ? '?taskId=' + encodeURIComponent(tid) : '')).catch(() => []);
   const tbody = document.getElementById('reviewBody');
   tbody.innerHTML = '';
-  (Array.isArray(rows) ? rows : []).forEach(r => {
+  (Array.isArray(rows) ? rows : []).filter(r => {
+    if (statusFilter === 'done') return !!r.ok && r.target;
+    if (statusFilter === 'pending') return !r.ok || !r.target;
+    return true;
+  }).forEach(r => {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td>${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${r.ok ? '✓' : (r.error ? '✗' : '-')}</td>
-      <td><input type="checkbox" ${r.retranslate ? 'checked' : ''} data-task="${r.task_id}" data-idx="${r.idx}"/></td>`;
+      <td><input type="checkbox" ${r.retranslate ? 'checked' : ''} data-task="${r.task_id}" data-idx="${r.idx}"/></td>
+      <td><button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}">置为可翻译</button></td>`;
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll('input[type=checkbox]').forEach(cb => {
@@ -457,8 +487,17 @@ async function loadReview() {
       await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: e.target.checked }) }).catch(()=>{});
     });
   });
+  tbody.querySelectorAll('button[data-action=mark]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) }).catch(()=>{});
+      loadReview();
+    });
+  });
 }
 document.getElementById('reviewLoadBtn').addEventListener('click', loadReview);
+document.getElementById('reviewStatusFilter').addEventListener('change', loadReview);
 async function loadAll() {
   await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy(), loadReview()]);
 }
