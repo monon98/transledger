@@ -39,9 +39,16 @@ export default function App() {
       <section>
         <h2>任务列表</h2>
         <button onClick={createTask}>创建示例任务</button>
-        <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th></tr></thead>
+        <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
         <tbody>{tasks.map((t: any) => (
-          <tr key={t.id}><td>{t.id}</td><td>{t.profile}</td><td>{t.status}</td><td>{new Date(t.created_at).toLocaleString()}</td></tr>
+          <tr key={t.id}>
+            <td>{t.id}</td><td>{t.profile}</td><td>{t.status}</td><td>{new Date(t.created_at).toLocaleString()}</td>
+            <td>
+              <button onClick={async () => { await fetch(`/tasks/${t.id}/pause`, { method: 'POST' }); load(); }}>暂停</button>
+              <button onClick={async () => { await fetch(`/tasks/${t.id}/resume`, { method: 'POST' }); load(); }}>恢复</button>
+              <button onClick={async () => { await fetch(`/tasks/${t.id}/cancel`, { method: 'POST' }); load(); }}>取消</button>
+            </td>
+          </tr>
         ))}</tbody></table>
       </section>
       <section>

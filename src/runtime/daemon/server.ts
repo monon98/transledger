@@ -124,6 +124,15 @@ export async function buildServer(dbPath: string) {
   });
 
   app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
+  for (const action of ['pause', 'resume', 'cancel']) {
+    app.post(`/tasks/:id/${action}`, async (req) => {
+      const { id } = req.params as any;
+      const status = action === 'pause' ? 'paused' : action === 'cancel' ? 'cancelled' : 'running';
+      storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(status, Date.now(), id);
+      broadcast({ type: `task-${action}`, id });
+      return { ok: true };
+    });
+  }
   app.post('/tasks', async (req) => {
     const body = req.body as any;
     const id = `task-${Date.now()}`;
