@@ -115,6 +115,13 @@ export async function buildServer(dbPath: string) {
 
   app.get('/health', async () => ({ ok: true }));
   app.get('/ui', async (_req, reply) => { reply.type('text/html').send(UI_HTML); });
+  app.get('/app', async (_req, reply) => {
+    try {
+      const fs = await import('node:fs');
+      const html = fs.readFileSync('dist-web/index.html', 'utf8');
+      reply.type('text/html').send(html);
+    } catch { reply.code(404).send({ error: 'web app not built; run pnpm build:web' }); }
+  });
 
   app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
   app.post('/tasks', async (req) => {
