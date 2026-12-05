@@ -41,6 +41,7 @@
   <button onclick="location.reload()">刷新页面</button>
   <button onclick="document.getElementById('wsBanner').style.display='none'">忽略</button>
 </div>
+<div id="toast" style="display:none;position:fixed;top:16px;right:16px;padding:10px 16px;border-radius:6px;color:#fff;z-index:9999;box-shadow:0 2px 8px rgba(0,0,0,.2);"></div>
 <main>
   <div id="view-tasks" class="view">
     <section>
@@ -136,6 +137,14 @@ async function api(path, opts) {
   if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
   const ct = r.headers.get('content-type') || '';
   return ct.includes('json') ? r.json() : r.text();
+}
+function showToast(msg, type) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.background = type === 'error' ? '#dc2626' : '#16a34a';
+  t.style.display = 'block';
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = 'none'; }, 3000);
 }
 
 async function loadNodes() {
@@ -252,15 +261,17 @@ async function loadProxy() {
 document.getElementById('proxyImportUrlBtn').addEventListener('click', async () => {
   const url = document.getElementById('proxyUrl').value.trim();
   const status = document.getElementById('proxyStatus');
-  if (!url) { status.textContent = '请输入订阅 URL'; return; }
+  if (!url) { status.textContent = '请输入订阅 URL'; showToast('请输入订阅 URL', 'error'); return; }
   status.textContent = '导入中…';
   try {
     const r = await api('/proxy/import-url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
     if (r.error) throw new Error(r.error);
     status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`导入 ${r.imported} 个节点`, 'ok');
     await loadProxy();
   } catch (e) {
     status.textContent = '导入失败：' + e.message;
+    showToast('导入失败：' + e.message, 'error');
   }
 });
 document.getElementById('proxyRefreshBtn').addEventListener('click', async () => {
@@ -270,9 +281,11 @@ document.getElementById('proxyRefreshBtn').addEventListener('click', async () =>
     const r = await api('/proxy/refresh', { method: 'POST' });
     if (r.error) throw new Error(r.error);
     status.textContent = `刷新：导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`刷新：${r.imported} 个节点`, 'ok');
     await loadProxy();
   } catch (e) {
     status.textContent = '刷新失败：' + e.message;
+    showToast('刷新失败：' + e.message, 'error');
   }
 });
 let autoRefreshTimer = null;
@@ -288,8 +301,10 @@ document.getElementById('proxyToggle').addEventListener('change', async (e) => {
   try {
     const r = await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) });
     status.textContent = r.enabled ? '代理已启用' : '代理已关闭';
+    showToast(r.enabled ? '代理已启用' : '代理已关闭', 'ok');
   } catch (err) {
     status.textContent = '切换失败：' + err.message + '（请确认 daemon 已重启为最新构建）';
+    showToast('切换失败：' + err.message, 'error');
     e.target.checked = !e.target.checked;
   }
   loadProxy();
@@ -297,11 +312,12 @@ document.getElementById('proxyToggle').addEventListener('change', async (e) => {
 document.getElementById('proxyImportBtn').addEventListener('click', async () => {
   const yaml = document.getElementById('proxyYaml').value;
   const status = document.getElementById('proxyStatus');
-  if (!yaml.trim()) { status.textContent = '请先粘贴 Clash YAML'; return; }
+  if (!yaml.trim()) { status.textContent = '请先粘贴 Clash YAML'; showToast('请先粘贴 Clash YAML', 'error'); return; }
   status.textContent = '导入中…';
   try {
     const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) });
     status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`导入 ${r.imported} 个节点`, 'ok');
     await loadProxy();
   } catch (e) {
     status.textContent = '导入失败：' + e.message + '（请确认 daemon 已重启为最新构建）';
@@ -309,8 +325,14 @@ document.getElementById('proxyImportBtn').addEventListener('click', async () => 
   }
 });
 document.getElementById('proxyHealthBtn').addEventListener('click', async () => {
-  await api('/proxy/health', { method: 'POST' }).catch(()=>{});
-  loadProxy();
+  try {
+    const r = await api('/proxy/health', { method: 'POST' });
+    const healthy = (r.endpoints || []).filter(e => e.healthy).length;
+    showToast(`健康检查：${healthy}/${(r.endpoints||[]).length} 可用`, 'ok');
+    loadProxy();
+  } catch (e) {
+    showToast('健康检查失败：' + e.message, 'error');
+  }
 });
 
 async function loadAll() {

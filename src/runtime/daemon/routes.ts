@@ -3,7 +3,7 @@
  */
 
 import Fastify from 'fastify';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 
@@ -45,6 +45,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       writeFileSync(proxyFile, JSON.stringify({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptionUrl }, null, 2));
     } catch {}
   };
+  const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
   const fetchSubscription = async (url: string) => {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -61,12 +62,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const body = req.body as any;
     proxyPool.enabled = !!body?.enabled;
     saveProxy();
+    proxyLog(`proxy ${proxyPool.enabled ? 'enabled' : 'disabled'}`);
     return { enabled: proxyPool.enabled };
   });
   app.post('/proxy/import', async (req: any) => {
     const body = req.body as any;
     const n = proxyPool.importFromClashYaml(body?.yaml ?? '');
     saveProxy();
+    proxyLog(`imported ${n} endpoints from YAML (total ${proxyPool.endpoints.length})`);
     return { imported: n, total: proxyPool.endpoints.length };
   });
   app.post('/proxy/import-url', async (req: any) => {
@@ -75,8 +78,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (!url) return { error: 'url required' };
     try {
       const n = await fetchSubscription(url);
+      proxyLog(`imported ${n} endpoints from URL ${url} (total ${proxyPool.endpoints.length})`);
       return { imported: n, total: proxyPool.endpoints.length, subscriptionUrl };
     } catch (e: any) {
+      proxyLog(`import-url failed: ${e?.message ?? e}`);
       return { error: String(e?.message ?? e) };
     }
   });
@@ -84,14 +89,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (!subscriptionUrl) return { error: 'no subscription url saved' };
     try {
       const n = await fetchSubscription(subscriptionUrl);
+      proxyLog(`refreshed subscription: imported ${n} (total ${proxyPool.endpoints.length})`);
       return { imported: n, total: proxyPool.endpoints.length };
     } catch (e: any) {
+      proxyLog(`refresh failed: ${e?.message ?? e}`);
       return { error: String(e?.message ?? e) };
     }
   });
   app.post('/proxy/health', async () => {
     await proxyPool.healthCheck();
     saveProxy();
+    const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
+    proxyLog(`health check: ${healthy}/${proxyPool.endpoints.length} healthy`);
     return { endpoints: proxyPool.endpoints };
   });
   app.post('/proxy/pick', async () => {
