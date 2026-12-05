@@ -49,6 +49,7 @@ export default function App() {
               <button onClick={async () => { await fetch(`/tasks/${t.id}/pause`, { method: 'POST' }); load(); }}>暂停</button>
               <button onClick={async () => { await fetch(`/tasks/${t.id}/resume`, { method: 'POST' }); load(); }}>恢复</button>
               <button onClick={async () => { await fetch(`/tasks/${t.id}/cancel`, { method: 'POST' }); load(); }}>取消</button>
+              <button onClick={async () => { if (confirm('删除任务将强制导出已翻译文件，确认？')) { await fetch(`/tasks/${t.id}`, { method: 'DELETE' }); load(); } }}>删除(导出)</button>
             </td>
           </tr>
         ))}</tbody></table>

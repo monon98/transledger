@@ -124,6 +124,28 @@ export async function buildServer(dbPath: string) {
   });
 
   app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
+  app.get('/tasks/:id/progress', async (req) => {
+    const { id } = req.params as any;
+    try { return storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) ?? { stage: 'none', data: null }; }
+    catch { return { stage: 'none', data: null }; }
+  });
+  app.delete('/tasks/:id', async (req) => {
+    const { id } = req.params as any;
+    // forced export: write translated entries to output file before delete
+    const rows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(id) as any[];
+    const exported = rows.filter(r => r.target && r.ok);
+    try {
+      const fs = await import('node:fs');
+      fs.mkdirSync('data/output', { recursive: true });
+      fs.writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+    } catch {}
+    storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+    storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id);
+    storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
+    storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
+    broadcast({ type: 'task-deleted', id });
+    return { ok: true, exported: exported.length };
+  });
   for (const action of ['pause', 'resume', 'cancel']) {
     app.post(`/tasks/:id/${action}`, async (req) => {
       const { id } = req.params as any;
