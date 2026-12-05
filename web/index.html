@@ -213,6 +213,7 @@ async function loadTasks() {
         <button data-action="resume" data-id="${t.id}">恢复</button>
         <button data-action="cancel" data-id="${t.id}">取消</button>
         <button data-action="delete" data-id="${t.id}">删除(导出)</button>
+         <button data-action="run" data-id="${t.id}">运行</button>
          <button data-action="terms" data-id="${t.id}">术语</button>
          <button data-action="review" data-id="${t.id}">检查翻译</button>
       </td>`;
@@ -503,7 +504,12 @@ async function loadAll() {
 }
 
 document.getElementById('createTaskBtn').addEventListener('click', async () => {
-  await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default' }) }).catch(()=>{});
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
+    { idx: 0, source: 'Hello world' },
+    { idx: 1, source: 'This is a test sentence.' },
+    { idx: 2, source: 'Good morning.' }
+  ] }) }).catch(()=>null);
+  if (res && res.id) await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
   loadAll();
 });
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
