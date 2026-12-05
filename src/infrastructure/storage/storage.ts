@@ -117,6 +117,7 @@ const DEFAULT_NODES: { id: string; type: string; enabled: number; priority: numb
   { id: 'lara', type: 'free', enabled: 0, priority: 5, maxChars: 500, batch: 0, adult: 0 },
   { id: 'lingvanex', type: 'free', enabled: 0, priority: 5, maxChars: 500, batch: 0, adult: 0 },
   { id: 'local-llama', type: 'local', enabled: 0, priority: 1, maxChars: 1000, batch: 0, adult: 1 },
+  { id: 'paid-api', type: 'paid', enabled: 0, priority: 1, maxChars: 4000, batch: 1, adult: 1 },
 ];
 
 export function createStorage(dbPath: string): Storage {

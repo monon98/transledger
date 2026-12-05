@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
+import { createHash } from 'node:crypto';
 
 export interface RouteContext {
   broadcast: (msg: any) => void;
@@ -230,14 +231,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const id = `task-${Date.now()}`;
     storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
       .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
-    const entries = Array.isArray(body?.entries) ? body.entries : [];
+    const rawEntries = Array.isArray(body?.entries) ? body.entries : [];
+    // 过滤空/空白词条，避免空词条进入翻译流程
+    const entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
     if (entries.length) {
       try {
         mkdirSync('data/tasks', { recursive: true });
         writeFileSync(`data/tasks/${id}.json`, JSON.stringify(entries));
       } catch {}
       const q = createQueueService(storage.db);
-      q.enqueueAll(id, entries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? String(e.idx ?? 0) })));
+      q.enqueueAll(id, entries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0)) })));
     }
     broadcast({ type: 'task-created', id });
     return { id };
