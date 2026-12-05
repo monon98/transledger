@@ -307,7 +307,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           } else {
             try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
           }
-          return { ok: r.ok, target: r.text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0 };
+          // 术语门禁：校验 keep/fixed 术语，违规则标记需重译
+          let retranslate = false;
+          try {
+            const rows = storage.db.prepare('SELECT term, kind, target FROM glossary WHERE task_id IS NULL OR task_id=?').all(id) as any[];
+            const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
+            const { checkTermGate } = await import('../../application/term/term-service.js');
+            const gate = checkTermGate(text, r.text ?? '', terms as any);
+            retranslate = !gate.ok;
+          } catch {}
+          return { ok: r.ok, target: r.text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
         })) { /* continue */ }
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
         broadcast({ type: 'task-done', id });
