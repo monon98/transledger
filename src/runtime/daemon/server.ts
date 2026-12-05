@@ -149,6 +149,13 @@ export async function buildServer(dbPath: string) {
     return { ok: true };
   });
   app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());
+  app.get('/logs', async () => {
+    try {
+      const fs = await import('node:fs');
+      const content = fs.readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
+      return content.split('\n').slice(-100);
+    } catch { return []; }
+  });
   app.get('/glossary', async () => { try { return storage.db.prepare('SELECT * FROM glossary').all(); } catch { return []; } });
   app.post('/debug', async (req) => {
     const body = req.body as any;
