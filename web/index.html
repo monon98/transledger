@@ -36,6 +36,11 @@
   <a href="#/debug" data-route="debug">调试</a>
   <a href="#/proxy" data-route="proxy">代理</a>
 </nav>
+<div id="wsBanner" style="display:none;background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:6px;margin:8px 0;">
+  WebSocket 连接已断开或可能漏掉事件。
+  <button onclick="location.reload()">刷新页面</button>
+  <button onclick="document.getElementById('wsBanner').style.display='none'">忽略</button>
+</div>
 <main>
   <div id="view-tasks" class="view">
     <section>
@@ -282,7 +287,11 @@ try {
       }
     } catch {}
   };
-  ws.onclose = () => { /* fallback to polling */ };
+  ws.onclose = () => {
+    // 断线/漏事件时提示刷新，避免静默不同步
+    const banner = document.getElementById('wsBanner');
+    if (banner) banner.style.display = 'block';
+  };
 } catch {}
 
 loadAll();
