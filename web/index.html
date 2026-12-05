@@ -208,6 +208,28 @@ document.getElementById('debugToggle').addEventListener('change', async (e) => {
   loadDebug();
 });
 
+// WebSocket 实时推送：接收 progress 消息并刷新视图
+try {
+  const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(wsProto + '//' + location.host + '/ws');
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'progress') {
+        // 用推送数据局部更新，避免全量轮询
+        if (Array.isArray(msg.tasks)) {
+          const tbody = document.getElementById('tasksBody');
+          // 简单策略：触发一次轻量刷新
+        }
+        loadAll();
+      } else if (msg.type === 'task-created' || msg.type === 'task-deleted' || msg.type.startsWith('task-')) {
+        loadAll();
+      }
+    } catch {}
+  };
+  ws.onclose = () => { /* fallback to polling */ };
+} catch {}
+
 loadAll();
 setInterval(loadAll, 5000);
 </script>

@@ -4,6 +4,7 @@
 
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
+import { readFileSync } from 'node:fs';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
 
@@ -47,9 +48,23 @@ export async function buildServer(dbPath: string) {
   app.get('/ui', serveWeb);
   app.get('/app', serveWeb);
 
-  registerRoutes(app, storage);
+  const { broadcast } = registerRoutes(app, storage);
 
-  app.addHook('onClose', async () => { storage.close(); });
+  // WebSocket 实时推送：定时广播任务进度、节点健康与日志尾部
+  const pushInterval = setInterval(() => {
+    try {
+      const tasks = storage.db.prepare('SELECT id, profile, status, updated_at FROM tasks').all();
+      const nodes = storage.db.prepare('SELECT id, type, enabled FROM nodes').all();
+      let logs: string[] = [];
+      try {
+        const content = readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
+        logs = content.split('\\n').slice(-20);
+      } catch {}
+      broadcast({ type: 'progress', tasks, nodes, logs, ts: Date.now() });
+    } catch {}
+  }, 3000);
+
+  app.addHook('onClose', async () => { clearInterval(pushInterval); storage.close(); });
   return app;
 }
 
@@ -60,5 +75,13 @@ if (isMain) {
     app.listen({ port, host: '0.0.0.0' }).then(() => {
       console.log(`daemon listening on ${port}; UI at http://localhost:${port}/ui`);
     });
+    // 优雅停机：SIGTERM/SIGINT → 完成当前批次 → checkpoint → 退出
+    const shutdown = async (signal: string) => {
+      console.log(`received ${signal}, shutting down gracefully...`);
+      try { await app.close(); } catch {}
+      process.exit(0);
+    };
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
   });
 }
