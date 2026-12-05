@@ -58,6 +58,11 @@
         <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>
         <button id="createCustomTaskBtn">创建并运行自定义任务</button>
       </div>
+      <div class="row" style="margin-top:8px;">
+        <input id="importFilePath" type="text" style="flex:1;max-width:400px;" placeholder="服务器端文件路径（.json/.txt）"/>
+        <label><input type="checkbox" id="importSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
+        <button id="importFileBtn">导入大文件创建任务</button>
+      </div>
       <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
     </section>
   </div>
@@ -238,7 +243,17 @@ async function loadTasks() {
       const action = btn.dataset.action;
       if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
        if (action === 'review') { location.hash = '#/review'; loadReview(id); return; }
-       if (action === 'delete' && !confirm('删除任务将强制导出已翻译文件，确认？')) return;
+       if (action === 'delete' && !confirm('删除任务将先导出已翻译文件，确认？')) return;
+      if (action === 'delete') {
+        try {
+          const ex = await api('/tasks/' + id + '/export');
+          // 触发浏览器下载
+          const blob = new Blob([JSON.stringify(ex, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a'); a.href = url; a.download = id + '.json'; a.click(); URL.revokeObjectURL(url);
+          showToast('已导出 ' + (Array.isArray(ex) ? ex.length : 0) + ' 条', 'ok');
+        } catch (e) { showToast('导出失败：' + e.message, 'error'); return; }
+      }
       const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
       const method = action === 'delete' ? 'DELETE' : 'POST';
       await api(path, { method }).catch(()=>{});
@@ -523,6 +538,14 @@ document.getElementById('createTaskBtn').addEventListener('click', async () => {
     { idx: 2, source: 'Good morning.' }
   ] }) }).catch(()=>null);
   if (res && res.id) await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+  loadAll();
+});
+document.getElementById('importFileBtn').addEventListener('click', async () => {
+  const path = document.getElementById('importFilePath').value.trim();
+  if (!path) { alert('请输入服务器文件路径'); return; }
+  const skipTerm = document.getElementById('importSkipTerm').checked;
+  const res = await api('/tasks/import-file', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, skipTermAnalysis: skipTerm }) }).catch(()=>null);
+  if (res && res.id) { showToast('导入任务 ' + res.id + '（待翻译 ' + (res.pending||0) + '，已导入 ' + (res.imported||0) + '）', 'ok'); await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{}); }
   loadAll();
 });
 document.getElementById('createCustomTaskBtn').addEventListener('click', async () => {

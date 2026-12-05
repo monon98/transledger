@@ -201,6 +201,21 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
 
+  app.get('/tasks/:id/export', async (req: any, reply: any) => {
+    const { id } = req.params;
+    const rows = storage.db.prepare('SELECT idx, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const exported = rows.filter((r: any) => r.target && r.ok);
+    try {
+      mkdirSync('data/output', { recursive: true });
+      writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+    } catch {}
+    try {
+      reply.header('Content-Type', 'application/json');
+      reply.header('Content-Disposition', `attachment; filename="${id}.json"`);
+    } catch {}
+    return exported;
+  });
+
   app.get('/tasks/:id/progress', async (req: any) => {
     const { id } = req.params;
     try { return storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) ?? { stage: 'none', data: null }; }
@@ -243,15 +258,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const rawEntries = Array.isArray(body?.entries) ? body.entries : [];
     // 过滤空/空白词条，避免空词条进入翻译流程
     let entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
-    // 自动抽取候选术语并写入术语表（全局 scope）
-    try {
-      const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
-      const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
-      for (const c of candidates.slice(0, 50)) {
-        storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)`)
-          .run(c.term, 'candidate', null, null, 0, Date.now());
-      }
-    } catch {}
+    // 基于已翻译文本场景：词条已含 target，跳过术语分析
+    const skipTerm = body?.skipTermAnalysis === true || entries.every((e: any) => !!e?.target);
+    if (!skipTerm) {
+      try {
+        const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
+        const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
+        for (const c of candidates.slice(0, 50)) {
+          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)`)
+            .run(c.term, 'candidate', null, null, 0, Date.now());
+        }
+      } catch {}
+    }
     // 增量：基于已有任务复用已翻译词条
     const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
     if (baseTaskId && entries.length) {
@@ -270,16 +288,26 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         entries = res.toTranslate.map((e: any) => ({ ...e, source: newEntries.find((n: any) => n.idx === e.idx)?.source ?? e.source }));
       } catch {}
     }
-    if (entries.length === 0 && baseTaskId) {
+    // 基于已翻译文本场景：已有 target 的词条直接写入台账，不入队
+    const importedEntries = entries.filter((e: any) => !!e?.target);
+    const pendingEntries = entries.filter((e: any) => !e?.target);
+    for (const e of importedEntries) {
+      const h = e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0));
+      try {
+        storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+          .run(id, e.idx ?? 0, h, e.target, 'imported', null, 0, 1, null, 0, Date.now());
+      } catch {}
+    }
+    if (pendingEntries.length === 0) {
       storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
     }
-    if (entries.length) {
+    if (pendingEntries.length) {
       try {
         mkdirSync('data/tasks', { recursive: true });
-        writeFileSync(`data/tasks/${id}.json`, JSON.stringify(entries));
+        writeFileSync(`data/tasks/${id}.json`, JSON.stringify(pendingEntries));
       } catch {}
       const q = createQueueService(storage.db);
-      q.enqueueAll(id, entries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0)) })));
+      q.enqueueAll(id, pendingEntries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0)) })));
     }
     broadcast({ type: 'task-created', id });
     return { id };
@@ -370,6 +398,68 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       }
     })();
     return { ok: true, id };
+  });
+
+  // 大文件导入：从服务器本地文件创建任务（JSON 数组或纯文本按行切分）
+  app.post('/tasks/import-file', async (req: any) => {
+    const body = req.body as any;
+    const filePath = body?.path;
+    if (!filePath) return { ok: false, error: 'path required' };
+    const fs = await import('node:fs');
+    if (!fs.existsSync(filePath)) return { ok: false, error: 'file not found' };
+    const raw = fs.readFileSync(filePath, 'utf8');
+    let entries: any[] = [];
+    if (body?.format === 'json' || filePath.endsWith('.json')) {
+      try { entries = JSON.parse(raw); } catch { return { ok: false, error: 'invalid json' }; }
+    } else {
+      const lines = raw.split(/\\r?\\n/).filter((l: string) => l.trim().length > 0);
+      const chunkSize = Number(body?.chunkSize) || 1;
+      if (chunkSize <= 1) entries = lines.map((l: string, i: number) => ({ idx: i, source: l }));
+      else {
+        for (let i = 0; i < lines.length; i += chunkSize) {
+          entries.push({ idx: entries.length, source: lines.slice(i, i + chunkSize).join('\\n') });
+        }
+      }
+    }
+    if (!Array.isArray(entries) || entries.length === 0) return { ok: false, error: 'no entries' };
+    // 复用 /tasks 创建逻辑：转发
+    const id = `task-${Date.now()}`;
+    storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
+      .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
+    const filtered = entries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
+    const skipTerm = body?.skipTermAnalysis === true || filtered.every((e: any) => !!e?.target);
+    if (!skipTerm) {
+      try {
+        const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
+        const candidates = extractCandidateTerms(filtered.map((e: any) => e.source), 1);
+        for (const c of candidates.slice(0, 50)) {
+          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)`)
+            .run(c.term, 'candidate', null, null, 0, Date.now());
+        }
+      } catch {}
+    }
+    const importedEntries = filtered.filter((e: any) => !!e?.target);
+    const pendingEntries = filtered.filter((e: any) => !e?.target);
+    for (const e of importedEntries) {
+      const h = e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0));
+      try {
+        storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+          .run(id, e.idx ?? 0, h, e.target, 'imported', null, 0, 1, null, 0, Date.now());
+      } catch {}
+    }
+    if (pendingEntries.length === 0) {
+      storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
+    }
+    if (pendingEntries.length) {
+      try {
+        mkdirSync('data/tasks', { recursive: true });
+        writeFileSync(`data/tasks/${id}.json`, JSON.stringify(pendingEntries));
+      } catch {}
+      const q = createQueueService(storage.db);
+      q.enqueueAll(id, pendingEntries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0)) })));
+    }
+    broadcast({ type: 'task-created', id });
+    return { id, imported: importedEntries.length, pending: pendingEntries.length };
   });
 
   app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes').all());
