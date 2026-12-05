@@ -21,7 +21,7 @@ export class LaraNode implements TranslationNode {
     try {
       const res = await proxyFetch('https://api.lara-translate.com/v1/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: req.text, source: 'auto', target: req.targetLang }) });
       const data = await res.json() as any;
-      return { text: data?.translation ?? req.text, ok: res.ok };
+      return { text: data?.translation ?? '', ok: res.ok };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }
 }

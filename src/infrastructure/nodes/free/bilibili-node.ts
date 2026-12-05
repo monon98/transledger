@@ -18,10 +18,7 @@ export class BilibiliNode implements TranslationNode {
    * @returns 翻译响应。
    */
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
-    // Bilibili index-translate 为聊天模型，仅作回退
-    try {
-      const res = await proxyFetch('https://api.bilibili.com/x/web-interface/zone', { method: 'GET' });
-      return { text: req.text, ok: res.ok };
-    } catch (e) { return { text: '', ok: false, error: String(e) }; }
+    // Bilibili 无稳定免费翻译 API，标记未实现
+    return { text: '', ok: false, error: 'not implemented' };
   }
 }

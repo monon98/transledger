@@ -21,7 +21,7 @@ export class AlibabaNode implements TranslationNode {
     try {
       const res = await proxyFetch('https://translate.alibaba.com/api/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceText: req.text, sourceLanguage: 'auto', targetLanguage: req.targetLang }) });
       const data = await res.json() as any;
-      return { text: data?.translatedText ?? req.text, ok: res.ok };
+      return { text: data?.translatedText ?? '', ok: res.ok };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }
 }

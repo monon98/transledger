@@ -21,7 +21,9 @@ export class BingNode implements TranslationNode {
     try {
       const url = `https://www.bing.com/ttranslatev3?isVertical=1&IG=abc&IID=def`;
       const res = await proxyFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `fromLang=auto&to=${req.targetLang}&text=${encodeURIComponent(req.text)}` });
-      return { text: req.text, ok: res.ok };
+      const data = await res.json() as any;
+      const text = Array.isArray(data) ? (data[0]?.translations?.[0]?.text ?? '') : (data?.translations?.[0]?.text ?? '');
+      return { text, ok: res.ok && text.length > 0 };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }
 }
