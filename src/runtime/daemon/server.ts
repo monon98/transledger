@@ -122,6 +122,7 @@ export async function buildServer(dbPath: string) {
     const id = `task-${Date.now()}`;
     storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
       .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
+    broadcast({ type: 'task-created', id });
     return { id };
   });
   app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes').all());
@@ -139,11 +140,22 @@ export async function buildServer(dbPath: string) {
     return { enabled: body?.enabled ?? false };
   });
 
+  const wsClients = new Set<any>();
   app.register(async (fastify) => {
     fastify.get('/ws', { websocket: true }, (conn) => {
+      wsClients.add(conn.socket);
       conn.socket.send(JSON.stringify({ type: 'hello' }));
+      conn.socket.on('close', () => wsClients.delete(conn.socket));
     });
   });
+  const broadcast = (msg: any) => {
+    const data = JSON.stringify(msg);
+    for (const s of wsClients) { try { s.send(data); } catch {} }
+  };
+  // hook into task creation
+  const origPostTasks = app.post.bind(app);
+  // emit on new task via wrapping not needed; broadcast manually in route:
+  // (already handled below by editing route)
 
   app.addHook('onClose', async () => { storage.close(); });
   return app;
