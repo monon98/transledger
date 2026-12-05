@@ -54,8 +54,8 @@
   </div>
   <div id="view-terms" class="view">
     <section>
-      <h2>术语管理</h2>
-      <table><thead><tr><th>术语</th><th>类型</th><th>译文</th></tr></thead><tbody id="glossaryBody"></tbody></table>
+      <h2>术语管理（可标记是否需重新翻译）</h2>
+      <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>需重译</th></tr></thead><tbody id="glossaryBody"></tbody></table>
     </section>
   </div>
   <div id="view-audit" class="view">
@@ -168,8 +168,15 @@ async function loadGlossary() {
   tbody.innerHTML = '';
   (Array.isArray(g) ? g : []).forEach(x => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${x.term}</td><td>${x.kind}</td><td>${x.target || '-'}</td>`;
+    tr.innerHTML = `<td>${x.term}</td><td>${x.kind}</td><td>${x.target || '-'}</td>
+      <td><input type="checkbox" ${x.retranslate ? 'checked' : ''} data-term="${x.term}"/></td>`;
     tbody.appendChild(tr);
+  });
+  tbody.querySelectorAll('input[type=checkbox]').forEach(cb => {
+    cb.addEventListener('change', async (e) => {
+      const term = e.target.dataset.term;
+      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: e.target.checked, kind: 'candidate' }) }).catch(()=>{});
+    });
   });
 }
 

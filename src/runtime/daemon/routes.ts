@@ -101,8 +101,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.post('/glossary/:term', async (req: any) => {
     const { term } = req.params;
     const body = req.body as any;
-    storage.db.prepare(`INSERT INTO glossary (term, kind, target, created_at) VALUES (?,?,?,?)
-      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target`).run(term, body?.kind ?? 'candidate', body?.target ?? null, Date.now());
+    storage.db.prepare(`INSERT INTO glossary (term, kind, target, retranslate, created_at) VALUES (?,?,?,?,?)
+      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate`).run(term, body?.kind ?? 'candidate', body?.target ?? null, body?.retranslate ? 1 : 0, Date.now());
     return { ok: true };
   });
 

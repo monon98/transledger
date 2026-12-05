@@ -61,5 +61,6 @@ CREATE TABLE IF NOT EXISTS glossary (
   term TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
   target TEXT,
+  retranslate INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );

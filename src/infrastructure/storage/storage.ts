@@ -64,6 +64,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_ledger_task_idx ON ledger(task_id, idx);
 CREATE INDEX IF NOT EXISTS idx_ledger_task_hash ON ledger(task_id, source_hash);
 CREATE INDEX IF NOT EXISTS idx_queue_task_status ON queue(task_id, status);
+CREATE TABLE IF NOT EXISTS glossary (
+  term TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  target TEXT,
+  retranslate INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 `;
 
 /** 存储句柄。 */
