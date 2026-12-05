@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
+import { Scheduler } from '../../application/scheduler/scheduler.js';
+import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
 import { createHash } from 'node:crypto';
 
 export interface RouteContext {
@@ -261,12 +263,30 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         try { entries = JSON.parse(readFileSync(`data/tasks/${id}.json`, 'utf8')); } catch {}
         const byIdx = new Map(entries.map((e: any) => [e.idx ?? 0, e]));
         const q = createQueueService(storage.db);
-        const node = new GoogleFreeNode();
+        // 调度器：从数据库读取已启用节点，按优先级/失败率选择；失败则记录并冷却
+        const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+        const adapterMap = new Map<string, any>([['google-free', new GoogleFreeNode()]]);
+        const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count FROM nodes').all() as any[];
+        const schedNodes = dbNodes
+          .filter(n => !!n.enabled)
+          .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10 }));
+        sched.setNodes(schedNodes);
         while (await q.processNext(id, async (idx, _hash) => {
           const e = byIdx.get(idx) ?? { source: '' };
+          const text = e.source ?? '';
+          const item = { idx, kind: 'plain' as const, text };
+          const failedSources = new Set<string>();
+          const picked = sched.pickNode(item, failedSources);
+          const nodeId = picked?.id ?? 'google-free';
+          const adapter = adapterMap.get(nodeId) ?? new GoogleFreeNode();
           const t0 = Date.now();
-          const r = await node.translate({ text: e.source ?? '', targetLang });
-          return { ok: r.ok, target: r.text, channel: 'free', nodeId: node.id, error: r.error, attempts: 1, durationMs: Date.now() - t0 };
+          const r = await adapter.translate({ text, targetLang });
+          if (!r.ok) {
+            try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {}
+          } else {
+            try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
+          }
+          return { ok: r.ok, target: r.text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0 };
         })) { /* continue */ }
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
         broadcast({ type: 'task-done', id });
