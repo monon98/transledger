@@ -2,17 +2,86 @@ import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 
+const UI_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>Translate System</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f5f7fa;color:#222}
+header{background:#1f2937;color:#fff;padding:12px 20px}
+main{padding:20px;max-width:1100px;margin:0 auto}
+section{background:#fff;border-radius:8px;padding:16px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+h2{margin-top:0}
+table{width:100%;border-collapse:collapse}
+th,td{padding:8px;border-bottom:1px solid #eee;text-align:left;font-size:13px}
+button{padding:4px 10px;margin:2px;cursor:pointer}
+.status{display:inline-block;padding:2px 8px;border-radius:4px;font-size:12px}
+.ok{background:#d1fae5;color:#065f46}
+.fail{background:#fee2e2;color:#991b1b}
+</style>
+</head>
+<body>
+<header><h1>Translate System 管理面板</h1></header>
+<main>
+<section>
+<h2>节点管理</h2>
+<table id="nodes"><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>最大字符</th><th>批量</th><th>成人</th><th>操作</th></tr></thead><tbody></tbody></table>
+</section>
+<section>
+<h2>任务列表</h2>
+<table id="tasks"><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th></tr></thead><tbody></tbody></table>
+<button onclick="createTask()">创建示例任务</button>
+</section>
+<section>
+<h2>审计日志</h2>
+<pre id="audit" style="max-height:200px;overflow:auto;font-size:12px"></pre>
+</section>
+</main>
+<script>
+async function api(p, opts){ const r = await fetch(p, opts); return r.json(); }
+async function loadNodes(){
+  const nodes = await api('/nodes');
+  const tb = document.querySelector('#nodes tbody');
+  tb.innerHTML = nodes.map(function(n){ return '<tr>'
+    + '<td>' + n.id + '</td><td>' + n.type + '</td>'
+    + '<td><span class="status ' + (n.enabled?'ok':'fail') + '">' + (n.enabled?'启用':'禁用') + '</span></td>'
+    + '<td>' + n.max_chars + '</td><td>' + (n.batch?'是':'否') + '</td><td>' + (n.adult?'是':'否') + '</td>'
+    + '<td><button onclick="toggleNode(\\'' + n.id + '\\',' + (!n.enabled) + ')">' + (n.enabled?'禁用':'启用') + '</button></td>'
+    + '</tr>'; }).join('');
+}
+async function toggleNode(id, enabled){
+  await api('/nodes/'+id+'/enabled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled})});
+  loadNodes();
+}
+async function loadTasks(){
+  const tasks = await api('/tasks');
+  const tb = document.querySelector('#tasks tbody');
+  tb.innerHTML = tasks.map(function(t){ return '<tr><td>' + t.id + '</td><td>' + t.profile + '</td><td>' + t.status + '</td><td>' + new Date(t.created_at).toLocaleString() + '</td></tr>'; }).join('');
+}
+async function createTask(){
+  await api('/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:'default'})});
+  loadTasks();
+}
+async function loadAudit(){
+  const a = await api('/audit');
+  document.getElementById('audit').textContent = a.map(function(x){ return '[' + new Date(x.ts).toLocaleString() + '] ' + x.actor + ' ' + x.action + ' ' + (x.target||''); }).join('\\n');
+}
+loadNodes(); loadTasks(); loadAudit();
+setInterval(function(){ loadTasks(); loadAudit(); }, 5000);
+</script>
+</body>
+</html>`;
+
 export async function buildServer(dbPath: string) {
-  const app = Fastify({ logger: true });
+  const app = Fastify({ logger: false });
   await app.register(websocket);
   const storage = createStorage(dbPath);
 
   app.get('/health', async () => ({ ok: true }));
+  app.get('/ui', async (_req, reply) => { reply.type('text/html').send(UI_HTML); });
 
-  app.get('/tasks', async () => {
-    return storage.db.prepare('SELECT * FROM tasks').all();
-  });
-
+  app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
   app.post('/tasks', async (req) => {
     const body = req.body as any;
     const id = `task-${Date.now()}`;
@@ -20,28 +89,18 @@ export async function buildServer(dbPath: string) {
       .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
     return { id };
   });
-
-  app.get('/nodes', async () => {
-    return storage.db.prepare('SELECT * FROM nodes').all();
-  });
-
+  app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes').all());
   app.post('/nodes/:id/enabled', async (req) => {
     const { id } = req.params as any;
     const body = req.body as any;
     storage.db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(body?.enabled ? 1 : 0, id);
     return { ok: true };
   });
-
-  app.get('/audit', async () => {
-    return storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all();
-  });
+  app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());
 
   app.register(async (fastify) => {
     fastify.get('/ws', { websocket: true }, (conn) => {
       conn.socket.send(JSON.stringify({ type: 'hello' }));
-      conn.socket.on('message', (msg: any) => {
-        conn.socket.send(JSON.stringify({ type: 'echo', data: msg.toString() }));
-      });
     });
   });
 
@@ -49,11 +108,12 @@ export async function buildServer(dbPath: string) {
   return app;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop()!);
+if (isMain) {
   const port = Number(process.env.PORT ?? 3000);
   buildServer(process.env.DB_PATH ?? 'data/translate.sqlite').then(app => {
     app.listen({ port, host: '0.0.0.0' }).then(() => {
-      console.log(`daemon listening on ${port}`);
+      console.log(`daemon listening on ${port}; UI at http://localhost:${port}/ui`);
     });
   });
 }
