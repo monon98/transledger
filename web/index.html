@@ -5,8 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Translate System</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; padding: 20px; background: #f5f7fa; color: #222; }
-  h1 { margin-top: 0; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f5f7fa; color: #222; }
+  nav { background: #1e3a8a; color: #fff; padding: 10px 20px; display: flex; gap: 12px; align-items: center; }
+  nav a { color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 4px; }
+  nav a.active { background: #3b82f6; }
+  main { padding: 20px; max-width: 1200px; margin: 0 auto; }
   section { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
   h2 { margin-top: 0; font-size: 16px; border-bottom: 1px solid #eee; padding-bottom: 8px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -18,58 +21,87 @@
   pre { background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 6px; max-height: 240px; overflow: auto; font-size: 12px; }
   .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #e0e7ff; color: #3730a3; }
+  .view { display: none; }
+  .view.active { display: block; }
 </style>
 </head>
 <body>
-<h1>翻译系统 · 管理面板（原生版）</h1>
-
-<section>
-  <h2>调试开关</h2>
-  <div class="row">
-    <label><input type="checkbox" id="debugToggle"/> 启用调试卡点（断点）</label>
-    <span id="debugStatus" class="badge">-</span>
+<nav>
+  <span style="font-weight:bold;margin-right:12px;">翻译系统</span>
+  <a href="#/tasks" data-route="tasks">任务</a>
+  <a href="#/nodes" data-route="nodes">节点</a>
+  <a href="#/terms" data-route="terms">术语</a>
+  <a href="#/audit" data-route="audit">审计</a>
+  <a href="#/logs" data-route="logs">日志</a>
+  <a href="#/debug" data-route="debug">调试</a>
+</nav>
+<main>
+  <div id="view-tasks" class="view">
+    <section>
+      <h2>任务列表</h2>
+      <div class="row">
+        <button id="createTaskBtn">创建示例任务</button>
+        <button id="refreshBtn">刷新</button>
+      </div>
+      <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
+    </section>
   </div>
-</section>
-
-<section>
-  <h2>节点管理</h2>
-  <table>
-    <thead><tr><th>ID</th><th>类型</th><th>启用</th><th>最大字符</th><th>批量</th><th>成人内容</th></tr></thead>
-    <tbody id="nodesBody"></tbody>
-  </table>
-</section>
-
-<section>
-  <h2>任务列表</h2>
-  <div class="row">
-    <button id="createTaskBtn">创建示例任务</button>
-    <button id="refreshBtn">刷新</button>
+  <div id="view-nodes" class="view">
+    <section>
+      <h2>节点管理</h2>
+      <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>最大字符</th><th>批量</th><th>成人内容</th></tr></thead><tbody id="nodesBody"></tbody></table>
+    </section>
   </div>
-  <table>
-    <thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
-    <tbody id="tasksBody"></tbody>
-  </table>
-</section>
-
-<section>
-  <h2>术语管理</h2>
-  <table>
-    <thead><tr><th>术语</th><th>类型</th><th>译文</th></tr></thead>
-    <tbody id="glossaryBody"></tbody>
-  </table>
-</section>
-
-<section>
-  <h2>审计日志</h2>
-  <pre id="auditLog"></pre>
-</section>
-
-<section>
-  <h2>日志 Tail</h2>
-  <pre id="logTail"></pre>
-</section>
+  <div id="view-terms" class="view">
+    <section>
+      <h2>术语管理</h2>
+      <table><thead><tr><th>术语</th><th>类型</th><th>译文</th></tr></thead><tbody id="glossaryBody"></tbody></table>
+    </section>
+  </div>
+  <div id="view-audit" class="view">
+    <section>
+      <h2>审计日志</h2>
+      <pre id="auditLog"></pre>
+    </section>
+  </div>
+  <div id="view-logs" class="view">
+    <section>
+      <h2>日志 Tail</h2>
+      <pre id="logTail"></pre>
+    </section>
+  </div>
+  <div id="view-debug" class="view">
+    <section>
+      <h2>调试开关</h2>
+      <div class="row">
+        <label><input type="checkbox" id="debugToggle"/> 启用调试卡点（断点）</label>
+        <span id="debugStatus" class="badge">-</span>
+      </div>
+    </section>
+  </div>
+</main>
 
 <script>
+const routes = ['tasks','nodes','terms','audit','logs','debug'];
+
+function currentRoute() {
+  const h = location.hash.replace(/^#\/?/, '');
+  return routes.includes(h) ? h : 'tasks';
+}
+
+function renderRoute() {
+  const r = currentRoute();
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  const el = document.getElementById('view-' + r);
+  if (el) el.classList.add('active');
+  document.querySelectorAll('nav a').forEach(a => {
+    a.classList.toggle('active', a.dataset.route === r);
+  });
+}
+
+window.addEventListener('hashchange', renderRoute);
+renderRoute();
+
 async function api(path, opts) {
   const r = await fetch(path, opts);
   if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
@@ -84,8 +116,7 @@ async function loadNodes() {
   (Array.isArray(nodes) ? nodes : []).forEach(n => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>${n.id}</td>
-      <td>${n.type}</td>
+      <td>${n.id}</td><td>${n.type}</td>
       <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
       <td><input type="number" value="${n.max_chars ?? ''}" data-id="${n.id}" data-field="maxChars"/></td>
       <td><input type="checkbox" ${n.batch ? 'checked' : ''} data-id="${n.id}" data-field="batch"/></td>
@@ -109,10 +140,7 @@ async function loadTasks() {
   (Array.isArray(tasks) ? tasks : []).forEach(t => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>${t.id}</td>
-      <td>${t.profile}</td>
-      <td>${t.status}</td>
-      <td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>${t.id}</td><td>${t.profile}</td><td>${t.status}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
         <button data-action="pause" data-id="${t.id}">暂停</button>
         <button data-action="resume" data-id="${t.id}">恢复</button>
@@ -156,7 +184,6 @@ async function loadLogs() {
 }
 
 async function loadDebug() {
-  // best-effort: read from /debug if exists
   try {
     const d = await api('/debug');
     const enabled = !!(d && (d.enabled === true || d.enabled === 1));
