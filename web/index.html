@@ -227,7 +227,9 @@ async function loadDebug() {
 }
 
 async function loadProxy() {
-  const p = await api('/proxy').catch(() => ({ enabled: false, endpoints: [] }));
+  let p;
+  try { p = await api('/proxy'); }
+  catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle').checked = !!p.enabled;
   const tbody = document.getElementById('proxyBody');
   tbody.innerHTML = '';
@@ -236,18 +238,33 @@ async function loadProxy() {
     tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.failCount}</td>`;
     tbody.appendChild(tr);
   });
-  document.getElementById('proxyStatus').textContent = `共 ${ (p.endpoints||[]).length } 个端点`;
+  document.getElementById('proxyStatus').textContent = `共 ${ (p.endpoints||[]).length } 个端点` + (p.enabled ? ' · 已启用' : '');
 }
 
 document.getElementById('proxyToggle').addEventListener('change', async (e) => {
-  await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) }).catch(()=>{});
+  const status = document.getElementById('proxyStatus');
+  try {
+    const r = await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) });
+    status.textContent = r.enabled ? '代理已启用' : '代理已关闭';
+  } catch (err) {
+    status.textContent = '切换失败：' + err.message + '（请确认 daemon 已重启为最新构建）';
+    e.target.checked = !e.target.checked;
+  }
   loadProxy();
 });
 document.getElementById('proxyImportBtn').addEventListener('click', async () => {
   const yaml = document.getElementById('proxyYaml').value;
-  const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) }).catch(()=>null);
-  if (r) document.getElementById('proxyStatus').textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
-  loadProxy();
+  const status = document.getElementById('proxyStatus');
+  if (!yaml.trim()) { status.textContent = '请先粘贴 Clash YAML'; return; }
+  status.textContent = '导入中…';
+  try {
+    const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) });
+    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '导入失败：' + e.message + '（请确认 daemon 已重启为最新构建）';
+    alert('导入失败：' + e.message);
+  }
 });
 document.getElementById('proxyHealthBtn').addEventListener('click', async () => {
   await api('/proxy/health', { method: 'POST' }).catch(()=>{});
