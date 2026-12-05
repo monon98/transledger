@@ -10,7 +10,7 @@ export class BilibiliNode implements TranslationNode {
   id = 'bilibili';
   type = 'free';
   enabled = true;
-  maxChars = 500;
+  maxChars = 450;
   adult = false;
   /**
    * 调用 Bilibili 接口（当前仅作回退）。

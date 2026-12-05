@@ -10,7 +10,7 @@ export class BingNode implements TranslationNode {
   id = 'bing';
   type = 'free';
   enabled = true;
-  maxChars = 1000;
+  maxChars = 5000;
   adult = false;
   /**
    * 调用 Bing 翻译接口。

@@ -223,7 +223,7 @@ async function loadTasks() {
       const id = btn.dataset.id;
       const action = btn.dataset.action;
       if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
-       if (action === 'review') { location.hash = '#/review'; document.getElementById('reviewTaskSelect').value = id; loadReview(); return; }
+       if (action === 'review') { location.hash = '#/review'; loadReview(id); return; }
        if (action === 'delete' && !confirm('删除任务将强制导出已翻译文件，确认？')) return;
       const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
       const method = action === 'delete' ? 'DELETE' : 'POST';
@@ -237,7 +237,7 @@ async function loadGlossary() {
   const sel = document.getElementById('termScopeSelect');
   const tasks = await api('/tasks').catch(() => []);
   // populate options (keep current selection)
-  const cur = sel.value || termScopeFilter;
+  const cur = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : (sel.value || 'all');
   const opts = ['<option value="all">全部</option>', '<option value="global">全局</option>'];
   (Array.isArray(tasks) ? tasks : []).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
   sel.innerHTML = opts.join('');
@@ -451,11 +451,11 @@ document.getElementById('proxyHealthBtn').addEventListener('click', async () => 
   }
 });
 
-async function loadReview() {
+async function loadReview(taskId) {
   const sel = document.getElementById('reviewTaskSelect');
   // populate task select
   const tasks = await api('/tasks').catch(() => []);
-  const cur = sel.value;
+  const cur = taskId || sel.value;
   sel.innerHTML = '';
   (Array.isArray(tasks) ? tasks : []).forEach(t => {
     const opt = document.createElement('option');

@@ -10,7 +10,7 @@ export class MyMemoryNode implements TranslationNode {
   id = 'mymemory';
   type = 'free';
   enabled = true;
-  maxChars = 500;
+  maxChars = 90;
   adult = false;
   /**
    * 调用 MyMemory 翻译接口。
