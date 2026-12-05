@@ -34,6 +34,14 @@ button{padding:4px 10px;margin:2px;cursor:pointer}
 <button onclick="createTask()">创建示例任务</button>
 </section>
 <section>
+<h2>术语管理</h2>
+<table id="glossary"><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>操作</th></tr></thead><tbody></tbody></table>
+</section>
+<section>
+<h2>调试开关</h2>
+<label><input type="checkbox" id="debugToggle" onchange="toggleDebug(this.checked)"/> 启用调试卡点</label>
+</section>
+<section>
 <h2>审计日志</h2>
 <pre id="audit" style="max-height:200px;overflow:auto;font-size:12px"></pre>
 </section>
@@ -67,7 +75,15 @@ async function loadAudit(){
   const a = await api('/audit');
   document.getElementById('audit').textContent = a.map(function(x){ return '[' + new Date(x.ts).toLocaleString() + '] ' + x.actor + ' ' + x.action + ' ' + (x.target||''); }).join('\\n');
 }
-loadNodes(); loadTasks(); loadAudit();
+async function loadGlossary(){
+  const g = await api('/glossary');
+  const tb = document.querySelector('#glossary tbody');
+  if (tb) tb.innerHTML = (g||[]).map(function(x){ return '<tr><td>'+x.term+'</td><td>'+x.kind+'</td><td>'+(x.target||'')+'</td><td>-</td></tr>'; }).join('');
+}
+async function toggleDebug(enabled){
+  await api('/debug',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled})});
+}
+loadNodes(); loadTasks(); loadAudit(); loadGlossary();
 setInterval(function(){ loadTasks(); loadAudit(); }, 5000);
 </script>
 </body>
@@ -116,6 +132,12 @@ export async function buildServer(dbPath: string) {
     return { ok: true };
   });
   app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());
+  app.get('/glossary', async () => { try { return storage.db.prepare('SELECT * FROM glossary').all(); } catch { return []; } });
+  app.post('/debug', async (req) => {
+    const body = req.body as any;
+    process.env.DEBUG_MODE = body?.enabled ? 'true' : 'false';
+    return { enabled: body?.enabled ?? false };
+  });
 
   app.register(async (fastify) => {
     fastify.get('/ws', { websocket: true }, (conn) => {
