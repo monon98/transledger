@@ -68,8 +68,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     } catch {}
   };
   const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
-  // 备选池定时 ping（每 2 分钟）
+  // 备选池定时 ping（每 2 分钟），仅在代理启用时执行
   setInterval(async () => {
+    if (!proxyPool.enabled) return;
     try {
       await proxyPool.healthCheck();
       saveProxy();

@@ -1,0 +1,7 @@
+{
+  "name": "default",
+  "targetLang": "zh-CN",
+  "localEnabled": false,
+  "paidEnabled": false,
+  "batchEnabled": true
+}
