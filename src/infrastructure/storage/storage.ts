@@ -84,8 +84,27 @@ export interface Storage {
  * @param dbPath 数据库文件路径。
  * @returns 存储句柄。
  */
+/** 默认节点种子数据（在 nodes 表为空时插入）。 */
+const DEFAULT_NODES: { id: string; type: string; enabled: number; priority: number; maxChars: number; batch: number; adult: number }[] = [
+  { id: 'google-free', type: 'free', enabled: 1, priority: 10, maxChars: 500, batch: 1, adult: 0 },
+  { id: 'mymemory', type: 'free', enabled: 1, priority: 8, maxChars: 500, batch: 0, adult: 0 },
+  { id: 'bing', type: 'free', enabled: 0, priority: 6, maxChars: 500, batch: 0, adult: 0 },
+  { id: 'bilibili', type: 'free', enabled: 0, priority: 4, maxChars: 200, batch: 0, adult: 0 },
+  { id: 'alibaba', type: 'free', enabled: 0, priority: 5, maxChars: 500, batch: 0, adult: 0 },
+  { id: 'lara', type: 'free', enabled: 0, priority: 5, maxChars: 500, batch: 0, adult: 0 },
+  { id: 'lingvanex', type: 'free', enabled: 0, priority: 5, maxChars: 500, batch: 0, adult: 0 },
+  { id: 'local-llama', type: 'local', enabled: 0, priority: 1, maxChars: 1000, batch: 0, adult: 1 },
+  { id: 'paid-api', type: 'paid', enabled: 0, priority: 2, maxChars: 2000, batch: 1, adult: 1 },
+];
+
 export function createStorage(dbPath: string): Storage {
   const db = openDb(dbPath);
   db.exec(MIGRATION_SQL);
+  // 种子：首次启动时写入默认节点，便于节点管理页面与调度器使用
+  const count = (db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as any)?.c ?? 0;
+  if (count === 0) {
+    const stmt = db.prepare('INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config) VALUES (?,?,?,?,?,?,?,?)');
+    for (const n of DEFAULT_NODES) stmt.run(n.id, n.type, n.enabled, n.priority, n.maxChars, n.batch, n.adult, '{}');
+  }
   return { db, close: () => db.close() };
 }
