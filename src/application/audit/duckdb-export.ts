@@ -1,0 +1,22 @@
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+export interface DuckDbExportInput { taskId: string; rows: { idx: number; sourceHash: string; target?: string; ok: boolean; nodeId?: string; attempts?: number; durationMs?: number }[]; outDir: string; }
+
+export function exportLedgerForDuckDb(input: DuckDbExportInput): { jsonlPath: string; sqlPath: string } {
+  mkdirSync(input.outDir, { recursive: true });
+  const jsonlPath = join(input.outDir, `${input.taskId}.jsonl`);
+  const lines = input.rows.map(r => JSON.stringify(r));
+  writeFileSync(jsonlPath, lines.join('\n') + '\n');
+
+  const sqlPath = join(input.outDir, `${input.taskId}.sql`);
+  const sql = `-- DuckDB offline analysis for task ${input.taskId}
+-- Run: duckdb -c ".read ${input.taskId}.sql"
+CREATE OR REPLACE VIEW ledger AS SELECT * FROM read_json_auto('${input.taskId}.jsonl');
+SELECT count(*) AS total, sum(CASE WHEN ok THEN 1 ELSE 0 END) AS ok_count FROM ledger;
+SELECT node_id, count(*) AS n, avg(duration_ms) AS avg_ms FROM ledger GROUP BY node_id;
+SELECT sourceHash, count(*) AS dup FROM ledger GROUP BY sourceHash HAVING count(*)>1;
+`;
+  writeFileSync(sqlPath, sql);
+  return { jsonlPath, sqlPath };
+}
