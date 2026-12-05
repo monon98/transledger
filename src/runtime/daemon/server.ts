@@ -37,11 +37,11 @@ export async function buildServer(dbPath: string) {
 
   app.get('/health', async () => ({ ok: true }));
   const serveWeb = async (_req: any, reply: any) => {
-    try {
-      const fs = await import('node:fs');
-      const html = fs.readFileSync('dist-web/index.html', 'utf8');
-      reply.type('text/html').send(html);
-    } catch { reply.code(404).send({ error: 'web app not built; run pnpm build:web' }); }
+    const fs = await import('node:fs');
+    for (const p of ['web/index.html', 'dist-web/index.html']) {
+      try { const html = fs.readFileSync(p, 'utf8'); reply.type('text/html').send(html); return; } catch { /* try next */ }
+    }
+    reply.code(404).send({ error: 'web app not found' });
   };
   app.get('/ui', serveWeb);
   app.get('/app', serveWeb);

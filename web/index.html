@@ -1,5 +1,188 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"/><title>Translate System</title></head>
-<body><div id="root"></div><script type="module" src="/main.tsx"></script></body>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Translate System</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 20px; background: #f5f7fa; color: #222; }
+  h1 { margin-top: 0; }
+  section { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { margin-top: 0; font-size: 16px; border-bottom: 1px solid #eee; padding-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border: 1px solid #eee; padding: 6px 8px; text-align: left; }
+  th { background: #fafafa; }
+  button { padding: 4px 10px; margin: 2px; cursor: pointer; border: 1px solid #ddd; background: #fff; border-radius: 4px; }
+  button:hover { background: #f0f0f0; }
+  input[type=number] { width: 70px; }
+  pre { background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 6px; max-height: 240px; overflow: auto; font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #e0e7ff; color: #3730a3; }
+</style>
+</head>
+<body>
+<h1>翻译系统 · 管理面板（原生版）</h1>
+
+<section>
+  <h2>调试开关</h2>
+  <div class="row">
+    <label><input type="checkbox" id="debugToggle"/> 启用调试卡点（断点）</label>
+    <span id="debugStatus" class="badge">-</span>
+  </div>
+</section>
+
+<section>
+  <h2>节点管理</h2>
+  <table>
+    <thead><tr><th>ID</th><th>类型</th><th>启用</th><th>最大字符</th><th>批量</th><th>成人内容</th></tr></thead>
+    <tbody id="nodesBody"></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>任务列表</h2>
+  <div class="row">
+    <button id="createTaskBtn">创建示例任务</button>
+    <button id="refreshBtn">刷新</button>
+  </div>
+  <table>
+    <thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+    <tbody id="tasksBody"></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>术语管理</h2>
+  <table>
+    <thead><tr><th>术语</th><th>类型</th><th>译文</th></tr></thead>
+    <tbody id="glossaryBody"></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>审计日志</h2>
+  <pre id="auditLog"></pre>
+</section>
+
+<section>
+  <h2>日志 Tail</h2>
+  <pre id="logTail"></pre>
+</section>
+
+<script>
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+  const ct = r.headers.get('content-type') || '';
+  return ct.includes('json') ? r.json() : r.text();
+}
+
+async function loadNodes() {
+  const nodes = await api('/nodes').catch(() => []);
+  const tbody = document.getElementById('nodesBody');
+  tbody.innerHTML = '';
+  (Array.isArray(nodes) ? nodes : []).forEach(n => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${n.id}</td>
+      <td>${n.type}</td>
+      <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
+      <td><input type="number" value="${n.max_chars ?? ''}" data-id="${n.id}" data-field="maxChars"/></td>
+      <td><input type="checkbox" ${n.batch ? 'checked' : ''} data-id="${n.id}" data-field="batch"/></td>
+      <td><input type="checkbox" ${n.adult ? 'checked' : ''} data-id="${n.id}" data-field="adult"/></td>`;
+    tbody.appendChild(tr);
+  });
+  tbody.querySelectorAll('input').forEach(inp => {
+    inp.addEventListener('change', async (e) => {
+      const id = e.target.dataset.id;
+      const field = e.target.dataset.field;
+      const val = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+      await api('/nodes/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [field]: val }) }).catch(()=>{});
+    });
+  });
+}
+
+async function loadTasks() {
+  const tasks = await api('/tasks').catch(() => []);
+  const tbody = document.getElementById('tasksBody');
+  tbody.innerHTML = '';
+  (Array.isArray(tasks) ? tasks : []).forEach(t => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${t.id}</td>
+      <td>${t.profile}</td>
+      <td>${t.status}</td>
+      <td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>
+        <button data-action="pause" data-id="${t.id}">暂停</button>
+        <button data-action="resume" data-id="${t.id}">恢复</button>
+        <button data-action="cancel" data-id="${t.id}">取消</button>
+        <button data-action="delete" data-id="${t.id}">删除(导出)</button>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+  tbody.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const action = btn.dataset.action;
+      if (action === 'delete' && !confirm('删除任务将强制导出已翻译文件，确认？')) return;
+      const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
+      const method = action === 'delete' ? 'DELETE' : 'POST';
+      await api(path, { method }).catch(()=>{});
+      loadAll();
+    });
+  });
+}
+
+async function loadGlossary() {
+  const g = await api('/glossary').catch(() => []);
+  const tbody = document.getElementById('glossaryBody');
+  tbody.innerHTML = '';
+  (Array.isArray(g) ? g : []).forEach(x => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${x.term}</td><td>${x.kind}</td><td>${x.target || '-'}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+async function loadAudit() {
+  const a = await api('/audit').catch(() => []);
+  document.getElementById('auditLog').textContent = (Array.isArray(a) ? a : []).map(x => `[${new Date(x.ts).toLocaleString()}] ${x.actor} ${x.action} ${x.target || ''}`).join('\n');
+}
+
+async function loadLogs() {
+  const l = await api('/logs').catch(() => []);
+  document.getElementById('logTail').textContent = (Array.isArray(l) ? l : []).join('\n');
+}
+
+async function loadDebug() {
+  // best-effort: read from /debug if exists
+  try {
+    const d = await api('/debug');
+    const enabled = !!(d && (d.enabled === true || d.enabled === 1));
+    document.getElementById('debugToggle').checked = enabled;
+    document.getElementById('debugStatus').textContent = enabled ? '已启用' : '已关闭';
+  } catch {
+    document.getElementById('debugStatus').textContent = '未知';
+  }
+}
+
+async function loadAll() {
+  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug()]);
+}
+
+document.getElementById('createTaskBtn').addEventListener('click', async () => {
+  await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default' }) }).catch(()=>{});
+  loadAll();
+});
+document.getElementById('refreshBtn').addEventListener('click', loadAll);
+document.getElementById('debugToggle').addEventListener('change', async (e) => {
+  await api('/debug', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) }).catch(()=>{});
+  loadDebug();
+});
+
+loadAll();
+setInterval(loadAll, 5000);
+</script>
+</body>
 </html>
