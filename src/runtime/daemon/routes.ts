@@ -7,6 +7,13 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } fr
 import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
+import { AlibabaNode } from '../../infrastructure/nodes/free/alibaba-node.js';
+import { BilibiliNode } from '../../infrastructure/nodes/free/bilibili-node.js';
+import { BingNode } from '../../infrastructure/nodes/free/bing-node.js';
+import { LaraNode } from '../../infrastructure/nodes/free/lara-node.js';
+import { LingvanexNode } from '../../infrastructure/nodes/free/lingvanex-node.js';
+import { MyMemoryNode } from '../../infrastructure/nodes/free/mymemory-node.js';
+import { LocalLlamaNode } from '../../infrastructure/nodes/local/llama-node.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
 import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
@@ -295,7 +302,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const q = createQueueService(storage.db);
         // 调度器：从数据库读取已启用节点，按优先级/失败率选择；失败则记录并冷却
         const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
-        const adapterMap = new Map<string, any>([['google-free', new GoogleFreeNode()]]);
+        const adapterMap = new Map<string, any>([
+          ['google-free', new GoogleFreeNode()],
+          ['alibaba', new AlibabaNode()],
+          ['bilibili', new BilibiliNode()],
+          ['bing', new BingNode()],
+          ['lara', new LaraNode()],
+          ['lingvanex', new LingvanexNode()],
+          ['mymemory', new MyMemoryNode()],
+          ['local-llama', new LocalLlamaNode()],
+        ]);
         const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count FROM nodes').all() as any[];
         const schedNodes = dbNodes
           .filter(n => !!n.enabled)
@@ -338,6 +354,11 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           const rows = storage.db.prepare('SELECT idx, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
           mkdirSync('data/output', { recursive: true });
           writeFileSync(`data/output/${id}.json`, JSON.stringify(rows.filter((r: any) => r.target && r.ok), null, 2));
+        } catch {}
+        // 完成后清理进程临时文件
+        try {
+          const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
+          cleanupTaskFiles(`data/tasks/${id}`, true);
         } catch {}
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
         broadcast({ type: 'task-done', id });
