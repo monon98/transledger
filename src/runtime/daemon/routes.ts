@@ -333,6 +333,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           } catch {}
           return { ok: r.ok, target: r.text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
         })) { /* continue */ }
+        // 完成后生成最终输出文件
+        try {
+          const rows = storage.db.prepare('SELECT idx, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+          mkdirSync('data/output', { recursive: true });
+          writeFileSync(`data/output/${id}.json`, JSON.stringify(rows.filter((r: any) => r.target && r.ok), null, 2));
+        } catch {}
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
         broadcast({ type: 'task-done', id });
       } catch (e: any) {
