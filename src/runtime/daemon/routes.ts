@@ -6,6 +6,8 @@ import Fastify from 'fastify';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
+import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
+import { createQueueService } from '../../application/queue/queue-service.js';
 
 export interface RouteContext {
   broadcast: (msg: any) => void;
@@ -222,13 +224,57 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     });
   }
 
+  const runningTasks = new Set<string>();
   app.post('/tasks', async (req: any) => {
     const body = req.body as any;
     const id = `task-${Date.now()}`;
     storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
       .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
+    const entries = Array.isArray(body?.entries) ? body.entries : [];
+    if (entries.length) {
+      try {
+        mkdirSync('data/tasks', { recursive: true });
+        writeFileSync(`data/tasks/${id}.json`, JSON.stringify(entries));
+      } catch {}
+      const q = createQueueService(storage.db);
+      q.enqueueAll(id, entries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? String(e.idx ?? 0) })));
+    }
     broadcast({ type: 'task-created', id });
     return { id };
+  });
+
+  app.post('/tasks/:id/run', async (req: any) => {
+    const { id } = req.params;
+    const body = req.body as any;
+    const targetLang = body?.targetLang ?? 'zh-CN';
+    if (runningTasks.has(id)) return { ok: false, error: 'already running' };
+    runningTasks.add(id);
+    storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
+    broadcast({ type: 'task-started', id });
+    // 异步执行，不阻塞响应
+    (async () => {
+      try {
+        let entries: any[] = [];
+        try { entries = JSON.parse(readFileSync(`data/tasks/${id}.json`, 'utf8')); } catch {}
+        const byIdx = new Map(entries.map((e: any) => [e.idx ?? 0, e]));
+        const q = createQueueService(storage.db);
+        const node = new GoogleFreeNode();
+        while (await q.processNext(id, async (idx, _hash) => {
+          const e = byIdx.get(idx) ?? { source: '' };
+          const t0 = Date.now();
+          const r = await node.translate({ text: e.source ?? '', targetLang });
+          return { ok: r.ok, target: r.text, channel: 'free', nodeId: node.id, error: r.error, attempts: 1, durationMs: Date.now() - t0 };
+        })) { /* continue */ }
+        storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
+        broadcast({ type: 'task-done', id });
+      } catch (e: any) {
+        storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
+        broadcast({ type: 'task-failed', id, error: String(e?.message ?? e) });
+      } finally {
+        runningTasks.delete(id);
+      }
+    })();
+    return { ok: true, id };
   });
 
   app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes').all());
