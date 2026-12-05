@@ -236,6 +236,15 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const rawEntries = Array.isArray(body?.entries) ? body.entries : [];
     // 过滤空/空白词条，避免空词条进入翻译流程
     let entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
+    // 自动抽取候选术语并写入术语表（全局 scope）
+    try {
+      const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
+      const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
+      for (const c of candidates.slice(0, 50)) {
+        storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)`)
+          .run(c.term, 'candidate', null, null, 0, Date.now());
+      }
+    } catch {}
     // 增量：基于已有任务复用已翻译词条
     const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
     if (baseTaskId && entries.length) {
@@ -314,7 +323,13 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
             const { checkTermGate } = await import('../../application/term/term-service.js');
             const gate = checkTermGate(text, r.text ?? '', terms as any);
-            retranslate = !gate.ok;
+            if (!gate.ok) retranslate = true;
+          } catch {}
+          // QA 闸门：结构/语义检查
+          try {
+            const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
+            const checks = [...structureChecks(text, r.text ?? ''), ...semanticChecks(text, r.text ?? '')];
+            if (checks.some(c => !c.passed)) retranslate = true;
           } catch {}
           return { ok: r.ok, target: r.text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
         })) { /* continue */ }
