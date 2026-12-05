@@ -3,6 +3,8 @@
  */
 
 import Fastify from 'fastify';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 
 export interface RouteContext {
@@ -22,21 +24,41 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     for (const s of wsClients) { try { s.send(data); } catch {} }
   };
 
-  // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取
+  // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 data/proxy.json）
+  const proxyFile = join(process.cwd(), 'data', 'proxy.json');
   const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
+  // 启动时恢复已保存的代理配置
+  try {
+    if (existsSync(proxyFile)) {
+      const saved = JSON.parse(readFileSync(proxyFile, 'utf8'));
+      proxyPool.enabled = !!saved.enabled;
+      if (Array.isArray(saved.endpoints)) {
+        for (const e of saved.endpoints) proxyPool.endpoints.push(e);
+      }
+    }
+  } catch {}
+  const saveProxy = () => {
+    try {
+      mkdirSync(join(process.cwd(), 'data'), { recursive: true });
+      writeFileSync(proxyFile, JSON.stringify({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints }, null, 2));
+    } catch {}
+  };
   app.get('/proxy', async () => ({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints }));
   app.post('/proxy/enabled', async (req: any) => {
     const body = req.body as any;
     proxyPool.enabled = !!body?.enabled;
+    saveProxy();
     return { enabled: proxyPool.enabled };
   });
   app.post('/proxy/import', async (req: any) => {
     const body = req.body as any;
     const n = proxyPool.importFromClashYaml(body?.yaml ?? '');
+    saveProxy();
     return { imported: n, total: proxyPool.endpoints.length };
   });
   app.post('/proxy/health', async () => {
     await proxyPool.healthCheck();
+    saveProxy();
     return { endpoints: proxyPool.endpoints };
   });
   app.post('/proxy/pick', async () => {
