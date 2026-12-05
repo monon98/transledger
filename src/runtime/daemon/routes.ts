@@ -235,7 +235,28 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
     const rawEntries = Array.isArray(body?.entries) ? body.entries : [];
     // 过滤空/空白词条，避免空词条进入翻译流程
-    const entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
+    let entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
+    // 增量：基于已有任务复用已翻译词条
+    const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
+    if (baseTaskId && entries.length) {
+      try {
+        const oldRows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
+        const oldEntries = oldRows.map((r: any) => ({ idx: r.idx, source: '', sourceHash: r.source_hash, target: r.ok ? r.target : undefined }));
+        const newEntries = entries.map((e: any, i: number) => ({ idx: e.idx ?? i, source: e.source, sourceHash: e.sourceHash ?? createHash('sha256').update(e.source).digest('hex'), target: undefined }));
+        // 动态导入 matcher
+        const { matchIncremental } = await import('../../application/incremental/matcher.js');
+        const res = matchIncremental(oldEntries as any, newEntries as any);
+        // 复用的词条直接写入新任务台账
+        for (const r of res.reused) {
+          storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, r.idx, r.sourceHash, r.target ?? null, 'reused', null, 0, 1, null, 0, Date.now());
+        }
+        entries = res.toTranslate.map((e: any) => ({ ...e, source: newEntries.find((n: any) => n.idx === e.idx)?.source ?? e.source }));
+      } catch {}
+    }
+    if (entries.length === 0 && baseTaskId) {
+      storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
+    }
     if (entries.length) {
       try {
         mkdirSync('data/tasks', { recursive: true });
