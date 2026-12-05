@@ -91,11 +91,18 @@
       <div class="row">
         <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
         <button id="proxyHealthBtn">健康检查</button>
+        <button id="proxyRefreshBtn">刷新订阅</button>
+        <label style="margin-left:12px;"><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新(5min)</label>
       </div>
-      <p>导入 Clash 订阅 YAML：</p>
+      <p>订阅 URL（Clash）：</p>
+      <input id="proxyUrl" type="text" style="width:100%;" placeholder="https://sub.danhu.dpdns.org/paste/.../clash"/>
+      <div class="row" style="margin-top:8px;">
+        <button id="proxyImportUrlBtn">从 URL 导入</button>
+      </div>
+      <p style="margin-top:12px;">或粘贴 Clash YAML：</p>
       <textarea id="proxyYaml" rows="6" style="width:100%;font-family:monospace;font-size:12px;"></textarea>
       <div class="row" style="margin-top:8px;">
-        <button id="proxyImportBtn">导入</button>
+        <button id="proxyImportBtn">导入 YAML</button>
         <span id="proxyStatus" class="badge">-</span>
       </div>
       <table style="margin-top:12px;"><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>健康</th><th>失败次数</th></tr></thead><tbody id="proxyBody"></tbody></table>
@@ -231,6 +238,7 @@ async function loadProxy() {
   try { p = await api('/proxy'); }
   catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle').checked = !!p.enabled;
+  if (p.subscriptionUrl) document.getElementById('proxyUrl').value = p.subscriptionUrl;
   const tbody = document.getElementById('proxyBody');
   tbody.innerHTML = '';
   (p.endpoints || []).forEach(e => {
@@ -240,6 +248,40 @@ async function loadProxy() {
   });
   document.getElementById('proxyStatus').textContent = `共 ${ (p.endpoints||[]).length } 个端点` + (p.enabled ? ' · 已启用' : '');
 }
+
+document.getElementById('proxyImportUrlBtn').addEventListener('click', async () => {
+  const url = document.getElementById('proxyUrl').value.trim();
+  const status = document.getElementById('proxyStatus');
+  if (!url) { status.textContent = '请输入订阅 URL'; return; }
+  status.textContent = '导入中…';
+  try {
+    const r = await api('/proxy/import-url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    if (r.error) throw new Error(r.error);
+    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '导入失败：' + e.message;
+  }
+});
+document.getElementById('proxyRefreshBtn').addEventListener('click', async () => {
+  const status = document.getElementById('proxyStatus');
+  status.textContent = '刷新中…';
+  try {
+    const r = await api('/proxy/refresh', { method: 'POST' });
+    if (r.error) throw new Error(r.error);
+    status.textContent = `刷新：导入 ${r.imported} 个，共 ${r.total} 个`;
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '刷新失败：' + e.message;
+  }
+});
+let autoRefreshTimer = null;
+document.getElementById('proxyAutoRefresh').addEventListener('change', (e) => {
+  if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+  if (e.target.checked) {
+    autoRefreshTimer = setInterval(() => { document.getElementById('proxyRefreshBtn').click(); }, 5 * 60 * 1000);
+  }
+});
 
 document.getElementById('proxyToggle').addEventListener('change', async (e) => {
   const status = document.getElementById('proxyStatus');

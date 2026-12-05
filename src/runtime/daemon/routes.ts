@@ -27,6 +27,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 data/proxy.json）
   const proxyFile = join(process.cwd(), 'data', 'proxy.json');
   const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
+  let subscriptionUrl = '';
   // 启动时恢复已保存的代理配置
   try {
     if (existsSync(proxyFile)) {
@@ -35,15 +36,27 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       if (Array.isArray(saved.endpoints)) {
         for (const e of saved.endpoints) proxyPool.endpoints.push(e);
       }
+      subscriptionUrl = saved.subscriptionUrl ?? '';
     }
   } catch {}
   const saveProxy = () => {
     try {
       mkdirSync(join(process.cwd(), 'data'), { recursive: true });
-      writeFileSync(proxyFile, JSON.stringify({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints }, null, 2));
+      writeFileSync(proxyFile, JSON.stringify({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptionUrl }, null, 2));
     } catch {}
   };
-  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints }));
+  const fetchSubscription = async (url: string) => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    // 清空旧端点后重新导入
+    proxyPool.endpoints.length = 0;
+    const n = proxyPool.importFromClashYaml(text);
+    subscriptionUrl = url;
+    saveProxy();
+    return n;
+  };
+  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptionUrl }));
   app.post('/proxy/enabled', async (req: any) => {
     const body = req.body as any;
     proxyPool.enabled = !!body?.enabled;
@@ -55,6 +68,26 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const n = proxyPool.importFromClashYaml(body?.yaml ?? '');
     saveProxy();
     return { imported: n, total: proxyPool.endpoints.length };
+  });
+  app.post('/proxy/import-url', async (req: any) => {
+    const body = req.body as any;
+    const url = body?.url;
+    if (!url) return { error: 'url required' };
+    try {
+      const n = await fetchSubscription(url);
+      return { imported: n, total: proxyPool.endpoints.length, subscriptionUrl };
+    } catch (e: any) {
+      return { error: String(e?.message ?? e) };
+    }
+  });
+  app.post('/proxy/refresh', async () => {
+    if (!subscriptionUrl) return { error: 'no subscription url saved' };
+    try {
+      const n = await fetchSubscription(subscriptionUrl);
+      return { imported: n, total: proxyPool.endpoints.length };
+    } catch (e: any) {
+      return { error: String(e?.message ?? e) };
+    }
   });
   app.post('/proxy/health', async () => {
     await proxyPool.healthCheck();
