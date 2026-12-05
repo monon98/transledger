@@ -256,9 +256,25 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.post('/glossary/:term', async (req: any) => {
     const { term } = req.params;
     const body = req.body as any;
-    storage.db.prepare(`INSERT INTO glossary (term, kind, target, retranslate, created_at) VALUES (?,?,?,?,?)
-      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate`).run(term, body?.kind ?? 'candidate', body?.target ?? null, body?.retranslate ? 1 : 0, Date.now());
+    const taskId = body?.taskId ?? body?.task_id ?? null;
+    storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target, task_id=excluded.task_id, retranslate=excluded.retranslate`).run(term, body?.kind ?? 'candidate', body?.target ?? null, taskId, body?.retranslate ? 1 : 0, Date.now());
     return { ok: true };
+  });
+  app.get('/ledger', async (req: any) => {
+    const taskId = req.query?.taskId ?? req.query?.task_id;
+    try {
+      if (taskId) return storage.db.prepare('SELECT * FROM ledger WHERE task_id=? ORDER BY idx').all(taskId);
+      return storage.db.prepare('SELECT * FROM ledger ORDER BY task_id, idx LIMIT 500').all();
+    } catch { return []; }
+  });
+  app.post('/ledger/:taskId/:idx/retranslate', async (req: any) => {
+    const { taskId, idx } = req.params;
+    const body = req.body as any;
+    try {
+      storage.db.prepare('UPDATE ledger SET retranslate=? WHERE task_id=? AND idx=?').run(body?.retranslate ? 1 : 0, taskId, Number(idx));
+      return { ok: true };
+    } catch (e: any) { return { error: String(e?.message ?? e) }; }
   });
 
   app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());

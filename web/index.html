@@ -31,6 +31,7 @@
   <a href="#/tasks" data-route="tasks">任务</a>
   <a href="#/nodes" data-route="nodes">节点</a>
   <a href="#/terms" data-route="terms">术语</a>
+  <a href="#/review" data-route="review">检查翻译</a>
   <a href="#/audit" data-route="audit">审计</a>
   <a href="#/logs" data-route="logs">日志</a>
   <a href="#/debug" data-route="debug">调试</a>
@@ -62,7 +63,17 @@
   <div id="view-terms" class="view">
     <section>
       <h2>术语管理（可标记是否需重新翻译）</h2>
-      <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>需重译</th></tr></thead><tbody id="glossaryBody"></tbody></table>
+      <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>范围</th><th>需重译</th></tr></thead><tbody id="glossaryBody"></tbody></table>
+    </section>
+  </div>
+  <div id="view-review" class="view">
+    <section>
+      <h2>检查翻译（可标记需重新翻译）</h2>
+      <div class="row">
+        <label>任务 <select id="reviewTaskSelect"></select></label>
+        <button id="reviewLoadBtn">加载</button>
+      </div>
+      <table><thead><tr><th>任务</th><th>序号</th><th>译文</th><th>节点</th><th>状态</th><th>需重译</th></tr></thead><tbody id="reviewBody"></tbody></table>
     </section>
   </div>
   <div id="view-audit" class="view">
@@ -121,7 +132,7 @@
 </main>
 
 <script>
-const routes = ['tasks','nodes','terms','audit','logs','debug','proxy'];
+const routes = ['tasks','nodes','terms','review','audit','logs','debug','proxy'];
 
 function currentRoute() {
   const h = location.hash.replace(/^#\/?/, '');
@@ -220,6 +231,7 @@ async function loadGlossary() {
   (Array.isArray(g) ? g : []).forEach(x => {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${x.term}</td><td>${x.kind}</td><td>${x.target || '-'}</td>
+      <td>${x.task_id ? ('任务 ' + x.task_id) : '全局'}</td>
       <td><input type="checkbox" ${x.retranslate ? 'checked' : ''} data-term="${x.term}"/></td>`;
     tbody.appendChild(tr);
   });
@@ -415,8 +427,40 @@ document.getElementById('proxyHealthBtn').addEventListener('click', async () => 
   }
 });
 
+async function loadReview() {
+  const sel = document.getElementById('reviewTaskSelect');
+  // populate task select
+  const tasks = await api('/tasks').catch(() => []);
+  const cur = sel.value;
+  sel.innerHTML = '';
+  (Array.isArray(tasks) ? tasks : []).forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = t.id + ' (' + t.status + ')';
+    sel.appendChild(opt);
+  });
+  if (cur) sel.value = cur;
+  const tid = sel.value;
+  const rows = await api('/ledger' + (tid ? '?taskId=' + encodeURIComponent(tid) : '')).catch(() => []);
+  const tbody = document.getElementById('reviewBody');
+  tbody.innerHTML = '';
+  (Array.isArray(rows) ? rows : []).forEach(r => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td>${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${r.ok ? '✓' : (r.error ? '✗' : '-')}</td>
+      <td><input type="checkbox" ${r.retranslate ? 'checked' : ''} data-task="${r.task_id}" data-idx="${r.idx}"/></td>`;
+    tbody.appendChild(tr);
+  });
+  tbody.querySelectorAll('input[type=checkbox]').forEach(cb => {
+    cb.addEventListener('change', async (e) => {
+      const tid = e.target.dataset.task;
+      const idx = e.target.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: e.target.checked }) }).catch(()=>{});
+    });
+  });
+}
+document.getElementById('reviewLoadBtn').addEventListener('click', loadReview);
 async function loadAll() {
-  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy()]);
+  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy(), loadReview()]);
 }
 
 document.getElementById('createTaskBtn').addEventListener('click', async () => {

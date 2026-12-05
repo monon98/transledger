@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   ok INTEGER NOT NULL DEFAULT 0,
   error TEXT,
   duration_ms INTEGER,
+  retranslate INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (task_id, idx)
 );
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS glossary (
   term TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
   target TEXT,
+  task_id TEXT,
   retranslate INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
@@ -124,6 +126,10 @@ export function createStorage(dbPath: string): Storage {
   for (const col of ["circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0']) {
     try { db.exec(`ALTER TABLE nodes ADD COLUMN ${col}`); } catch {}
   }
+  // 兼容旧库：术语表补齐 task_id（区分全局/单任务）
+  try { db.exec('ALTER TABLE glossary ADD COLUMN task_id TEXT'); } catch {}
+  // 兼容旧库：账本补齐 retranslate 标记
+  try { db.exec('ALTER TABLE ledger ADD COLUMN retranslate INTEGER NOT NULL DEFAULT 0'); } catch {}
   // 种子：首次启动时写入默认节点，便于节点管理页面与调度器使用
   const count = (db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as any)?.c ?? 0;
   if (count === 0) {
