@@ -420,6 +420,13 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());
+  app.get('/audit/export', async (req: any, reply: any) => {
+    const rows = storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC').all() as any[];
+    const csv = ['id,ts,action,detail', ...rows.map((r: any) => `${r.id},${r.ts},"${r.action}","${String(r.detail ?? '').replace(/"/g, '""')}"`)].join('\\n');
+    reply.header('Content-Type', 'text/csv');
+    reply.header('Content-Disposition', 'attachment; filename="audit.csv"');
+    return csv;
+  });
 
   app.get('/logs', async () => {
     try {

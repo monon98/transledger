@@ -38,9 +38,17 @@ export function classifyAdult(text: string, keywords: string[]): boolean {
  * @param adultKeywords 成人关键词列表。
  * @returns 处理结果，空文本会被跳过。
  */
+// 代码片段识别：包含典型代码特征时跳过翻译
+const CODE_PATTERNS = [/```/, /\b(function|const|let|var|import|export|class|interface|return)\b/, /[{};]/, /=>/];
+
+export function isCodeSnippet(text: string): boolean {
+  return CODE_PATTERNS.some(p => p.test(text));
+}
+
 export function processSpecialText(text: string, adultKeywords: string[]): SpecialTextResult {
   const normalized = normalizeText(text);
   if (normalized.length === 0) return { normalized, isAdult: false, skipped: true, reason: 'empty' };
+  if (isCodeSnippet(normalized)) return { normalized, isAdult: false, skipped: true, reason: 'code' };
   const isAdult = classifyAdult(normalized, adultKeywords);
   return { normalized, isAdult, skipped: false };
 }
