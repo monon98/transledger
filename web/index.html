@@ -49,7 +49,7 @@
   <div id="view-nodes" class="view">
     <section>
       <h2>节点管理</h2>
-      <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>最大字符</th><th>批量</th><th>成人内容</th></tr></thead><tbody id="nodesBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>最大字符</th><th>批量</th><th>NSFW</th></tr></thead><tbody id="nodesBody"></tbody></table>
     </section>
   </div>
   <div id="view-terms" class="view">
@@ -110,6 +110,9 @@ async function api(path, opts) {
 }
 
 async function loadNodes() {
+  // 编辑进行中（焦点在节点表格内）时不重建 DOM，避免输入被刷新冲掉
+  const active = document.activeElement;
+  if (active && active.closest && active.closest('#nodesBody')) return;
   const nodes = await api('/nodes').catch(() => []);
   const tbody = document.getElementById('nodesBody');
   tbody.innerHTML = '';
