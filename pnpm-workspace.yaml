@@ -1,6 +1,2 @@
-allowBuilds:
-  better-sqlite3: true
-  esbuild: true
-minimumReleaseAgeExclude:
-  - '@rollup/rollup-linux-ppc64-gnu@4.70.0'
-  - '@rollup/rollup-openharmony-arm64@4.70.0'
+onlyBuiltDependencies:
+  - better-sqlite3
