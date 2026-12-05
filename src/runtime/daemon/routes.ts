@@ -27,7 +27,6 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 data/proxy.json）
   const proxyFile = join(process.cwd(), 'data', 'proxy.json');
   const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
-  let subscriptionUrl = '';
   // 启动时恢复已保存的代理配置
   try {
     if (existsSync(proxyFile)) {
@@ -36,13 +35,17 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       if (Array.isArray(saved.endpoints)) {
         for (const e of saved.endpoints) proxyPool.endpoints.push(e);
       }
-      subscriptionUrl = saved.subscriptionUrl ?? '';
+      if (Array.isArray(saved.subscriptions)) {
+        for (const u of saved.subscriptions) proxyPool.addSubscription(u);
+      } else if (saved.subscriptionUrl) {
+        proxyPool.addSubscription(saved.subscriptionUrl);
+      }
     }
   } catch {}
   const saveProxy = () => {
     try {
       mkdirSync(join(process.cwd(), 'data'), { recursive: true });
-      writeFileSync(proxyFile, JSON.stringify({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptionUrl }, null, 2));
+      writeFileSync(proxyFile, JSON.stringify({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptions: proxyPool.subscriptions }, null, 2));
     } catch {}
   };
   const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
@@ -50,14 +53,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
-    // 清空旧端点后重新导入
-    proxyPool.endpoints.length = 0;
     const n = proxyPool.importFromClashYaml(text);
-    subscriptionUrl = url;
+    proxyPool.addSubscription(url);
     saveProxy();
     return n;
   };
-  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptionUrl }));
+  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptions: proxyPool.subscriptions }));
   app.post('/proxy/enabled', async (req: any) => {
     const body = req.body as any;
     proxyPool.enabled = !!body?.enabled;
@@ -79,17 +80,26 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     try {
       const n = await fetchSubscription(url);
       proxyLog(`imported ${n} endpoints from URL ${url} (total ${proxyPool.endpoints.length})`);
-      return { imported: n, total: proxyPool.endpoints.length, subscriptionUrl };
+      return { imported: n, total: proxyPool.endpoints.length };
     } catch (e: any) {
       proxyLog(`import-url failed: ${e?.message ?? e}`);
       return { error: String(e?.message ?? e) };
     }
   });
+  app.post('/proxy/remove-subscription', async (req: any) => {
+    const body = req.body as any;
+    const url = body?.url;
+    if (!url) return { error: 'url required' };
+    proxyPool.removeSubscription(url);
+    saveProxy();
+    proxyLog(`removed subscription ${url}`);
+    return { subscriptions: proxyPool.subscriptions };
+  });
   app.post('/proxy/refresh', async () => {
-    if (!subscriptionUrl) return { error: 'no subscription url saved' };
+    if (proxyPool.subscriptions.length === 0) return { error: 'no subscription url saved' };
     try {
-      const n = await fetchSubscription(subscriptionUrl);
-      proxyLog(`refreshed subscription: imported ${n} (total ${proxyPool.endpoints.length})`);
+      const n = await proxyPool.refreshAll();
+      proxyLog(`refreshed all subscriptions: imported ${n} (total ${proxyPool.endpoints.length})`);
       return { imported: n, total: proxyPool.endpoints.length };
     } catch (e: any) {
       proxyLog(`refresh failed: ${e?.message ?? e}`);
@@ -102,6 +112,22 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
     proxyLog(`health check: ${healthy}/${proxyPool.endpoints.length} healthy`);
     return { endpoints: proxyPool.endpoints };
+  });
+  app.post('/proxy/delete-endpoint', async (req: any) => {
+    const body = req.body as any;
+    if (!body?.id) return { error: 'id required' };
+    proxyPool.deleteEndpoint(body.id);
+    saveProxy();
+    proxyLog(`deleted endpoint ${body.id}`);
+    return { total: proxyPool.endpoints.length };
+  });
+  app.post('/proxy/set-excluded', async (req: any) => {
+    const body = req.body as any;
+    if (!body?.id) return { error: 'id required' };
+    proxyPool.setExcluded(body.id, !!body.excluded);
+    saveProxy();
+    proxyLog(`endpoint ${body.id} excluded=${!!body.excluded}`);
+    return { ok: true };
   });
   app.post('/proxy/pick', async () => {
     const ep = proxyPool.pick();

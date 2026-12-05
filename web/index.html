@@ -92,21 +92,26 @@
       <div class="row">
         <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
         <button id="proxyHealthBtn">健康检查</button>
-        <button id="proxyRefreshBtn">刷新订阅</button>
+        <button id="proxyRefreshBtn">刷新全部订阅</button>
         <label style="margin-left:12px;"><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新(5min)</label>
       </div>
-      <p>订阅 URL（Clash）：</p>
-      <input id="proxyUrl" type="text" style="width:100%;" placeholder="https://sub.danhu.dpdns.org/paste/.../clash"/>
-      <div class="row" style="margin-top:8px;">
-        <button id="proxyImportUrlBtn">从 URL 导入</button>
+      <h3 style="margin-top:12px;">订阅链接</h3>
+      <div class="row">
+        <input id="proxyUrl" type="text" style="flex:1;" placeholder="https://.../clash"/>
+        <button id="proxyImportUrlBtn">添加订阅</button>
       </div>
+      <ul id="proxySubs" style="margin-top:8px;padding-left:18px;"></ul>
       <p style="margin-top:12px;">或粘贴 Clash YAML：</p>
       <textarea id="proxyYaml" rows="6" style="width:100%;font-family:monospace;font-size:12px;"></textarea>
       <div class="row" style="margin-top:8px;">
         <button id="proxyImportBtn">导入 YAML</button>
         <span id="proxyStatus" class="badge">-</span>
       </div>
-      <table style="margin-top:12px;"><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>健康</th><th>失败次数</th></tr></thead><tbody id="proxyBody"></tbody></table>
+      <div class="row" style="margin-top:12px;">
+        <button id="poolTabFull" class="tab active">全池</button>
+        <button id="poolTabCand" class="tab">备选池</button>
+      </div>
+      <table style="margin-top:8px;"><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>健康</th><th>延迟(ms)</th><th>失败</th><th>操作</th></tr></thead><tbody id="proxyBody"></tbody></table>
     </section>
   </div>
 </main>
@@ -242,20 +247,52 @@ async function loadDebug() {
   }
 }
 
+let poolView = 'full'; // 'full' | 'cand'
 async function loadProxy() {
   let p;
   try { p = await api('/proxy'); }
   catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle').checked = !!p.enabled;
-  if (p.subscriptionUrl) document.getElementById('proxyUrl').value = p.subscriptionUrl;
+  // subscriptions list
+  const ul = document.getElementById('proxySubs');
+  ul.innerHTML = '';
+  (p.subscriptions || []).forEach(u => {
+    const li = document.createElement('li');
+    li.style.marginBottom = '4px';
+    li.innerHTML = `${u} <button data-url="${u}" class="sub-del" style="margin-left:8px;">删除</button>`;
+    ul.appendChild(li);
+  });
+  ul.querySelectorAll('.sub-del').forEach(b => b.addEventListener('click', async () => {
+    await api('/proxy/remove-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: b.dataset.url }) });
+    showToast('已删除订阅', 'ok');
+    loadProxy();
+  }));
+  // endpoints
   const tbody = document.getElementById('proxyBody');
   tbody.innerHTML = '';
-  (p.endpoints || []).forEach(e => {
+  const list = (p.endpoints || []).filter(e => poolView === 'full' ? true : !e.excluded);
+  list.forEach(e => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.failCount}</td>`;
+    tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.latency >= 0 ? e.latency : '-'}</td><td>${e.failCount}</td>
+      <td>
+        <button class="excl-btn" data-id="${e.id}" data-excl="${e.excluded}">${e.excluded ? '恢复备选' : '剔除备选'}</button>
+        <button class="del-btn" data-id="${e.id}">删除</button>
+      </td>`;
     tbody.appendChild(tr);
   });
-  document.getElementById('proxyStatus').textContent = `共 ${ (p.endpoints||[]).length } 个端点` + (p.enabled ? ' · 已启用' : '');
+  tbody.querySelectorAll('.excl-btn').forEach(b => b.addEventListener('click', async () => {
+    const excl = b.dataset.excl === 'true' ? false : true;
+    await api('/proxy/set-excluded', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, excluded: excl }) });
+    showToast(excl ? '已剔除出备选池' : '已恢复到备选池', 'ok');
+    loadProxy();
+  }));
+  tbody.querySelectorAll('.del-btn').forEach(b => b.addEventListener('click', async () => {
+    await api('/proxy/delete-endpoint', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id }) });
+    showToast('已删除端点', 'ok');
+    loadProxy();
+  }));
+  const candCount = (p.endpoints || []).filter(e => !e.excluded).length;
+  document.getElementById('proxyStatus').textContent = `全池 ${ (p.endpoints||[]).length } · 备选 ${candCount}` + (p.enabled ? ' · 已启用' : '');
 }
 
 document.getElementById('proxyImportUrlBtn').addEventListener('click', async () => {
@@ -334,6 +371,9 @@ document.getElementById('proxyHealthBtn').addEventListener('click', async () => 
     showToast('健康检查失败：' + e.message, 'error');
   }
 });
+
+document.getElementById('poolTabFull').addEventListener('click', () => { poolView = 'full'; document.getElementById('poolTabFull').classList.add('active'); document.getElementById('poolTabCand').classList.remove('active'); loadProxy(); });
+document.getElementById('poolTabCand').addEventListener('click', () => { poolView = 'cand'; document.getElementById('poolTabCand').classList.add('active'); document.getElementById('poolTabFull').classList.remove('active'); loadProxy(); });
 
 async function loadAll() {
   await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy()]);
