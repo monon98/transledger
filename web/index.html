@@ -51,6 +51,13 @@
         <button id="createTaskBtn">创建示例任务</button>
         <button id="refreshBtn">刷新</button>
       </div>
+      <div class="row" style="margin-top:8px;">
+        <textarea id="newTaskEntries" rows="4" style="width:100%;max-width:600px;" placeholder="每行一条待翻译文本"></textarea>
+      </div>
+      <div class="row" style="margin-top:4px;">
+        <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>
+        <button id="createCustomTaskBtn">创建并运行自定义任务</button>
+      </div>
       <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
     </section>
   </div>
@@ -204,6 +211,12 @@ async function loadTasks() {
   const tasks = await api('/tasks').catch(() => []);
   const tbody = document.getElementById('tasksBody');
   tbody.innerHTML = '';
+  const baseSel = document.getElementById('newTaskBase');
+  if (baseSel) {
+    const cur = baseSel.value;
+    baseSel.innerHTML = '<option value="">无</option>' + (Array.isArray(tasks) ? tasks : []).map(t => `<option value="${t.id}">任务 ${t.id}</option>`).join('');
+    if (cur) baseSel.value = cur;
+  }
   (Array.isArray(tasks) ? tasks : []).forEach(t => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
@@ -509,6 +522,18 @@ document.getElementById('createTaskBtn').addEventListener('click', async () => {
     { idx: 1, source: 'This is a test sentence.' },
     { idx: 2, source: 'Good morning.' }
   ] }) }).catch(()=>null);
+  if (res && res.id) await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+  loadAll();
+});
+document.getElementById('createCustomTaskBtn').addEventListener('click', async () => {
+  const text = document.getElementById('newTaskEntries').value || '';
+  const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (lines.length === 0) { alert('请输入至少一条文本'); return; }
+  const entries = lines.map((s, i) => ({ idx: i, source: s }));
+  const base = document.getElementById('newTaskBase').value;
+  const body = { profile: 'default', entries };
+  if (base) body.baseTaskId = base;
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(()=>null);
   if (res && res.id) await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
   loadAll();
 });
