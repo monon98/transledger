@@ -147,12 +147,15 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return { endpoint: ep ?? null };
   });
 
-  app.register(async (fastify: any) => {
-    fastify.get('/ws', { websocket: true }, (conn: any) => {
-      wsClients.add(conn.socket);
-      conn.socket.send(JSON.stringify({ type: 'hello' }));
-      conn.socket.on('close', () => wsClients.delete(conn.socket));
-    });
+  app.get('/ws', { websocket: true }, (socket: any, req: any) => {
+    try {
+      wsClients.add(socket);
+      socket.send(JSON.stringify({ type: 'hello' }));
+      socket.on('close', () => wsClients.delete(socket));
+      socket.on('error', (e: any) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] error: ${e?.message ?? e}\\n`); } catch {} });
+    } catch (e: any) {
+      try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] handler error: ${e?.message ?? e}\\n`); } catch {}
+    }
   });
 
   app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());

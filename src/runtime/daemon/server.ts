@@ -35,7 +35,7 @@ export async function buildServer(dbPath: string) {
   });
   app.addHook('preHandler', async (req, reply) => {
     if (!authEnabled) return;
-    if (req.url === '/health' || req.url === '/ui' || req.url === '/auth/login') return;
+    if (req.url === '/health' || req.url === '/ui' || req.url === '/app' || req.url === '/auth/login' || req.url === '/ws') return;
     const auth = req.headers.authorization ?? '';
     const t = auth.replace(/^Bearer\\s+/i, '');
     if (!tokens.has(t)) { reply.code(401).send({ error: 'unauthorized' }); }
