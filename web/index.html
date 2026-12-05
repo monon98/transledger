@@ -56,7 +56,7 @@
   <div id="view-nodes" class="view">
     <section>
       <h2>节点管理</h2>
-      <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>最大字符</th><th>批量</th><th>NSFW</th></tr></thead><tbody id="nodesBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>优先级</th></tr></thead><tbody id="nodesBody"></tbody></table>
     </section>
   </div>
   <div id="view-terms" class="view">
@@ -91,6 +91,7 @@
       <h2>代理池（多 IP / Clash 订阅）</h2>
       <div class="row">
         <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
+        <label style="margin-left:12px;">并行代理数 <input type="number" id="proxyMaxParallel" min="1" value="3" style="width:50px;"/></label>
         <button id="proxyHealthBtn">健康检查</button>
         <button id="proxyRefreshBtn">刷新全部订阅</button>
         <label style="margin-left:12px;"><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新(5min)</label>
@@ -167,9 +168,7 @@ async function loadNodes() {
     tr.innerHTML = `
       <td>${n.id}</td><td>${n.type}</td>
       <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
-      <td><input type="number" value="${n.max_chars ?? ''}" data-id="${n.id}" data-field="maxChars"/></td>
-      <td><input type="checkbox" ${n.batch ? 'checked' : ''} data-id="${n.id}" data-field="batch"/></td>
-      <td><input type="checkbox" ${n.adult ? 'checked' : ''} data-id="${n.id}" data-field="adult"/></td>`;
+      <td><input type="number" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>`;
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll('input').forEach(inp => {
@@ -255,7 +254,7 @@ async function loadProxy() {
   try { p = await api('/proxy'); }
   catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle').checked = !!p.enabled;
-
+  if (p.maxParallel) document.getElementById('proxyMaxParallel').value = p.maxParallel;
   // subscriptions table
   const subsBody = document.getElementById('subsBody');
   subsBody.innerHTML = '';
@@ -374,6 +373,18 @@ document.getElementById('proxyToggle').addEventListener('change', async (e) => {
     e.target.checked = !e.target.checked;
   }
   loadProxy();
+});
+document.getElementById('proxyMaxParallel').addEventListener('change', async (e) => {
+  const v = Number(e.target.value);
+  if (!Number.isFinite(v) || v < 1) { showToast('并行数需 ≥1', 'error'); loadProxy(); return; }
+  try {
+    const r = await api('/proxy/max-parallel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxParallel: v }) });
+    if (r.error) throw new Error(r.error);
+    showToast(`并行代理数设为 ${r.maxParallel}`, 'ok');
+  } catch (err) {
+    showToast('设置失败：' + err.message, 'error');
+    loadProxy();
+  }
 });
 document.getElementById('proxyImportBtn').addEventListener('click', async () => {
   const yaml = document.getElementById('proxyYaml').value;

@@ -30,6 +30,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   try {
     const enabledRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
     if (enabledRow) proxyPool.enabled = enabledRow.value === '1';
+    const mpRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as any;
+    if (mpRow) proxyPool.maxParallel = Number(mpRow.value) || 3;
     const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
     for (const r of rows) proxyPool.endpoints.push({
       id: r.id, host: r.host, port: r.port, protocol: r.protocol,
@@ -62,6 +64,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const insSub = db.prepare('INSERT INTO proxy_subscriptions (url) VALUES (?)');
       for (const u of proxyPool.subscriptions) insSub.run(u);
       db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('enabled',?)").run(proxyPool.enabled ? '1' : '0');
+       db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('max_parallel',?)").run(String(proxyPool.maxParallel));
     } catch {}
   };
   const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
@@ -86,13 +89,22 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     saveProxy();
     return n;
   };
-  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptions: proxyPool.subscriptions }));
+  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, maxParallel: proxyPool.maxParallel, endpoints: proxyPool.endpoints, subscriptions: proxyPool.subscriptions }));
   app.post('/proxy/enabled', async (req: any) => {
     const body = req.body as any;
     proxyPool.enabled = !!body?.enabled;
     saveProxy();
     proxyLog(`proxy ${proxyPool.enabled ? 'enabled' : 'disabled'}`);
     return { enabled: proxyPool.enabled };
+  });
+  app.post('/proxy/max-parallel', async (req: any) => {
+    const body = req.body as any;
+    const v = Number(body?.maxParallel);
+    if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxParallel' };
+    proxyPool.maxParallel = v;
+    saveProxy();
+    proxyLog(`proxy maxParallel set to ${proxyPool.maxParallel}`);
+    return { maxParallel: proxyPool.maxParallel };
   });
   app.post('/proxy/import', async (req: any) => {
     const body = req.body as any;
@@ -232,10 +244,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const body = req.body as any;
     const fields: string[] = [];
     const vals: any[] = [];
-    if (body?.maxChars !== undefined) { fields.push('max_chars=?'); vals.push(body.maxChars); }
-    if (body?.batch !== undefined) { fields.push('batch=?'); vals.push(body.batch ? 1 : 0); }
-    if (body?.adult !== undefined) { fields.push('adult=?'); vals.push(body.adult ? 1 : 0); }
     if (body?.enabled !== undefined) { fields.push('enabled=?'); vals.push(body.enabled ? 1 : 0); }
+    if (body?.priority !== undefined) { fields.push('priority=?'); vals.push(body.priority); }
     if (fields.length) {
       vals.push(id);
       storage.db.prepare(`UPDATE nodes SET ${fields.join(',')} WHERE id=?`).run(...vals);

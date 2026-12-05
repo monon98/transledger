@@ -1,41 +1,89 @@
 /**
- * 基础设施层：代理感知的 fetch 包装，按 data/proxy.json 配置自动走代理。
+ * 基础设施层：代理感知的 fetch 包装，按数据库配置自动走代理。
+ * 支持多个代理节点并行，但每个 IP 同一时间只处理一条请求（串行）。
  */
 
-import { readFileSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
+import { DatabaseSync } from 'node:sqlite';
 
 interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'http' | 'socks5'; healthy: boolean; }
-interface ProxyState { enabled: boolean; endpoints: ProxyEndpoint[]; }
 
-let rr = 0;
-
-function loadProxyState(): ProxyState | null {
+/** 读取代理配置（从 SQLite）。 */
+function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxParallel: number } {
+  const dbPath = process.env.DB_PATH ?? 'data/translate.sqlite';
   try {
-    const f = join(process.cwd(), 'data', 'proxy.json');
-    if (!existsSync(f)) return null;
-    return JSON.parse(readFileSync(f, 'utf8')) as ProxyState;
+    if (!existsSync(dbPath)) return { enabled: false, endpoints: [], maxParallel: 3 };
+    const db = new DatabaseSync(dbPath);
+    const enabledRow = db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
+    const mpRow = db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as any;
+    const endpoints = db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
+    db.close();
+    return {
+      enabled: enabledRow?.value === '1',
+      endpoints: endpoints.map(r => ({ id: r.id, host: r.host, port: r.port, protocol: r.protocol, healthy: !!r.healthy })),
+      maxParallel: mpRow ? Number(mpRow.value) || 3 : 3,
+    };
   } catch {
-    return null;
+    return { enabled: false, endpoints: [], maxParallel: 3 };
   }
 }
 
-/** 代理感知 fetch：启用时自动选取健康端点并走代理。 */
+// 每个 IP 的占用状态
+const busy = new Set<string>();
+
+function pickAvailable(endpoints: ProxyEndpoint[], maxParallel: number): ProxyEndpoint | undefined {
+  const healthy = endpoints.filter(e => e.healthy);
+  if (healthy.length === 0) return undefined;
+  // 可用 = 健康且未被占用，且当前占用数 < maxParallel
+  if (busy.size >= maxParallel) return undefined;
+  const free = healthy.filter(e => !busy.has(e.id));
+  if (free.length === 0) return undefined;
+  // 选择占用最少/延迟最低的：简单轮转，按 id 排序取第一个空闲
+  free.sort((a, b) => a.id.localeCompare(b.id));
+  return free[0];
+}
+
+async function acquireProxy(cfg: { endpoints: ProxyEndpoint[]; maxParallel: number }): Promise<ProxyEndpoint | undefined> {
+  const timeout = 30000;
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const ep = pickAvailable(cfg.endpoints, cfg.maxParallel);
+    if (ep) { busy.add(ep.id); return ep; }
+    // 无可用且无健康节点 → 直接返回 undefined
+    if (cfg.endpoints.filter(e => e.healthy).length === 0) return undefined;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return undefined;
+}
+
+function releaseProxy(ep: ProxyEndpoint | undefined) {
+  if (ep) busy.delete(ep.id);
+}
+
+/** 代理感知 fetch：启用时自动选取健康端点并走代理；每个 IP 串行，多 IP 并行。 */
 export async function proxyFetch(input: any, init?: RequestInit): Promise<Response> {
-  const state = loadProxyState();
-  const endpoints = state?.endpoints?.filter(e => e.healthy) ?? [];
-  if (!state?.enabled || endpoints.length === 0) {
+  const cfg = loadProxyConfig();
+  const endpoints = cfg.endpoints.filter(e => e.healthy);
+  if (!cfg.enabled || endpoints.length === 0) {
     return fetch(input, init);
   }
-  const ep = endpoints[rr % endpoints.length]!;
-  rr++;
+  const ep = await acquireProxy({ endpoints, maxParallel: cfg.maxParallel });
+  if (!ep) {
+    // 无可用代理，直连
+    return fetch(input, init);
+  }
   const proxyUrl = `${ep.protocol}://${ep.host}:${ep.port}`;
   const agent = ep.protocol === 'socks5'
     ? new SocksProxyAgent(proxyUrl)
     : new HttpsProxyAgent(proxyUrl);
   const urlStr = typeof input === 'string' ? input : (input as any)?.url ?? String(input);
   try { (await import('node:fs')).appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
-  return fetch(input, { ...init, agent } as any);
+  try {
+    return await fetch(input, { ...init, agent } as any);
+  } finally {
+    releaseProxy(ep);
+  }
 }

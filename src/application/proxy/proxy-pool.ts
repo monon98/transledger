@@ -20,6 +20,7 @@ export interface ProxyEndpoint {
 /** 代理池接口。 */
 export interface ProxyPool {
   enabled: boolean;
+  maxParallel: number;   // 并行代理节点数上限（每个 IP 串行）
   endpoints: ProxyEndpoint[];
   subscriptions: string[];
   importFromClashYaml(yamlText: string): number;
@@ -41,10 +42,11 @@ const MAX_ACTIVE = 10;
  * @param enabled 是否启用代理，默认 false。
  * @returns 代理池实例。
  */
-export function createProxyPool(enabled = false): ProxyPool {
+export function createProxyPool(enabled = false, maxParallel = 3): ProxyPool {
   const endpoints: ProxyEndpoint[] = [];
   const subscriptions: string[] = [];
   let rrIndex = 0;
+  let _maxParallel = Math.max(1, maxParallel);
 
   const importYaml = (yamlText: string): number => {
     const doc = parse(yamlText) as any;
@@ -71,6 +73,8 @@ export function createProxyPool(enabled = false): ProxyPool {
 
   return {
     enabled,
+    get maxParallel() { return _maxParallel; },
+    set maxParallel(v: number) { _maxParallel = Math.max(1, Number(v) || 1); },
     endpoints,
     subscriptions,
     importFromClashYaml(yamlText: string): number {
