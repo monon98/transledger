@@ -4,12 +4,14 @@ export default function App() {
   const [tasks, setTasks] = useState<any[]>([]);
   const [nodes, setNodes] = useState<any[]>([]);
   const [audit, setAudit] = useState<any[]>([]);
+  const [glossary, setGlossary] = useState<any[]>([]);
 
   const load = async () => {
     const t = await fetch('/tasks').then(r => r.json());
     const n = await fetch('/nodes').then(r => r.json());
     const a = await fetch('/audit').then(r => r.json());
-    setTasks(t); setNodes(n); setAudit(a);
+    const g = await fetch('/glossary').then(r => r.json()).catch(() => []);
+    setTasks(t); setNodes(n); setAudit(a); setGlossary(g || []);
   };
 
   useEffect(() => { load(); const id = setInterval(load, 5000); return () => clearInterval(id); }, []);
@@ -49,6 +51,13 @@ export default function App() {
               <button onClick={async () => { await fetch(`/tasks/${t.id}/cancel`, { method: 'POST' }); load(); }}>取消</button>
             </td>
           </tr>
+        ))}</tbody></table>
+      </section>
+      <section>
+        <h2>术语管理</h2>
+        <table><thead><tr><th>术语</th><th>类型</th><th>译文</th></tr></thead>
+        <tbody>{glossary.map((g: any) => (
+          <tr key={g.term}><td>{g.term}</td><td>{g.kind}</td><td>{g.target || '-'}</td></tr>
         ))}</tbody></table>
       </section>
       <section>
