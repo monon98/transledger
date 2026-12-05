@@ -286,7 +286,8 @@ try {
 } catch {}
 
 loadAll();
-setInterval(loadAll, 5000);
+// 仅作兜底（WS 断线/漏事件时），避免频繁全量重建 DOM 影响编辑
+setInterval(loadAll, 30000);
 </script>
 </body>
 </html>
