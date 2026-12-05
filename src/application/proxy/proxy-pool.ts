@@ -103,6 +103,22 @@ export function createProxyPool(enabled = false): ProxyPool {
       for (let i = endpoints.length - 1; i >= 0; i--) {
         if (endpoints[i]!.failCount >= 3) endpoints.splice(i, 1);
       }
+      // 自动维护备选池：不可用的取消激活；健康节点补齐至 10 个
+      for (const e of endpoints) {
+        if (e.active && !e.healthy) e.active = false;
+      }
+      const activeNow = endpoints.filter(e => e.active).length;
+      if (activeNow < MAX_ACTIVE) {
+        const candidates = endpoints
+          .filter(e => e.healthy && !e.active)
+          .sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency));
+        let need = MAX_ACTIVE - activeNow;
+        for (const c of candidates) {
+          if (need <= 0) break;
+          c.active = true;
+          need--;
+        }
+      }
     },
     pick() {
       let candidates = endpoints.filter(e => e.healthy && e.active);

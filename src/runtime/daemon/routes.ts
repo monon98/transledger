@@ -49,6 +49,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     } catch {}
   };
   const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
+  // 备选池定时 ping（每 2 分钟）
+  setInterval(async () => {
+    try {
+      await proxyPool.healthCheck();
+      saveProxy();
+      const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
+      const active = proxyPool.endpoints.filter(e => e.active).length;
+      proxyLog(`auto-ping: ${healthy}/${proxyPool.endpoints.length} healthy, active ${active}/10`);
+    } catch (e: any) {
+      proxyLog(`auto-ping failed: ${e?.message ?? e}`);
+    }
+  }, 2 * 60 * 1000);
   const fetchSubscription = async (url: string) => {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
