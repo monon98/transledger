@@ -39,33 +39,40 @@ export interface NodeService {
  * @returns 节点服务实例。
  */
 export function createNodeService(db: DatabaseSync): NodeService {
+  const rowToRecord = (r: any): NodeRecord => ({
+    id: r.id, type: r.type, enabled: !!r.enabled, priority: r.priority, maxChars: r.max_chars,
+    batch: !!r.batch, adult: !!r.adult, config: r.config ? JSON.parse(r.config) : {},
+    circuit: (r.circuit as CircuitState) ?? 'CLOSED',
+    cooldownUntil: r.cooldown_until ?? 0,
+    failureCount: r.failure_count ?? 0,
+  });
   return {
     upsert(n) {
-      db.prepare(`INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config) VALUES (?,?,?,?,?,?,?,?)
+      db.prepare(`INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config,circuit,cooldown_until,failure_count) VALUES (?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET type=excluded.type, enabled=excluded.enabled, priority=excluded.priority,
-        max_chars=excluded.max_chars, batch=excluded.batch, adult=excluded.adult, config=excluded.config`)
-        .run(n.id, n.type, n.enabled ? 1 : 0, n.priority, n.maxChars, n.batch ? 1 : 0, n.adult ? 1 : 0, JSON.stringify(n.config));
+        max_chars=excluded.max_chars, batch=excluded.batch, adult=excluded.adult, config=excluded.config,
+        circuit=excluded.circuit, cooldown_until=excluded.cooldown_until, failure_count=excluded.failure_count`)
+        .run(n.id, n.type, n.enabled ? 1 : 0, n.priority, n.maxChars, n.batch ? 1 : 0, n.adult ? 1 : 0, JSON.stringify(n.config), n.circuit, n.cooldownUntil, n.failureCount);
     },
     get(id) {
       const r = db.prepare('SELECT * FROM nodes WHERE id=?').get(id) as any;
       if (!r) return undefined;
-      // 熔断状态在内存中维护，此处返回默认 CLOSED
-      return { id: r.id, type: r.type, enabled: !!r.enabled, priority: r.priority, maxChars: r.max_chars,
-        batch: !!r.batch, adult: !!r.adult, config: r.config ? JSON.parse(r.config) : {},
-        circuit: 'CLOSED', cooldownUntil: 0, failureCount: 0 };
+      return rowToRecord(r);
     },
     list() {
-      return (db.prepare('SELECT * FROM nodes').all() as any[]).map(r => ({
-        id: r.id, type: r.type, enabled: !!r.enabled, priority: r.priority, maxChars: r.max_chars,
-        batch: !!r.batch, adult: !!r.adult, config: r.config ? JSON.parse(r.config) : {},
-        circuit: 'CLOSED', cooldownUntil: 0, failureCount: 0,
-      }));
+      return (db.prepare('SELECT * FROM nodes').all() as any[]).map(rowToRecord);
     },
     setEnabled(id, enabled) {
       db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(enabled ? 1 : 0, id);
     },
-    setCircuit() { /* 熔断状态由内存注册表维护，此处不持久化 */ },
-    recordFailure() {},
-    recordSuccess() {},
+    setCircuit(id, state, cooldownUntil = 0) {
+      db.prepare('UPDATE nodes SET circuit=?, cooldown_until=? WHERE id=?').run(state, cooldownUntil, id);
+    },
+    recordFailure(id) {
+      db.prepare('UPDATE nodes SET failure_count = failure_count + 1, circuit = CASE WHEN failure_count + 1 >= 3 THEN ? ELSE circuit END WHERE id=?').run('OPEN', id);
+    },
+    recordSuccess(id) {
+      db.prepare('UPDATE nodes SET failure_count = 0, circuit = ? WHERE id=?').run('CLOSED', id);
+    },
   };
 }

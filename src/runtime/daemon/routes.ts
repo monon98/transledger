@@ -24,28 +24,44 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     for (const s of wsClients) { try { s.send(data); } catch {} }
   };
 
-  // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 data/proxy.json）
-  const proxyFile = join(process.cwd(), 'data', 'proxy.json');
+  // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
   const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
-  // 启动时恢复已保存的代理配置
+  // 启动时从数据库恢复已保存的代理配置
   try {
-    if (existsSync(proxyFile)) {
-      const saved = JSON.parse(readFileSync(proxyFile, 'utf8'));
-      proxyPool.enabled = !!saved.enabled;
-      if (Array.isArray(saved.endpoints)) {
-        for (const e of saved.endpoints) proxyPool.endpoints.push(e);
-      }
-      if (Array.isArray(saved.subscriptions)) {
-        for (const u of saved.subscriptions) proxyPool.addSubscription(u);
-      } else if (saved.subscriptionUrl) {
-        proxyPool.addSubscription(saved.subscriptionUrl);
-      }
-    }
-  } catch {}
-  const saveProxy = () => {
+    const enabledRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
+    if (enabledRow) proxyPool.enabled = enabledRow.value === '1';
+    const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
+    for (const r of rows) proxyPool.endpoints.push({
+      id: r.id, host: r.host, port: r.port, protocol: r.protocol,
+      healthy: !!r.healthy, latency: r.latency, lastCheck: r.last_check,
+      failCount: r.fail_count, active: !!r.active,
+    });
+    const subs = storage.db.prepare('SELECT url FROM proxy_subscriptions').all() as any[];
+    for (const s of subs) proxyPool.addSubscription(s.url);
+    // 一次性迁移：旧 proxy.json → 数据库
     try {
-      mkdirSync(join(process.cwd(), 'data'), { recursive: true });
-      writeFileSync(proxyFile, JSON.stringify({ enabled: proxyPool.enabled, endpoints: proxyPool.endpoints, subscriptions: proxyPool.subscriptions }, null, 2));
+      const proxyFile = join(process.cwd(), 'data', 'proxy.json');
+      if (proxyPool.endpoints.length === 0 && proxyPool.subscriptions.length === 0 && existsSync(proxyFile)) {
+        const saved = JSON.parse(readFileSync(proxyFile, 'utf8'));
+        if (saved && typeof saved === 'object') {
+          if (Array.isArray(saved.endpoints)) for (const e of saved.endpoints) proxyPool.endpoints.push(e);
+          if (Array.isArray(saved.subscriptions)) for (const u of saved.subscriptions) proxyPool.addSubscription(u);
+          else if (saved.subscriptionUrl) proxyPool.addSubscription(saved.subscriptionUrl);
+          if (saved.enabled !== undefined) proxyPool.enabled = !!saved.enabled;
+          saveProxy();
+        }
+      }
+    } catch {}
+  } catch {}
+  function saveProxy() {
+    try {
+      const db = storage.db;
+      db.exec('DELETE FROM proxy_endpoints; DELETE FROM proxy_subscriptions; DELETE FROM proxy_settings;');
+      const insEp = db.prepare('INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active) VALUES (?,?,?,?,?,?,?,?,?)');
+      for (const e of proxyPool.endpoints) insEp.run(e.id, e.host, e.port, e.protocol, e.healthy ? 1 : 0, e.latency, e.lastCheck, e.failCount, e.active ? 1 : 0);
+      const insSub = db.prepare('INSERT INTO proxy_subscriptions (url) VALUES (?)');
+      for (const u of proxyPool.subscriptions) insSub.run(u);
+      db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('enabled',?)").run(proxyPool.enabled ? '1' : '0');
     } catch {}
   };
   const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };

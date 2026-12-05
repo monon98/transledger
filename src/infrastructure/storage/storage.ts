@@ -49,7 +49,10 @@ CREATE TABLE IF NOT EXISTS nodes (
   max_chars INTEGER NOT NULL DEFAULT 500,
   batch INTEGER NOT NULL DEFAULT 1,
   adult INTEGER NOT NULL DEFAULT 0,
-  config TEXT
+  config TEXT,
+  circuit TEXT NOT NULL DEFAULT 'CLOSED',
+  cooldown_until INTEGER NOT NULL DEFAULT 0,
+  failure_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS audit_log (
   id TEXT PRIMARY KEY,
@@ -70,6 +73,24 @@ CREATE TABLE IF NOT EXISTS glossary (
   target TEXT,
   retranslate INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proxy_endpoints (
+  id TEXT PRIMARY KEY,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  protocol TEXT NOT NULL,
+  healthy INTEGER NOT NULL DEFAULT 1,
+  latency INTEGER NOT NULL DEFAULT -1,
+  last_check INTEGER NOT NULL DEFAULT 0,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS proxy_subscriptions (
+  url TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS proxy_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
 );
 `;
 
@@ -99,6 +120,10 @@ const DEFAULT_NODES: { id: string; type: string; enabled: number; priority: numb
 export function createStorage(dbPath: string): Storage {
   const db = openDb(dbPath);
   db.exec(MIGRATION_SQL);
+  // 兼容旧库：为 nodes 表补齐熔断相关列
+  for (const col of ["circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0']) {
+    try { db.exec(`ALTER TABLE nodes ADD COLUMN ${col}`); } catch {}
+  }
   // 种子：首次启动时写入默认节点，便于节点管理页面与调度器使用
   const count = (db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as any)?.c ?? 0;
   if (count === 0) {
