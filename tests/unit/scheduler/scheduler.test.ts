@@ -1,0 +1,35 @@
+import { describe, it, expect } from 'vitest';
+import { Scheduler } from '../../../src/application/scheduler/scheduler.js';
+import { DEFAULT_SCHEDULER_CONFIG } from '../../../src/application/scheduler/types.js';
+
+describe('scheduler', () => {
+  it('picks node by priority (batch > maxChars > failureRate)', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    s.setNodes([
+      { id: 'a', batch: false, maxChars: 100, adult: false, enabled: true, failureRate: 0.1 },
+      { id: 'b', batch: true, maxChars: 200, adult: false, enabled: true, failureRate: 0.2 },
+    ]);
+    const node = s.pickNode({ idx: 0, kind: 'plain', text: 'hi' });
+    expect(node?.id).toBe('b');
+  });
+
+  it('cooldown skips failed node', () => {
+    const s = new Scheduler({ ...DEFAULT_SCHEDULER_CONFIG, cooldownMs: 100000 });
+    s.setNodes([{ id: 'a', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 }]);
+    s.recordFailure('a', 'boom');
+    const node = s.pickNode({ idx: 0, kind: 'plain', text: 'hi' });
+    expect(node).toBeNull();
+  });
+
+  it('assembleBatch reaches ~80% maxChars', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    const node = { id: 'n', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 };
+    const items = [
+      { idx: 0, kind: 'plain' as const, text: 'a'.repeat(40) },
+      { idx: 1, kind: 'plain' as const, text: 'b'.repeat(40) },
+      { idx: 2, kind: 'plain' as const, text: 'c'.repeat(40) },
+    ];
+    const batch = s.assembleBatch(node, items);
+    expect(batch.length).toBeGreaterThanOrEqual(2);
+  });
+});
