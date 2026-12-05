@@ -1,5 +1,5 @@
 /**
- * 应用层：代理池，管理代理端点的导入、健康检查、延迟测量、轮询选取、备选池管理与订阅管理。
+ * 应用层：代理池，管理代理端点的导入、健康检查、延迟测量、轮询选取、激活池管理与订阅管理。
  */
 
 import { parse } from 'yaml';
@@ -14,7 +14,7 @@ export interface ProxyEndpoint {
   latency: number;   // ms，-1 表示未测量/失败
   lastCheck: number;
   failCount: number;
-  excluded: boolean; // true 表示从备选池剔除（仍在全池）
+  active: boolean;  // 是否在备选（激活）池中，最多 10 个
 }
 
 /** 代理池接口。 */
@@ -27,11 +27,14 @@ export interface ProxyPool {
   healthCheck(): Promise<void>;
   pick(): ProxyEndpoint | undefined;
   deleteEndpoint(id: string): void;
-  setExcluded(id: string, excluded: boolean): void;
+  setActive(id: string, active: boolean): boolean; // 返回是否成功（受 10 个上限约束）
   addSubscription(url: string): void;
   removeSubscription(url: string): void;
   refreshAll(): Promise<number>;
+  activeCount(): number;
 }
+
+const MAX_ACTIVE = 10;
 
 /**
  * 创建代理池。
@@ -52,7 +55,7 @@ export function createProxyPool(enabled = false): ProxyPool {
       const proto = p.type === 'socks5' ? 'socks5' : 'http';
       const id = p.name ?? `${p.server}:${p.port}`;
       if (endpoints.some(e => e.id === id && e.host === p.server && e.port === p.port)) continue;
-      endpoints.push({ id, host: p.server, port: p.port, protocol: proto, healthy: true, latency: -1, lastCheck: 0, failCount: 0, excluded: false });
+      endpoints.push({ id, host: p.server, port: p.port, protocol: proto, healthy: true, latency: -1, lastCheck: 0, failCount: 0, active: false });
       added++;
     }
     return added;
@@ -64,6 +67,8 @@ export function createProxyPool(enabled = false): ProxyPool {
     return res.text();
   };
 
+  const activeCountFn = () => endpoints.filter(e => e.active).length;
+
   return {
     enabled,
     endpoints,
@@ -73,7 +78,6 @@ export function createProxyPool(enabled = false): ProxyPool {
     },
     async importFromUrl(url: string): Promise<number> {
       const text = await fetchText(url);
-      // 清空该订阅之前导入的端点无法精确追踪，这里直接追加新端点（去重）
       const n = importYaml(text);
       if (!subscriptions.includes(url)) subscriptions.push(url);
       return n;
@@ -101,9 +105,9 @@ export function createProxyPool(enabled = false): ProxyPool {
       }
     },
     pick() {
-      const candidates = endpoints.filter(e => e.healthy && !e.excluded);
+      let candidates = endpoints.filter(e => e.healthy && e.active);
+      if (candidates.length === 0) candidates = endpoints.filter(e => e.healthy);
       if (candidates.length === 0) return undefined;
-      // 优先低延迟
       candidates.sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency));
       const ep = candidates[rrIndex % candidates.length]!;
       rrIndex++;
@@ -113,9 +117,14 @@ export function createProxyPool(enabled = false): ProxyPool {
       const idx = endpoints.findIndex(e => e.id === id);
       if (idx >= 0) endpoints.splice(idx, 1);
     },
-    setExcluded(id: string, excluded: boolean) {
+    setActive(id: string, active: boolean): boolean {
       const e = endpoints.find(x => x.id === id);
-      if (e) e.excluded = excluded;
+      if (!e) return false;
+      if (active && !e.active) {
+        if (activeCountFn() >= MAX_ACTIVE) return false;
+      }
+      e.active = active;
+      return true;
     },
     addSubscription(url: string) {
       if (!subscriptions.includes(url)) subscriptions.push(url);
@@ -135,5 +144,6 @@ export function createProxyPool(enabled = false): ProxyPool {
       await this.healthCheck();
       return total;
     },
+    activeCount: activeCountFn,
   };
 }

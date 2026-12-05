@@ -121,12 +121,13 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     proxyLog(`deleted endpoint ${body.id}`);
     return { total: proxyPool.endpoints.length };
   });
-  app.post('/proxy/set-excluded', async (req: any) => {
+  app.post('/proxy/set-active', async (req: any) => {
     const body = req.body as any;
     if (!body?.id) return { error: 'id required' };
-    proxyPool.setExcluded(body.id, !!body.excluded);
+    const ok = proxyPool.setActive(body.id, !!body.active);
+    if (!ok) return { error: 'active pool full (max 10)' };
     saveProxy();
-    proxyLog(`endpoint ${body.id} excluded=${!!body.excluded}`);
+    proxyLog(`endpoint ${body.id} active=${!!body.active}`);
     return { ok: true };
   });
   app.post('/proxy/pick', async () => {
