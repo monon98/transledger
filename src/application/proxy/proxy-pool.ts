@@ -83,7 +83,8 @@ export function createProxyPool(enabled = false): ProxyPool {
       return n;
     },
     async healthCheck() {
-      await Promise.all(endpoints.map(async (e) => {
+      // 1. 只 ping 备选池（激活节点）
+      await Promise.all(endpoints.filter(e => e.active).map(async (e) => {
         const start = Date.now();
         try {
           const ctrl = new AbortController();
@@ -100,24 +101,47 @@ export function createProxyPool(enabled = false): ProxyPool {
         }
         e.lastCheck = Date.now();
       }));
-      for (let i = endpoints.length - 1; i >= 0; i--) {
-        if (endpoints[i]!.failCount >= 3) endpoints.splice(i, 1);
-      }
-      // 自动维护备选池：不可用的取消激活；健康节点补齐至 10 个
+      // 不可用的取消激活
       for (const e of endpoints) {
         if (e.active && !e.healthy) e.active = false;
       }
+      // 移除连续失败 3 次的节点
+      for (let i = endpoints.length - 1; i >= 0; i--) {
+        if (endpoints[i]!.failCount >= 3) endpoints.splice(i, 1);
+      }
+
+      // 2. 全量池只测剩余席位数量的节点（批量），失败再开下一个
       const activeNow = endpoints.filter(e => e.active).length;
-      if (activeNow < MAX_ACTIVE) {
-        const candidates = endpoints
-          .filter(e => e.healthy && !e.active)
-          .sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency));
-        let need = MAX_ACTIVE - activeNow;
-        for (const c of candidates) {
-          if (need <= 0) break;
-          c.active = true;
-          need--;
-        }
+      const need = MAX_ACTIVE - activeNow;
+      if (need > 0) {
+        // 优先未测过的（latency -1），其次按延迟
+        const untested = endpoints
+          .filter(e => !e.active && e.failCount < 3)
+          .sort((a, b) => {
+            const aUntested = a.latency < 0 ? 0 : 1;
+            const bUntested = b.latency < 0 ? 0 : 1;
+            if (aUntested !== bUntested) return aUntested - bUntested;
+            return (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency);
+          })
+          .slice(0, need);
+        await Promise.all(untested.map(async (e) => {
+          const start = Date.now();
+          try {
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), 5000);
+            const res = await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal });
+            clearTimeout(t);
+            e.latency = Date.now() - start;
+            e.healthy = true;
+            e.failCount = 0;
+            e.active = true; // 健康则激活
+          } catch {
+            e.latency = -1;
+            e.healthy = false;
+            e.failCount++;
+          }
+          e.lastCheck = Date.now();
+        }));
       }
     },
     pick() {
