@@ -40,19 +40,21 @@ export function createProxyPool(enabled = false): ProxyPool {
       return added;
     },
     async healthCheck() {
-      for (const e of endpoints) {
+      await Promise.all(endpoints.map(async (e) => {
         try {
           const ctrl = new AbortController();
           const t = setTimeout(() => ctrl.abort(), 5000);
-          await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal }).catch(() => {});
+          const res = await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal });
           clearTimeout(t);
-          e.healthy = true;
+          // 代理端点通常返回 400/407 等，能连通即视为健康
+          e.healthy = res.status < 500 || res.status === 0;
+          e.failCount = 0;
         } catch {
           e.healthy = false;
           e.failCount++;
         }
         e.lastCheck = Date.now();
-      }
+      }));
       // 连续失败 3 次的端点移除
       for (let i = endpoints.length - 1; i >= 0; i--) {
         if (endpoints[i]!.failCount >= 3) endpoints.splice(i, 1);
