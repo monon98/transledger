@@ -1,0 +1,128 @@
+/**
+ * 守护进程 HTTP/WebSocket 路由注册：任务、节点、术语、审计、日志、调试、鉴权相关路由。
+ */
+
+import Fastify from 'fastify';
+
+export interface RouteContext {
+  broadcast: (msg: any) => void;
+}
+
+/**
+ * 注册所有业务路由。
+ * @param app Fastify 实例。
+ * @param storage 存储层实例。
+ * @returns 路由上下文（含 broadcast）。
+ */
+export function registerRoutes(app: any, storage: any): RouteContext {
+  const wsClients = new Set<any>();
+  const broadcast = (msg: any) => {
+    const data = JSON.stringify(msg);
+    for (const s of wsClients) { try { s.send(data); } catch {} }
+  };
+
+  app.register(async (fastify: any) => {
+    fastify.get('/ws', { websocket: true }, (conn: any) => {
+      wsClients.add(conn.socket);
+      conn.socket.send(JSON.stringify({ type: 'hello' }));
+      conn.socket.on('close', () => wsClients.delete(conn.socket));
+    });
+  });
+
+  app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
+
+  app.get('/tasks/:id/progress', async (req: any) => {
+    const { id } = req.params;
+    try { return storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) ?? { stage: 'none', data: null }; }
+    catch { return { stage: 'none', data: null }; }
+  });
+
+  app.delete('/tasks/:id', async (req: any) => {
+    const { id } = req.params;
+    const rows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(id) as any[];
+    const exported = rows.filter((r: any) => r.target && r.ok);
+    try {
+      const fs = await import('node:fs');
+      fs.mkdirSync('data/output', { recursive: true });
+      fs.writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+    } catch {}
+    storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+    storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id);
+    storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
+    storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
+    broadcast({ type: 'task-deleted', id });
+    return { ok: true, exported: exported.length };
+  });
+
+  for (const action of ['pause', 'resume', 'cancel']) {
+    app.post(`/tasks/:id/${action}`, async (req: any) => {
+      const { id } = req.params;
+      const status = action === 'pause' ? 'paused' : action === 'cancel' ? 'cancelled' : 'running';
+      storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(status, Date.now(), id);
+      broadcast({ type: `task-${action}`, id });
+      return { ok: true };
+    });
+  }
+
+  app.post('/tasks', async (req: any) => {
+    const body = req.body as any;
+    const id = `task-${Date.now()}`;
+    storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
+      .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
+    broadcast({ type: 'task-created', id });
+    return { id };
+  });
+
+  app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes').all());
+
+  app.post('/nodes/:id/enabled', async (req: any) => {
+    const { id } = req.params;
+    const body = req.body as any;
+    storage.db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(body?.enabled ? 1 : 0, id);
+    return { ok: true };
+  });
+
+  app.post('/nodes/:id', async (req: any) => {
+    const { id } = req.params;
+    const body = req.body as any;
+    const fields: string[] = [];
+    const vals: any[] = [];
+    if (body?.maxChars !== undefined) { fields.push('max_chars=?'); vals.push(body.maxChars); }
+    if (body?.batch !== undefined) { fields.push('batch=?'); vals.push(body.batch ? 1 : 0); }
+    if (body?.adult !== undefined) { fields.push('adult=?'); vals.push(body.adult ? 1 : 0); }
+    if (body?.enabled !== undefined) { fields.push('enabled=?'); vals.push(body.enabled ? 1 : 0); }
+    if (fields.length) {
+      vals.push(id);
+      storage.db.prepare(`UPDATE nodes SET ${fields.join(',')} WHERE id=?`).run(...vals);
+    }
+    return { ok: true };
+  });
+
+  app.post('/glossary/:term', async (req: any) => {
+    const { term } = req.params;
+    const body = req.body as any;
+    storage.db.prepare(`INSERT INTO glossary (term, kind, target, created_at) VALUES (?,?,?,?)
+      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target`).run(term, body?.kind ?? 'candidate', body?.target ?? null, Date.now());
+    return { ok: true };
+  });
+
+  app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());
+
+  app.get('/logs', async () => {
+    try {
+      const fs = await import('node:fs');
+      const content = fs.readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
+      return content.split('\n').slice(-100);
+    } catch { return []; }
+  });
+
+  app.get('/glossary', async () => { try { return storage.db.prepare('SELECT * FROM glossary').all(); } catch { return []; } });
+
+  app.post('/debug', async (req: any) => {
+    const body = req.body as any;
+    process.env.DEBUG_MODE = body?.enabled ? 'true' : 'false';
+    return { enabled: body?.enabled ?? false };
+  });
+
+  return { broadcast };
+}
