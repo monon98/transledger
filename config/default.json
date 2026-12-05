@@ -1,0 +1,11 @@
+{
+  "port": 3000,
+  "dbPath": "data/translate.sqlite",
+  "authEnabled": false,
+  "adminUser": "admin",
+  "adminPass": "admin",
+  "localEnabled": false,
+  "paidEnabled": false,
+  "batchEnabled": true,
+  "proxyEnabled": false
+}

@@ -78,6 +78,25 @@ export async function buildServer(dbPath: string) {
   await app.register(websocket);
   const storage = createStorage(dbPath);
 
+  const tokens = new Set<string>();
+  const authEnabled = process.env.AUTH_ENABLED === 'true';
+  app.post('/auth/login', async (req) => {
+    const body = req.body as any;
+    if (body?.username === (process.env.ADMIN_USER ?? 'admin') && body?.password === (process.env.ADMIN_PASS ?? 'admin')) {
+      const t = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      tokens.add(t);
+      return { token: t };
+    }
+    return { error: 'invalid credentials' };
+  });
+  app.addHook('preHandler', async (req, reply) => {
+    if (!authEnabled) return;
+    if (req.url === '/health' || req.url === '/ui' || req.url === '/auth/login') return;
+    const auth = req.headers.authorization ?? '';
+    const t = auth.replace(/^Bearer\s+/i, '');
+    if (!tokens.has(t)) { reply.code(401).send({ error: 'unauthorized' }); }
+  });
+
   app.get('/health', async () => ({ ok: true }));
   app.get('/ui', async (_req, reply) => { reply.type('text/html').send(UI_HTML); });
 
