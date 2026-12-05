@@ -1,11 +1,21 @@
+/**
+ * 基础设施层：Lingvanex 翻译节点实现。
+ */
+
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
 
+/** Lingvanex 翻译节点。 */
 export class LingvanexNode implements TranslationNode {
   id = 'lingvanex';
   type = 'free';
   enabled = true;
   maxChars = 5000;
   adult = false;
+  /**
+   * 调用 Lingvanex 翻译接口。
+   * @param req 翻译请求。
+   * @returns 翻译响应。
+   */
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
       const res = await fetch('https://api-b2b.backenster.com/b1/api/v3/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'api', text: req.text, to: req.targetLang, from: 'auto' }) });

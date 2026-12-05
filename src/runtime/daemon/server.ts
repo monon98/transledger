@@ -1,7 +1,16 @@
+/**
+ * 运行时（Daemon）：Fastify HTTP/WebSocket 服务，提供任务、节点、术语、审计、日志等 API。
+ */
+
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 
+/**
+ * 构建并返回 Fastify 服务实例。
+ * @param dbPath SQLite 数据库路径。
+ * @returns Fastify 实例。
+ */
 export async function buildServer(dbPath: string) {
   const app = Fastify({ logger: false });
   await app.register(websocket);
@@ -36,13 +45,6 @@ export async function buildServer(dbPath: string) {
   };
   app.get('/ui', serveWeb);
   app.get('/app', serveWeb);
-  app.get('/app', async (_req, reply) => {
-    try {
-      const fs = await import('node:fs');
-      const html = fs.readFileSync('dist-web/index.html', 'utf8');
-      reply.type('text/html').send(html);
-    } catch { reply.code(404).send({ error: 'web app not built; run pnpm build:web' }); }
-  });
 
   app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
   app.get('/tasks/:id/progress', async (req) => {

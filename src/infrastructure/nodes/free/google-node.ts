@@ -1,5 +1,10 @@
+/**
+ * 基础设施层：Google 免费翻译节点实现。
+ */
+
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
 
+/** Google 免费翻译节点。 */
 export class GoogleFreeNode implements TranslationNode {
   id = 'google-free';
   type = 'free';
@@ -7,6 +12,11 @@ export class GoogleFreeNode implements TranslationNode {
   maxChars = 2500;
   adult = false;
 
+  /**
+   * 调用 Google 翻译接口并解析返回文本。
+   * @param req 翻译请求。
+   * @returns 翻译响应。
+   */
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
       const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${req.targetLang}&dt=t&q=${encodeURIComponent(req.text)}`;

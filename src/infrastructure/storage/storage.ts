@@ -1,3 +1,7 @@
+/**
+ * 基础设施层：存储初始化与表结构迁移。
+ */
+
 import { openDb } from './db.js';
 
 const MIGRATION_SQL = `
@@ -62,11 +66,17 @@ CREATE INDEX IF NOT EXISTS idx_ledger_task_hash ON ledger(task_id, source_hash);
 CREATE INDEX IF NOT EXISTS idx_queue_task_status ON queue(task_id, status);
 `;
 
+/** 存储句柄。 */
 export interface Storage {
   db: ReturnType<typeof openDb>;
   close: () => void;
 }
 
+/**
+ * 创建存储并执行迁移。
+ * @param dbPath 数据库文件路径。
+ * @returns 存储句柄。
+ */
 export function createStorage(dbPath: string): Storage {
   const db = openDb(dbPath);
   db.exec(MIGRATION_SQL);

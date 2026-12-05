@@ -1,3 +1,7 @@
+/**
+ * 表示层（CLI）：命令行翻译任务入口。
+ */
+
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
 import { NodeRegistry } from '../../infrastructure/nodes/registry.js';
@@ -6,6 +10,9 @@ import { loadProfile } from '../../infrastructure/profile/profile-loader.js';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+/**
+ * CLI 主入口：解析参数，初始化存储/队列/节点，执行翻译并写出结果。
+ */
 async function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];

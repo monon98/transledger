@@ -1,7 +1,15 @@
+/**
+ * 应用层：调度器，节点选择、批量组装、失败冷却与重试。
+ */
+
 import type { SchedulableNode, ScheduleItem, SchedulerConfig } from './types.js';
 
+/** 节点运行结果。 */
 export interface NodeRunResult { ok: boolean; nodeId: string; error?: string; }
 
+/**
+ * 调度器：管理待处理条目、节点冷却与故障计数。
+ */
 export class Scheduler {
   private nodes: SchedulableNode[] = [];
   private pending: ScheduleItem[] = [];
@@ -10,13 +18,16 @@ export class Scheduler {
 
   constructor(private config: SchedulerConfig) {}
 
+  /** 将条目加入待处理队列。 */
   enqueue(item: ScheduleItem) { this.pending.push(item); }
 
+  /** 判断节点是否处于冷却期。 */
   private isCoolingDown(nodeId: string): boolean {
     const until = this.cooldowns.get(nodeId);
     return until !== undefined && Date.now() < until;
   }
 
+  /** 节点排序：批处理优先、大 maxChars 优先、低失败率优先。 */
   private sortNodes(nodes: SchedulableNode[]): SchedulableNode[] {
     return [...nodes].sort((a, b) => {
       if (a.batch !== b.batch) return a.batch ? -1 : 1;
@@ -25,6 +36,7 @@ export class Scheduler {
     });
   }
 
+  /** 筛选符合条目条件的可用节点（启用、成人支持、未失败、未冷却）。 */
   private eligibleNodes(item: ScheduleItem, failedSources: Set<string>): SchedulableNode[] {
     return this.nodes.filter((n: SchedulableNode) => {
       if (!n.enabled) return false;
@@ -35,16 +47,27 @@ export class Scheduler {
     });
   }
 
+  /** 设置可用节点列表。 */
   setNodes(nodes: SchedulableNode[]) { this.nodes = nodes; }
 
-  // Pick node for an item; returns null if none eligible
+  /**
+   * 为条目选择一个节点；无可用节点返回 null。
+   * @param item 待调度条目。
+   * @param failedSources 已失败的节点 id 集合。
+   * @returns 选中的节点或 null。
+   */
   pickNode(item: ScheduleItem, failedSources: Set<string> = new Set()): SchedulableNode | null {
     const elig = this.eligibleNodes(item, failedSources);
     if (elig.length === 0) return null;
     return this.sortNodes(elig)[0] ?? null;
   }
 
-  // Batch assembly: given a node, accumulate items until ~80% maxChars
+  /**
+   * 组装批处理：累积条目直到达到 maxChars 的 80%。
+   * @param node 目标节点。
+   * @param items 待组装条目。
+   * @returns 组装后的条目列表。
+   */
   assembleBatch(node: SchedulableNode, items: ScheduleItem[]): ScheduleItem[] {
     const target = Math.floor(node.maxChars * this.config.maxCharsTargetRatio);
     const batch: ScheduleItem[] = [];
@@ -58,23 +81,27 @@ export class Scheduler {
     return batch.length > 0 ? batch : items.slice(0, 1);
   }
 
+  /** 记录节点失败并进入冷却期。 */
   recordFailure(nodeId: string, reason: string) {
     this.failureCounts.set(nodeId, (this.failureCounts.get(nodeId) ?? 0) + 1);
     this.cooldowns.set(nodeId, Date.now() + this.config.cooldownMs);
   }
 
+  /** 记录节点成功，清除失败计数。 */
   recordSuccess(nodeId: string) {
     this.failureCounts.delete(nodeId);
   }
 
+  /** 获取待处理条目副本。 */
   getPending(): ScheduleItem[] { return [...this.pending]; }
 
+  /** 按 idx 移除并返回条目。 */
   dequeue(idx: number): ScheduleItem | undefined {
     const i = this.pending.findIndex(p => p.idx === idx);
     if (i < 0) return undefined;
     return this.pending.splice(i, 1)[0];
   }
 
-  // Re-queue failed item to tail with failed source marker handled by caller
+  /** 将失败条目重新入队尾部。 */
   requeue(item: ScheduleItem) { this.pending.push(item); }
 }

@@ -1,7 +1,13 @@
+/**
+ * 应用层：代理池，管理代理端点的导入、健康检查与轮询选取。
+ */
+
 import { parse } from 'yaml';
 
+/** 代理端点。 */
 export interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'http' | 'socks5'; healthy: boolean; lastCheck: number; failCount: number; }
 
+/** 代理池接口。 */
 export interface ProxyPool {
   enabled: boolean;
   endpoints: ProxyEndpoint[];
@@ -10,6 +16,11 @@ export interface ProxyPool {
   pick(): ProxyEndpoint | undefined;
 }
 
+/**
+ * 创建代理池。
+ * @param enabled 是否启用代理，默认 false。
+ * @returns 代理池实例。
+ */
 export function createProxyPool(enabled = false): ProxyPool {
   const endpoints: ProxyEndpoint[] = [];
   let rrIndex = 0;
@@ -42,7 +53,7 @@ export function createProxyPool(enabled = false): ProxyPool {
         }
         e.lastCheck = Date.now();
       }
-      // remove endpoints that failed 3 times consecutively
+      // 连续失败 3 次的端点移除
       for (let i = endpoints.length - 1; i >= 0; i--) {
         if (endpoints[i]!.failCount >= 3) endpoints.splice(i, 1);
       }
@@ -50,6 +61,7 @@ export function createProxyPool(enabled = false): ProxyPool {
     pick() {
       const healthy = endpoints.filter(e => e.healthy);
       if (healthy.length === 0) return undefined;
+      // 轮询选取健康端点
       const ep = healthy[rrIndex % healthy.length]!;
       rrIndex++;
       return ep;

@@ -1,11 +1,21 @@
+/**
+ * 基础设施层：Bing 翻译节点实现。
+ */
+
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
 
+/** Bing 翻译节点。 */
 export class BingNode implements TranslationNode {
   id = 'bing';
   type = 'free';
   enabled = true;
   maxChars = 1000;
   adult = false;
+  /**
+   * 调用 Bing 翻译接口。
+   * @param req 翻译请求。
+   * @returns 翻译响应。
+   */
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
       const url = `https://www.bing.com/ttranslatev3?isVertical=1&IG=abc&IID=def`;

@@ -1,17 +1,27 @@
+/**
+ * 应用层：调度器相关类型定义。
+ */
+
+/** 节点能力。 */
 export type NodeCapability = { batch: boolean; maxChars: number; adult: boolean; enabled: boolean; failureRate: number; };
 
+/** 可调度节点。 */
 export interface SchedulableNode extends NodeCapability { id: string; }
 
+/** 条目类型（调度维度）。 */
 export type EntryKind = 'plain' | 'adult' | 'code' | 'keep';
 
+/** 调度条目。 */
 export interface ScheduleItem { idx: number; kind: EntryKind; text: string; }
 
+/** 调度器配置。 */
 export interface SchedulerConfig {
   cooldownMs: number;          // 30000
   maxCharsTargetRatio: number; // 0.8
   qbs: number;                 // 1
 }
 
+/** 默认调度器配置。 */
 export const DEFAULT_SCHEDULER_CONFIG: SchedulerConfig = {
   cooldownMs: 30000,
   maxCharsTargetRatio: 0.8,

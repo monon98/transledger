@@ -1,5 +1,10 @@
+/**
+ * 基础设施层：翻译台账持久化。
+ */
+
 import type { DatabaseSync } from 'node:sqlite';
 
+/** 台账条目。 */
 export interface LedgerEntry {
   taskId: string;
   idx: number;
@@ -13,6 +18,11 @@ export interface LedgerEntry {
   durationMs?: number | undefined;
 }
 
+/**
+ * 追加或更新台账条目（按 task+idx upsert）。
+ * @param db SQLite 数据库。
+ * @param e 台账条目。
+ */
 export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
   const stmt = db.prepare(`INSERT INTO ledger (task_id, idx, source_hash, target, channel, node_id, attempts, ok, error, duration_ms, created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id, idx) DO UPDATE SET
@@ -24,6 +34,13 @@ export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
     e.durationMs ?? null, Date.now());
 }
 
+/**
+ * 获取单条台账记录。
+ * @param db SQLite 数据库。
+ * @param taskId 任务 id。
+ * @param idx 条目索引。
+ * @returns 台账条目或 undefined。
+ */
 export function getLedger(db: DatabaseSync, taskId: string, idx: number): LedgerEntry | undefined {
   const row = db.prepare('SELECT * FROM ledger WHERE task_id=? AND idx=?').get(taskId, idx) as any;
   if (!row) return undefined;
@@ -32,6 +49,12 @@ export function getLedger(db: DatabaseSync, taskId: string, idx: number): Ledger
     error: row.error, durationMs: row.duration_ms };
 }
 
+/**
+ * 列出任务全部台账记录。
+ * @param db SQLite 数据库。
+ * @param taskId 任务 id。
+ * @returns 台账条目列表。
+ */
 export function listLedger(db: DatabaseSync, taskId: string): LedgerEntry[] {
   const rows = db.prepare('SELECT * FROM ledger WHERE task_id=?').all(taskId) as any[];
   return rows.map(r => ({ taskId: r.task_id, idx: r.idx, sourceHash: r.source_hash, target: r.target,

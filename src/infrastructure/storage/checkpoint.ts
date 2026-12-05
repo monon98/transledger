@@ -1,8 +1,19 @@
+/**
+ * 基础设施层：检查点持久化（含校验和）。
+ */
+
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
+/** 检查点。 */
 export interface Checkpoint { stage: string; data: unknown; }
 
+/**
+ * 保存检查点，数据以 JSON 存储并附 SHA-256 校验和。
+ * @param db SQLite 数据库。
+ * @param taskId 任务 id。
+ * @param cp 检查点。
+ */
 export function saveCheckpoint(db: DatabaseSync, taskId: string, cp: Checkpoint): void {
   const data = JSON.stringify(cp.data);
   const checksum = createHash('sha256').update(data).digest('hex');
@@ -12,6 +23,12 @@ export function saveCheckpoint(db: DatabaseSync, taskId: string, cp: Checkpoint)
     .run(taskId, cp.stage, data, checksum, Date.now());
 }
 
+/**
+ * 加载检查点并校验 checksum。
+ * @param db SQLite 数据库。
+ * @param taskId 任务 id。
+ * @returns 检查点或 undefined。
+ */
 export function loadCheckpoint(db: DatabaseSync, taskId: string): Checkpoint | undefined {
   const row = db.prepare('SELECT stage, data, checksum FROM checkpoint WHERE task_id=?').get(taskId) as any;
   if (!row) return undefined;
