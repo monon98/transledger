@@ -56,7 +56,7 @@
   <div id="view-nodes" class="view">
     <section>
       <h2>节点管理</h2>
-      <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>优先级</th></tr></thead><tbody id="nodesBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>优先级</th><th>最大字符</th><th>批量</th><th>NSFW</th></tr></thead><tbody id="nodesBody"></tbody></table>
     </section>
   </div>
   <div id="view-terms" class="view">
@@ -168,7 +168,10 @@ async function loadNodes() {
     tr.innerHTML = `
       <td>${n.id}</td><td>${n.type}</td>
       <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
-      <td><input type="number" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>`;
+      <td><input type="number" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>
+      <td>${n.max_chars ?? '-'}</td>
+      <td>${n.batch ? '✓' : '✗'}</td>
+      <td>${n.adult ? '✓' : '✗'}</td>`;
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll('input').forEach(inp => {
