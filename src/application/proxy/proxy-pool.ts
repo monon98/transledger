@@ -110,21 +110,24 @@ export function createProxyPool(enabled = false): ProxyPool {
         if (endpoints[i]!.failCount >= 3) endpoints.splice(i, 1);
       }
 
-      // 2. 全量池只测剩余席位数量的节点（批量），失败再开下一个
-      const activeNow = endpoints.filter(e => e.active).length;
-      const need = MAX_ACTIVE - activeNow;
-      if (need > 0) {
-        // 优先未测过的（latency -1），其次按延迟
-        const untested = endpoints
-          .filter(e => !e.active && e.failCount < 3)
+      // 2. 全量池只测剩余席位数量的节点（批量），失败再开下一个，直到填满或耗尽
+      const testedThisCall = new Set<string>();
+      while (endpoints.filter(e => e.active).length < MAX_ACTIVE) {
+        const need = MAX_ACTIVE - endpoints.filter(e => e.active).length;
+        const pool = endpoints
+          .filter(e => !e.active && e.failCount < 3 && !testedThisCall.has(e.id))
           .sort((a, b) => {
+            // 优先未失败过的、未测过的
+            if (a.failCount !== b.failCount) return a.failCount - b.failCount;
             const aUntested = a.latency < 0 ? 0 : 1;
             const bUntested = b.latency < 0 ? 0 : 1;
             if (aUntested !== bUntested) return aUntested - bUntested;
             return (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency);
           })
           .slice(0, need);
-        await Promise.all(untested.map(async (e) => {
+        if (pool.length === 0) break;
+        pool.forEach(e => testedThisCall.add(e.id));
+        await Promise.all(pool.map(async (e) => {
           const start = Date.now();
           try {
             const ctrl = new AbortController();
