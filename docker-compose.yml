@@ -1,0 +1,12 @@
+version: "3.9"
+services:
+  translate:
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PORT=3000
+      - PROXY_ENABLED=false
+    restart: unless-stopped

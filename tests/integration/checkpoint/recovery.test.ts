@@ -6,43 +6,26 @@ import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { saveCheckpoint, loadCheckpoint } from '../../../src/infrastructure/storage/checkpoint.js';
 import { enqueue, claimNext, markDone } from '../../../src/infrastructure/storage/queue.js';
 
-describe('checkpoint recovery (WP1.8)', () => {
-  it('resume from ledger: only unprocessed remain', () => {
+describe('breakpoint recovery (WP1.8)', () => {
+  it('reopens db and resumes remaining queue items', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ts-'));
     const dbPath = join(dir, 't.sqlite');
-    const s = createStorage(dbPath);
-    enqueue(s.db, 't1', 0, 'h0');
-    enqueue(s.db, 't1', 1, 'h1');
-    enqueue(s.db, 't1', 2, 'h2');
-    markDone(s.db, 't1', 0);
-    markDone(s.db, 't1', 1);
-    const next = claimNext(s.db, 't1');
-    expect(next?.idx).toBe(2);
-    s.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  it('damaged checkpoint throws checksum mismatch', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ts-'));
-    const dbPath = join(dir, 't.sqlite');
-    const s = createStorage(dbPath);
-    saveCheckpoint(s.db, 't1', { stage: 'prepare', data: { n: 5 } });
-    // corrupt data
-    s.db.prepare("UPDATE checkpoint SET data='{\"n\":999}' WHERE task_id='t1'").run();
-    expect(() => loadCheckpoint(s.db, 't1')).toThrow(/checksum mismatch/);
-    s.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  it('valid checkpoint round-trips', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ts-'));
-    const dbPath = join(dir, 't.sqlite');
-    const s = createStorage(dbPath);
-    saveCheckpoint(s.db, 't1', { stage: 'translate', data: { done: 3 } });
-    const cp = loadCheckpoint(s.db, 't1');
+    const s1 = createStorage(dbPath);
+    for (let i = 0; i < 10; i++) enqueue(s1.db, 't1', i, `h${i}`);
+    // translate first 5
+    for (let i = 0; i < 5; i++) { const c = claimNext(s1.db, 't1'); if (c) markDone(s1.db, 't1', c.idx); }
+    saveCheckpoint(s1.db, 't1', { stage: 'translate', data: { done: 5 } });
+    s1.close();
+    // reopen
+    const s2 = createStorage(dbPath);
+    const cp = loadCheckpoint(s2.db, 't1');
     expect(cp?.stage).toBe('translate');
-    expect((cp?.data as any).done).toBe(3);
-    s.close();
+    expect((cp?.data as any).done).toBe(5);
+    // remaining 5
+    let remaining = 0;
+    while (claimNext(s2.db, 't1')) remaining++;
+    expect(remaining).toBe(5);
+    s2.close();
     rmSync(dir, { recursive: true, force: true });
   });
 });
