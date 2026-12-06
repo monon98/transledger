@@ -222,7 +222,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const tasks = storage.db.prepare('SELECT * FROM tasks').all() as any[];
     return tasks.map((t: any) => {
       const total = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as any)?.c ?? 0;
-      const done = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL').get(t.id) as any)?.c ?? 0;
+      const done = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(t.id) as any)?.c ?? 0;
       return { ...t, progress: total ? `${done}/${total}` : '0/0' };
     });
   });
@@ -257,7 +257,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     let stage = 'none', data: any = null;
     try { const r = storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) as any; if (r) { stage = r.stage; try { data = JSON.parse(r.data); } catch {} } } catch {}
     let done = 0, total = 0;
-    try { done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; } catch {}
+    try { done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target <> ''").get(id) as any)?.c ?? 0; } catch {}
     try { total = (storage.db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id) as any)?.c ?? 0; if (!total) total = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; } catch {}
     // total = max(done, queue) or entries count from task file
     try {
@@ -368,7 +368,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (cur?.status === 'pending_delete') return { ok: false, error: 'already pending delete' };
     // 未开始翻译（pending 且无已翻译词条）：直接删除，不导出、不延迟
-    const translatedCount = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL').get(id) as any)?.c ?? 0;
+    const translatedCount = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0;
     if (cur?.status === 'pending' && translatedCount === 0) {
       storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
@@ -676,7 +676,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             }
             } catch {}
           }
-          try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
+          try { const done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
         };
 
         // 并发处理：maxParallel 个 worker
