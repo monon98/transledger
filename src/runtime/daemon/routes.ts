@@ -281,7 +281,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const lr = storage.db.prepare('SELECT target, node_id FROM ledger WHERE task_id=? AND idx=?').get(id, r.idx) as any;
         if (lr?.target) storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, r.idx, lr.target, lr.node_id ?? null, 0, Date.now());
       } catch {}
-      try { storage.db.prepare('DELETE FROM ledger WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
+      try { storage.db.prepare('UPDATE ledger SET target=NULL, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('pending', Date.now(), id);
     broadcast({ type: 'task-retry', id });
