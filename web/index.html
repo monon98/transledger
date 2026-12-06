@@ -397,14 +397,13 @@ async function loadGlossary() {
       const tid = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
       const sel = document.getElementById('glossaryNode');
       const nodeId = (sel && sel.value) ? sel.value : null;
-      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid, nodeId }) }).catch(()=>null);
-      const affected = res?.affected ?? 0;
-      showToast('已标记 ' + affected + ' 条词条需重译' + (nodeId ? ('（节点: ' + nodeId + '）') : ''), 'ok');
-      // 自动启动翻译（若任务未在运行）
-      if (affected > 0 && tid) {
-        await api('/tasks/' + encodeURIComponent(tid) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId }) }).catch(()=>null);
+      if (res && res.ok) {
+        showToast('术语已翻译：' + (res.translated || ''), 'ok');
+      } else {
+        showToast('翻译失败：' + (res?.error || 'unknown'), 'error');
       }
-      loadAll();
+      loadGlossary();
     });
   });
 }

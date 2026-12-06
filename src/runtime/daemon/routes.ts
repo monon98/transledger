@@ -496,6 +496,49 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return { ok: true, term, kind, target, affected: count };
   });
 
+  app.post('/glossary/:term/translate-single', async (req: any) => {
+    const { term } = req.params;
+    const body = req.body as any;
+    const nodeId = body?.nodeId ?? body?.node_id ?? null;
+    const adapterMap = new Map<string, any>([
+      ['google-free', new (await import('../../infrastructure/nodes/free/google-node.js')).GoogleFreeNode()],
+    ]);
+    // lazy import all adapters like run loop
+    try {
+      const { GoogleFreeNode } = await import('../../infrastructure/nodes/free/google-node.js');
+      const { MyMemoryNode } = await import('../../infrastructure/nodes/free/mymemory-node.js');
+      const { BingNode } = await import('../../infrastructure/nodes/free/bing-node.js');
+      const { AlibabaNode } = await import('../../infrastructure/nodes/free/alibaba-node.js');
+      const { LaraNode } = await import('../../infrastructure/nodes/free/lara-node.js');
+      const { LingvanexNode } = await import('../../infrastructure/nodes/free/lingvanex-node.js');
+      const { BilibiliNode } = await import('../../infrastructure/nodes/free/bilibili-node.js');
+      const { LocalLlamaNode } = await import('../../infrastructure/nodes/local/llama-node.js');
+      adapterMap.set('google-free', new GoogleFreeNode());
+      adapterMap.set('mymemory', new MyMemoryNode());
+      adapterMap.set('bing', new BingNode());
+      adapterMap.set('alibaba', new AlibabaNode());
+      adapterMap.set('lara', new LaraNode());
+      adapterMap.set('lingvanex', new LingvanexNode());
+      adapterMap.set('bilibili', new BilibiliNode());
+      adapterMap.set('local-llama', new LocalLlamaNode());
+    } catch {}
+    const adapter = adapterMap.get(nodeId || 'google-free') ?? adapterMap.get('google-free');
+    try {
+      const r = await adapter.translate({ text: term, targetLang: 'zh-CN' });
+      if (!r.ok) return { ok: false, error: r.error ?? 'translate failed' };
+      const translated = (r.text ?? '').trim() || term;
+      const taskIdNorm = '';
+      // update glossary: set target + kind=fixed (global scope by default; use first matching row)
+      const scope = body?.taskId ?? body?.task_id ?? null;
+      const scopeNorm = scope ? String(scope) : '';
+      storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(term, task_id) DO UPDATE SET kind='fixed', target=excluded.target, retranslate=0`).run(term, 'fixed', translated, scopeNorm, 0, 1, Date.now());
+      return { ok: true, translated };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message ?? e) };
+    }
+  });
+
   app.delete('/glossary/:term', async (req: any) => {
     const { term } = req.params;
     const retranslateAffected = req.query?.retranslateAffected === '1' || (req.body && req.body.retranslateAffected === true);
