@@ -129,6 +129,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const v = Number(body?.maxActive);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxActive' };
     proxyPool.maxActive = v;
+    // 立即动态调整备选池
+    try { await proxyPool.healthCheck(); } catch {}
     saveProxy();
     proxyLog(`proxy maxActive set to ${proxyPool.maxActive}`);
     return { maxActive: proxyPool.maxActive };

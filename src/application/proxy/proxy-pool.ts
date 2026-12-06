@@ -77,7 +77,19 @@ export function createProxyPool(enabled = false, maxParallel = 3, maxActive = 10
     get maxParallel() { return _maxParallel; },
     set maxParallel(v: number) { _maxParallel = Math.max(1, Number(v) || 1); },
     get maxActive() { return _maxActive; },
-    set maxActive(v: number) { _maxActive = Math.max(1, Number(v) || 1); },
+    set maxActive(v: number) {
+    _maxActive = Math.max(1, Number(v) || 1);
+    // 立即按新上限裁剪激活池：保留健康/低延迟节点
+    const active = endpoints.filter(e => e.active);
+    if (active.length > _maxActive) {
+      const keep = new Set(active
+        .slice()
+        .sort((a,b) => (b.healthy?1:0)-(a.healthy?1:0) || a.latency - b.latency)
+        .slice(0, _maxActive)
+        .map(e => e.id));
+      for (const e of active) { if (!keep.has(e.id)) e.active = false; }
+    }
+  },
     endpoints,
     subscriptions,
     importFromClashYaml(yamlText: string): number {
