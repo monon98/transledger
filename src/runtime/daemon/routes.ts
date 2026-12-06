@@ -424,10 +424,31 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       try {
         const { processTerms } = await import('../../application/term/term-normalizer.js');
         const candidates = processTerms(entries.map((e: any) => e.source), 1);
+        // 术语自动生成译文开关（config/default.json: termAutoTranslate）
+        let __autoTranslate = false;
+        try { const cfg = (globalThis as any).__config ?? {}; __autoTranslate = cfg.termAutoTranslate === true; } catch {}
+        // 从配置文件读取
+        try { const fs = await import('node:fs'); const cfg = JSON.parse(fs.readFileSync('config/default.json','utf-8')); __autoTranslate = cfg.termAutoTranslate === true; } catch {}
         for (const c of candidates.slice(0, 50)) {
           // 复用已有术语译文（按归一化键匹配）
           let __et: string | null = null;
           try { const __r = storage.db.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1").get(c.term, c.normalizedKey) as any; if (__r?.target) __et = __r.target; } catch {}
+          // 术语自动生成译文：开关开启且无译文时，调用翻译节点生成
+          if (__autoTranslate && !__et) {
+            try {
+              const nodes = storage.db.prepare('SELECT * FROM nodes WHERE enabled=1 LIMIT 1').all() as any[];
+              if (nodes.length) {
+                const n = nodes[0];
+                // 简单调用：直接用 fetch 翻译（复用 google-free 逻辑）
+                const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(c.term)}`;
+                const r = await fetch(url);
+                const j = await r.json();
+                if (Array.isArray(j) && Array.isArray(j[0])) {
+                  __et = j[0].map((x: any) => x[0]).join('');
+                }
+              }
+            } catch {}
+          }
           storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
             .run(c.term, c.kind, __et, id, 0, c.count, Date.now(), c.normalizedKey);
         }
@@ -588,6 +609,23 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               // 若此前存在历史版本，则本次为重译
               appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: rr.text, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation });
                if (rr.ok) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
+            // 重译自动采纳：重译完成后若质量门禁通过，自动选中新版本（直接采纳）
+            if (rr.ok && isRetranslation) {
+              try {
+                const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
+                const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
+                if (checks.every(c => c.passed)) {
+                  // 自动采纳：将新版本设为 selected，删除旧版本，更新 ledger
+                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as any;
+                  if (newVer) {
+                    storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(rr.text ?? '', id, b.idx);
+                    storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
+                    storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(newVer.id);
+                    storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, b.idx, newVer.id);
+                  }
+                }
+              } catch {}
+            }
             } catch {}
           }
           try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}

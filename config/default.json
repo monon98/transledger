@@ -7,5 +7,6 @@
   "localEnabled": false,
   "paidEnabled": false,
   "batchEnabled": true,
-  "proxyEnabled": false
+  "proxyEnabled": false,
+  "termAutoTranslate": false
 }
