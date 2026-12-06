@@ -337,10 +337,11 @@ async function loadGlossary() {
           <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
         </select>
       </td>
-      <td><input data-term="${x.term}" data-field="target" value="${x.target || ''}" style="width:120px;" placeholder="译文"/></td>
+      <td>${x.target || '-'}</td>
       <td>${x.task_id ? ('任务 ' + x.task_id) : '全局'}</td>
       <td>${x.count ?? 1}</td>
       <td>
+        <button data-action="edit-target" data-term="${x.term}">译文</button>
         <button data-action="translate-term" data-term="${x.term}">翻译</button>
         <button data-action="delete-term" data-term="${x.term}">删除</button>
       </td>`;
@@ -365,15 +366,20 @@ async function loadGlossary() {
       await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
     });
   });
-  // 自动保存：译文输入框失焦
-  tbody.querySelectorAll('input[data-field=target]').forEach(inp => {
-    inp.addEventListener('change', async () => {
-      const term = inp.dataset.term;
-      const row = inp.closest('tr');
+
+  tbody.querySelectorAll('button[data-action=edit-target]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const row = btn.closest('tr');
+      const cur = row.querySelector('td:nth-child(3)').textContent.trim();
+      const val = prompt('输入译文（留空清除）', cur === '-' ? '' : cur);
+      if (val === null) return;
+      const target = val.trim() || null;
       const kind = row.querySelector('select[data-field=kind]').value;
-      const target = inp.value.trim() || null;
       const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
       await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
+      showToast('译文已更新', 'ok');
+      loadGlossary();
     });
   });
   tbody.querySelectorAll('button[data-action=translate-term]').forEach(btn => {
