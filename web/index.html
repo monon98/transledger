@@ -94,6 +94,7 @@
       <div class="row">
         <label>任务 <select id="reviewTaskSelect"></select></label>
         <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="done">已翻译</option><option value="pending">未翻译</option></select></label>
+        <input id="reviewKeyword" type="text" style="max-width:200px;" placeholder="关键词搜索原文/译文"/>
         <button id="reviewLoadBtn">加载</button>
       </div>
       <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>译文</th><th>节点</th><th>状态</th><th>需重译</th><th>操作</th></tr></thead><tbody id="reviewBody"></tbody></table>
@@ -525,10 +526,15 @@ async function loadReview(taskId) {
   const rows = await api('/ledger' + (tid ? '?taskId=' + encodeURIComponent(tid) : '')).catch(() => []);
   const tbody = document.getElementById('reviewBody');
   tbody.innerHTML = '';
+  const kw = (document.getElementById('reviewKeyword').value || '').trim().toLowerCase();
   (Array.isArray(rows) ? rows : []).filter(r => {
     if (statusFilter === 'done') return !!r.ok && r.target;
     if (statusFilter === 'pending') return !r.ok || !r.target;
     return true;
+  }).filter(r => {
+    if (!kw) return true;
+    const hay = ((r.source || '') + ' ' + (r.target || '')).toLowerCase();
+    return hay.includes(kw);
   }).forEach(r => {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${r.ok ? '✓' : (r.error ? '✗' : '-')}</td>
@@ -553,6 +559,7 @@ async function loadReview(taskId) {
   });
 }
 document.getElementById('reviewLoadBtn').addEventListener('click', loadReview);
+document.getElementById('reviewKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadReview(); });
 document.getElementById('reviewStatusFilter').addEventListener('change', loadReview);
 async function loadAll() {
   await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy(), loadReview()]);
