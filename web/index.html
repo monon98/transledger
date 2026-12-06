@@ -69,22 +69,14 @@
       </div>
       <div class="row" style="margin-top:4px;">
         <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>
+        <label><input type="checkbox" id="customSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
         <button id="createCustomTaskBtn">创建并运行自定义任务</button>
       </div>
       <div class="row" style="margin-top:8px;">
-        <input id="importFilePath" type="text" style="flex:1;max-width:400px;" placeholder="服务器端文件路径（.json/.txt）"/>
-        <label><input type="checkbox" id="importSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
-        <button id="importFileBtn">导入大文件创建任务</button>
-      </div>
-      <p style="max-width:720px;font-size:12px;color:#555;margin:4px 0 0;">
-        服务器端文件路径：运行 daemon 的机器上的本地文件路径（如 D:/data/big.txt 或 /opt/data/big.json），服务端读取该文件并拆分为词条创建任务，适合大文件导入；客户端浏览器无法直接访问服务器文件系统。
-      </p>
-      <div class="row" style="margin-top:8px;">
         <p style="max-width:720px;line-height:1.6;">
-          <b>基于已翻译文本继续翻译：</b>先通过「导入大文件」或自定义任务导入已翻译文本（每行 <code>源文 ||| 译文</code>，勾选「跳过术语分析」），创建一个新任务（该任务跳过术语/翻译过程）；
-          然后在「创建任务」时选择该任务作为「基于已有任务」(baseTaskId)，系统将复用已翻译词条，仅翻译增量部分。
+          <b>基于已翻译文本继续翻译：</b>在下方自定义任务输入框中按每行 <code>源文 ||| 译文</code> 粘贴已翻译文本，勾选「跳过术语分析」创建任务（该任务跳过术语/翻译过程）；
+          然后在「基于任务」中选择该任务，系统将复用已翻译词条，仅翻译增量部分。
         </p>
-        <span id="importProgress" class="badge" style="margin-left:8px;">-</span>
       </div>
       <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
     </section>
@@ -597,29 +589,15 @@ document.getElementById('createTaskBtn').addEventListener('click', async () => {
   if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
   loadAll();
 });
-document.getElementById('importFileBtn').addEventListener('click', async () => {
-  const path = document.getElementById('importFilePath').value.trim();
-  if (!path) { alert('请输入服务器文件路径'); return; }
-  const skipTerm = document.getElementById('importSkipTerm').checked;
-  const prog = document.getElementById('importProgress');
-  if (prog) prog.textContent = '导入中...';
-  const res = await api('/tasks/import-file', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, skipTermAnalysis: skipTerm }) }).catch(()=>null);
-  if (res && res.id) {
-    if (prog) prog.textContent = '任务 ' + res.id + ' 已导入（待翻译 ' + (res.pending||0) + '，已导入 ' + (res.imported||0) + '）';
-    showToast('导入任务 ' + res.id + '（待翻译 ' + (res.pending||0) + '，已导入 ' + (res.imported||0) + '）', 'ok');
-    showToast('任务 ' + res.id + ' 已导入，确认术语后点击「运行」开始翻译', 'ok');
-  } else {
-    if (prog) prog.textContent = '导入失败';
-  }
-  loadAll();
-});
+
 document.getElementById('createCustomTaskBtn').addEventListener('click', async () => {
   const text = document.getElementById('newTaskEntries').value || '';
   const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (lines.length === 0) { alert('请输入至少一条文本'); return; }
   const entries = lines.map((s, i) => ({ idx: i, source: s }));
   const base = document.getElementById('newTaskBase').value;
-  const body = { profile: 'default', entries };
+  const skipTerm = document.getElementById('customSkipTerm').checked;
+  const body = { profile: 'default', entries, skipTermAnalysis: skipTerm };
   if (base) body.baseTaskId = base;
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(()=>null);
   if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
