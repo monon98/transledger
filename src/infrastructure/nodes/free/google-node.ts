@@ -10,7 +10,7 @@ export class GoogleFreeNode implements TranslationNode {
   id = 'google-free';
   type = 'free';
   enabled = true;
-  maxChars = 2500;
+  maxChars = 2000;
   adult = false;
 
   /**

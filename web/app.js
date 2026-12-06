@@ -1,7 +1,7 @@
-const routes = ['tasks','terms','review','nodes','proxy','logs','audit','debug'];
+const routes = ['tasks','terms','review','retranslate','nodes','proxy','logs','audit'];
 let termScopeFilter = 'all';
 const PAGE_SIZE = 10;
-const pageState = { tasks:1, terms:1, review:1, nodes:1, subs:1, cand:1, full:1 };
+const pageState = { tasks:1, terms:1, review:1, retranslate:1, nodes:1, subs:1, cand:1, full:1 };
 function pager(id, total, page, onChange) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const el = document.getElementById(id);
@@ -27,6 +27,7 @@ function renderRoute() {
   document.querySelectorAll('nav a').forEach(a => {
     a.classList.toggle('active', a.dataset.route === r);
   });
+  if (r === 'retranslate') loadRetranslate();
 }
 
 window.addEventListener('hashchange', renderRoute);
@@ -332,17 +333,6 @@ async function loadLogs() {
   document.getElementById('logTail').textContent = (Array.isArray(l) ? l : []).join('\n');
 }
 
-async function loadDebug() {
-  try {
-    const d = await api('/debug');
-    const enabled = !!(d && (d.enabled === true || d.enabled === 1));
-    document.getElementById('debugToggle').checked = enabled;
-    document.getElementById('debugStatus').textContent = enabled ? '已启用' : '已关闭';
-  } catch {
-    document.getElementById('debugStatus').textContent = '未知';
-  }
-}
-
 async function loadProxy() {
   let p;
   try { p = await api('/proxy'); }
@@ -566,10 +556,11 @@ async function loadReview(taskId) {
     const tr = document.createElement('tr');
     const canRetranslate = !!(r.target);
     const statusText = r.ok && r.target ? '已翻译' : (r.error ? '失败' : (r.target ? '已翻译' : '未翻译'));
-    const retransLabel = r.retranslate ? ' [需重译]' : '';
-    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${statusText}${retransLabel}</td>
+    const retransLabel = (r.retranslate && !r.retranslated) ? ' [需重译]' : '';
+    const redLabel = r.retranslated ? ' [已重译]' : '';
+    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${statusText}${retransLabel}${redLabel}</td>
       <td>
-        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${canRetranslate?'':'disabled'}>置为重翻译</button>
+        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${canRetranslate && !r.retranslate?'':'disabled'}>置为重翻译</button>
         <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
       </td>`;
     tbody.appendChild(tr);
@@ -583,6 +574,7 @@ async function loadReview(taskId) {
       const idx = btn.dataset.idx;
       await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) }).catch(()=>{});
       loadReview();
+      loadRetranslate();
     });
   });
   tbody.querySelectorAll('button[data-action=unmark]').forEach(btn => {
@@ -591,14 +583,83 @@ async function loadReview(taskId) {
       const idx = btn.dataset.idx;
       await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) }).catch(()=>{});
       loadReview();
+      loadRetranslate();
     });
   });
 }
 document.getElementById('reviewLoadBtn').addEventListener('click', loadReview);
 document.getElementById('reviewKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadReview(); });
 document.getElementById('reviewStatusFilter').addEventListener('change', loadReview);
+
+async function loadRetranslate(taskId) {
+  const sel = document.getElementById('rtTaskSelect');
+  const tasks = await api('/tasks').catch(() => []);
+  const cur = taskId || sel.value;
+  sel.innerHTML = '';
+  (Array.isArray(tasks) ? tasks : []).forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = t.id + ' (' + t.status + ')';
+    sel.appendChild(opt);
+  });
+  if (cur) sel.value = cur;
+  const tid = sel.value;
+  // 服务端过滤：仅返回需重译或已有重译版本（>=2）的词条
+  const data = tid ? await api('/tasks/' + encodeURIComponent(tid) + '/versions?managed=1').catch(() => ({ entries: [] })) : { entries: [] };
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const tbody = document.getElementById('rtBody');
+  tbody.innerHTML = '';
+  const pg = pageState.retranslate;
+  const start = (pg - 1) * PAGE_SIZE;
+  entries.slice(start, start + PAGE_SIZE).forEach(e => {
+    const tr = document.createElement('tr');
+    const versionsHtml = (e.versions || []).map((v, i) => {
+      const selMark = v.selected ? ' ✓' : '';
+      const label = v.target || '-';
+      return `<div style="margin:2px 0;"><span style="font-size:11px;color:#666;">v${i + 1}</span> ${label} <button data-action="select-version" data-version="${v.id}" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">${v.selected ? '已选' : '选择'}</button></div>`;
+    }).join('') || '<span style="color:#999;">无历史版本</span>';
+    const rtBadge = (e.retranslate && !e.retranslated) ? ' <span style="color:#dc2626;font-size:11px;">[需重译]</span>' : '';
+    const redBadge = e.retranslated ? ' <span style="color:#16a34a;font-size:11px;">[已重译]</span>' : '';
+    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${e.source || '-'}</td><td style="max-width:180px;white-space:pre-wrap;">${e.currentTarget || '-'}${rtBadge}${redBadge}</td><td style="max-width:320px;">${versionsHtml}</td>
+      <td>
+        <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;" ${e.retranslate ? 'disabled' : ''}>需重译</button>
+        <span style="font-size:11px;color:#999;" title="选择版本后自动替换当前译文并删除其他版本">选择即应用</span>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+  pager('rtPager', entries.length, pg, (p) => { pageState.retranslate = p; loadRetranslate(); });
+
+  tbody.querySelectorAll('button[data-action=select-version]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const t = btn.dataset.task;
+      const vid = btn.dataset.version;
+      try {
+        await api('/tasks/' + encodeURIComponent(t) + '/versions/' + vid + '/select', { method: 'POST' });
+        showToast('已替换当前译文', 'ok');
+      } catch (e) { showToast('选择失败', 'error'); }
+      loadRetranslate(t);
+      loadReview();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const t = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      try {
+        await api('/ledger/' + encodeURIComponent(t) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) });
+        showToast('已标记需重译', 'ok');
+      } catch (e) { showToast('标记失败', 'error'); }
+      loadRetranslate(t);
+      loadReview();
+    });
+  });
+}
+document.getElementById('rtLoadBtn').addEventListener('click', () => loadRetranslate());
+// init task select on first show
+// add rtTaskSelect change handler
+document.getElementById('rtTaskSelect').addEventListener('change', () => loadRetranslate());
 async function loadAll() {
-  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy(), loadReview()]);
+  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadProxy(), loadReview(), loadRetranslate()]);
 }
 
 document.getElementById('createTaskBtn').addEventListener('click', async () => {
@@ -689,10 +750,6 @@ document.getElementById('importFileBtn').addEventListener('click', async () => {
 });
 
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
-document.getElementById('debugToggle').addEventListener('change', async (e) => {
-  await api('/debug', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) }).catch(()=>{});
-  loadDebug();
-});
 
 // WebSocket 实时推送：接收 progress 消息并刷新视图
 try {

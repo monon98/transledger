@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } fr
 import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
+import { GoogleInternalNode } from '../../infrastructure/nodes/free/google-internal-node.js';
 import { AlibabaNode } from '../../infrastructure/nodes/free/alibaba-node.js';
 import { BilibiliNode } from '../../infrastructure/nodes/free/bilibili-node.js';
 import { BingNode } from '../../infrastructure/nodes/free/bing-node.js';
@@ -229,7 +230,17 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.get('/tasks/:id/export', async (req: any, reply: any) => {
     const { id } = req.params;
     const rows = storage.db.prepare('SELECT idx, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
-    const exported = rows.filter((r: any) => r.target && r.ok);
+    // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target
+    const resolveTarget = (idx: number, fallback: string) => {
+      try {
+        const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        if (sel?.target) return sel.target;
+        const latest = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        if (latest?.target) return latest.target;
+      } catch {}
+      return fallback;
+    };
+    const exported = rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTarget(r.idx, r.target) }));
     try {
       mkdirSync('data/output', { recursive: true });
       writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
@@ -266,6 +277,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND status='failed'").run(id);
     const failedIdx = storage.db.prepare("SELECT idx FROM queue WHERE task_id=? AND status='pending'").all(id) as any[];
     for (const r of failedIdx) {
+      try {
+        const lr = storage.db.prepare('SELECT target, node_id FROM ledger WHERE task_id=? AND idx=?').get(id, r.idx) as any;
+        if (lr?.target) storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, r.idx, lr.target, lr.node_id ?? null, 0, Date.now());
+      } catch {}
       try { storage.db.prepare('DELETE FROM ledger WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('pending', Date.now(), id);
@@ -278,16 +293,72 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (!cur) return { ok: false, error: 'not found' };
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
-    const rows = storage.db.prepare("SELECT idx FROM ledger WHERE task_id=? AND retranslate=1").all(id) as any[];
+    const rows = storage.db.prepare("SELECT idx, target, node_id FROM ledger WHERE task_id=? AND retranslate=1").all(id) as any[];
     const idxs = rows.map((r: any) => r.idx);
     if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
-    for (const idx of idxs) {
-      storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND idx=?").run(id, idx);
-      try { storage.db.prepare('DELETE FROM ledger WHERE task_id=? AND idx=?').run(id, idx); } catch {}
+    for (const r of rows) {
+      // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
+      storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND idx=?").run(id, r.idx);
+      try { storage.db.prepare('DELETE FROM ledger WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('pending', Date.now(), id);
     broadcast({ type: 'task-retranslate', id, count: idxs.length });
     return { ok: true, count: idxs.length };
+  });
+
+  // 版本管理：列出任务各词条的翻译版本（前后对比）
+  app.get('/tasks/:id/versions', async (req: any) => {
+    const { id } = req.params;
+    const managed = req.query?.managed === '1' || req.query?.managed === 'true';
+    const ledgerRows = storage.db.prepare('SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const versions = storage.db.prepare('SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at').all(id) as any[];
+    const byIdx = new Map<number, any[]>();
+    for (const v of versions) {
+      if (!byIdx.has(v.idx)) byIdx.set(v.idx, []);
+      byIdx.get(v.idx)!.push(v);
+    }
+    let entries = ledgerRows.map((r: any) => {
+      const vs = byIdx.get(r.idx) ?? [];
+      // 默认选中：selected=1 的版本；否则最新版本
+      const selected = vs.find((v: any) => v.selected === 1) || (vs.length ? vs[vs.length - 1] : null);
+      return {
+        idx: r.idx,
+        source: r.source,
+        currentTarget: r.target,
+        retranslate: !!r.retranslate,
+        retranslated: !!r.retranslated || vs.length >= 2,
+        versions: vs,
+        selectedVersionId: selected ? selected.id : null,
+        selectedTarget: selected ? selected.target : r.target,
+      };
+    });
+    // 重译词条管理：仅返回需重译或已有重译版本（>=2）的词条
+    if (managed) {
+      entries = entries.filter((e: any) => e.retranslate || (Array.isArray(e.versions) && e.versions.length >= 2));
+    }
+    return { entries };
+  });
+
+  // 选择某个版本：替换当前译文、删除其他版本、去掉需重译标识
+  app.post('/tasks/:id/versions/:versionId/select', async (req: any) => {
+    const { id, versionId } = req.params;
+    const v = storage.db.prepare('SELECT idx, target FROM entry_versions WHERE id=? AND task_id=?').get(Number(versionId), id) as any;
+    if (!v) return { ok: false, error: 'version not found' };
+    // 替换当前译文为选中版本，并去掉需重译标识；保留已重译标记
+    storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(v.target, id, v.idx);
+    // 清除同 idx 其他版本的 selected，设置当前为 selected
+    storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, v.idx);
+    storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(Number(versionId));
+    // 删除另一个版本翻译（非选中的历史版本）
+    storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, v.idx, Number(versionId));
+    return { ok: true };
+  });
+
+  // 清除某 idx 的版本选择（导出时默认用最新）
+  app.post('/tasks/:id/versions/:idx/clear-selection', async (req: any) => {
+    const { id, idx } = req.params;
+    storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, Number(idx));
+    return { ok: true };
   });
 
   app.delete('/tasks/:id', async (req: any) => {
@@ -301,11 +372,21 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+      try { const { cleanupAllTaskFiles } = await import('../../application/task/cleanup.js'); cleanupAllTaskFiles(id); } catch {}
       broadcast({ type: 'task-deleted', id });
       return { ok: true, deleted: true, immediate: true };
     }
     const rows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(id) as any[];
-    const exported = rows.filter((r: any) => r.target && r.ok);
+    const resolveTargetDel = (idx: number, fallback: string) => {
+      try {
+        const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        if (sel?.target) return sel.target;
+        const latest = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        if (latest?.target) return latest.target;
+      } catch {}
+      return fallback;
+    };
+    const exported = rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTargetDel(r.idx, r.target) }));
     try {
       const fs = await import('node:fs');
       fs.mkdirSync('data/output', { recursive: true });
@@ -341,14 +422,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const skipTerm = body?.skipTermAnalysis === true || entries.every((e: any) => !!e?.target);
     if (!skipTerm) {
       try {
-        const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
-        const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
+        const { processTerms } = await import('../../application/term/term-normalizer.js');
+        const candidates = processTerms(entries.map((e: any) => e.source), 1);
         for (const c of candidates.slice(0, 50)) {
-          // 复用已有术语译文
+          // 复用已有术语译文（按归一化键匹配）
           let __et: string | null = null;
-          try { const __r = storage.db.prepare("SELECT target FROM glossary WHERE term=? AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1").get(c.term) as any; if (__r?.target) __et = __r.target; } catch {}
-          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
-            .run(c.term, c.kind, __et, id, 0, c.count, Date.now());
+          try { const __r = storage.db.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1").get(c.term, c.normalizedKey) as any; if (__r?.target) __et = __r.target; } catch {}
+          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
+            .run(c.term, c.kind, __et, id, 0, c.count, Date.now(), c.normalizedKey);
         }
         log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
       } catch (e: any) {
@@ -418,6 +499,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
         const adapterMap = new Map<string, any>([
           ['google-free', new GoogleFreeNode()],
+          ['google-internal', new GoogleInternalNode()],
           ['alibaba', new AlibabaNode()],
           ['bilibili', new BilibiliNode()],
           ['bing', new BingNode()],
@@ -480,24 +562,32 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           for (let i = 0; i < batch.length; i++) {
             const b = batch[i]!;
             const rr = results[i] ?? { ok: false, text: '', error: 'no result' };
+            // 是否为重译（已有历史版本）
+            let isRetranslation = false;
+            try { const v = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, b.idx); if (v) isRetranslation = true; } catch {}
             let retranslate = false;
-            try {
-              const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
-              const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
-              const { checkTermGate } = await import('../../application/term/term-service.js');
-              const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
-              if (!gate.ok) retranslate = true;
-            } catch {}
-            try {
-              const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
-              const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
-              if (checks.some(c => !c.passed)) retranslate = true;
-            } catch {}
+            // 仅首次翻译自动标记需重译；重译轮次不再自动标记，避免死循环
+            if (!isRetranslation) {
+              try {
+                const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
+                const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
+                const { checkTermGate } = await import('../../application/term/term-service.js');
+                const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
+                if (!gate.ok) retranslate = true;
+              } catch {}
+              try {
+                const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
+                const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
+                if (checks.some(c => !c.passed)) retranslate = true;
+              } catch {}
+            }
             if (rr.ok) storage.db.prepare("UPDATE queue SET status='done' WHERE task_id=? AND idx=?").run(id, b.idx);
             else storage.db.prepare("UPDATE queue SET status='failed', failed_source=? WHERE task_id=? AND idx=?").run(nodeId, id, b.idx);
             try {
               const { appendLedger } = await import('../../infrastructure/storage/ledger.js');
-              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: rr.text, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate });
+              // 若此前存在历史版本，则本次为重译
+              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: rr.text, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation });
+               if (rr.ok) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
             } catch {}
           }
           try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
@@ -551,7 +641,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         // 完成后清理进程临时文件
         try {
           const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
-          cleanupTaskFiles(`data/tasks/${id}`, true);
+          cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
         } catch {}
         const failedCnt = (storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='failed'").get(id) as any)?.c ?? 0;
         if (failedCnt > 0) {
@@ -625,7 +715,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       for (const r of rows) {
         if (!r.source || !r.source.includes(term)) continue;
         // 标记需重译
-        storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(tid, r.idx);
+        storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(tid, r.idx);
         // 重新入队（若未在队列）
         try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority) VALUES (?,?,?,?,?,?)').run(tid, r.idx, createHash('sha256').update(r.source).digest('hex'), 'pending', nodeId, 1); } catch {}
         // 若已存在队列行，重置为 pending 并提升优先级、更新节点
@@ -649,6 +739,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     // lazy import all adapters like run loop
     try {
       const { GoogleFreeNode } = await import('../../infrastructure/nodes/free/google-node.js');
+      const { GoogleInternalNode } = await import('../../infrastructure/nodes/free/google-internal-node.js');
       const { MyMemoryNode } = await import('../../infrastructure/nodes/free/mymemory-node.js');
       const { BingNode } = await import('../../infrastructure/nodes/free/bing-node.js');
       const { AlibabaNode } = await import('../../infrastructure/nodes/free/alibaba-node.js');
@@ -657,6 +748,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const { BilibiliNode } = await import('../../infrastructure/nodes/free/bilibili-node.js');
       const { LocalLlamaNode } = await import('../../infrastructure/nodes/local/llama-node.js');
       adapterMap.set('google-free', new GoogleFreeNode());
+      adapterMap.set('google-internal', new GoogleInternalNode());
       adapterMap.set('mymemory', new MyMemoryNode());
       adapterMap.set('bing', new BingNode());
       adapterMap.set('alibaba', new AlibabaNode());
@@ -695,6 +787,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const adapterMap = new Map<string, any>();
     try {
       const { GoogleFreeNode } = await import('../../infrastructure/nodes/free/google-node.js');
+      const { GoogleInternalNode } = await import('../../infrastructure/nodes/free/google-internal-node.js');
       const { MyMemoryNode } = await import('../../infrastructure/nodes/free/mymemory-node.js');
       const { BingNode } = await import('../../infrastructure/nodes/free/bing-node.js');
       const { AlibabaNode } = await import('../../infrastructure/nodes/free/alibaba-node.js');
@@ -703,6 +796,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const { BilibiliNode } = await import('../../infrastructure/nodes/free/bilibili-node.js');
       const { LocalLlamaNode } = await import('../../infrastructure/nodes/local/llama-node.js');
       adapterMap.set('google-free', new GoogleFreeNode());
+      adapterMap.set('google-internal', new GoogleInternalNode());
       adapterMap.set('mymemory', new MyMemoryNode());
       adapterMap.set('bing', new BingNode());
       adapterMap.set('alibaba', new AlibabaNode());
@@ -747,7 +841,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           : storage.db.prepare('SELECT task_id, idx, source FROM ledger').all() as any[];
         for (const r of rows) {
           if (r.source && String(r.source).includes(term)) {
-            storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
+            storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
           }
         }
       }
@@ -764,7 +858,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       let n = 0;
       for (const r of rows) {
         if (r.source && String(r.source).includes(term)) {
-          storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
+          storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
           n++;
         }
       }
@@ -805,12 +899,6 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.get('/glossary', async () => { try { return storage.db.prepare('SELECT * FROM glossary').all(); } catch { return []; } });
-
-  app.post('/debug', async (req: any) => {
-    const body = req.body as any;
-    process.env.DEBUG_MODE = body?.enabled ? 'true' : 'false';
-    return { enabled: body?.enabled ?? false };
-  });
 
   return { broadcast };
 }

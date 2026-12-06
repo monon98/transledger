@@ -5,7 +5,7 @@
 import { Orchestrator } from '../../application/pipeline/orchestrator.js';
 
 /** Worker 依赖。 */
-export interface WorkerDeps { translate: (e: any) => Promise<any>; debugEnabled?: boolean; }
+export interface WorkerDeps { translate: (e: any) => Promise<any>; }
 
 /**
  * 运行 Worker：构建编排器并执行流水线。
@@ -14,6 +14,6 @@ export interface WorkerDeps { translate: (e: any) => Promise<any>; debugEnabled?
  * @returns 流水线阶段结果。
  */
 export async function runWorker(entries: any[], deps: WorkerDeps) {
-  const orch = new Orchestrator(deps.debugEnabled ?? (process.env.DEBUG_MODE === 'true'));
+  const orch = new Orchestrator();
   return orch.run({ entries, translate: deps.translate });
 }

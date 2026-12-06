@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   error TEXT,
   duration_ms INTEGER,
   retranslate INTEGER NOT NULL DEFAULT 0,
+  retranslated INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (task_id, idx)
 );
@@ -99,6 +100,16 @@ CREATE TABLE IF NOT EXISTS proxy_settings (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+CREATE TABLE IF NOT EXISTS entry_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  target TEXT,
+  node_id TEXT,
+  selected INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_versions_task_idx ON entry_versions(task_id, idx);
 `;
 
 /** 存储句柄。 */
@@ -123,6 +134,7 @@ const DEFAULT_NODES: { id: string; type: string; enabled: number; priority: numb
   { id: 'lingvanex', type: 'free', enabled: 0, priority: 5, maxChars: 500, batch: 0, adult: 0 },
   { id: 'local-llama', type: 'local', enabled: 0, priority: 1, maxChars: 1000, batch: 0, adult: 1 },
   { id: 'paid-api', type: 'paid', enabled: 0, priority: 1, maxChars: 4000, batch: 1, adult: 1 },
+  { id: 'google-internal', type: 'free', enabled: 0, priority: 7, maxChars: 4000, batch: 1, adult: 1 },
 ];
 
 export function createStorage(dbPath: string): Storage {
@@ -159,8 +171,12 @@ export function createStorage(dbPath: string): Storage {
   try { db.exec('ALTER TABLE glossary ADD COLUMN count INTEGER NOT NULL DEFAULT 1'); } catch {}
   // 兼容旧库：全局术语 task_id 从 NULL 规范为 ''
   try { db.exec("UPDATE glossary SET task_id='' WHERE task_id IS NULL"); } catch {}
+  // 兼容旧库：术语表补齐归一化键与簇 ID（术语归一化/聚类）
+  try { db.exec('ALTER TABLE glossary ADD COLUMN normalized_key TEXT'); } catch {}
+  try { db.exec('ALTER TABLE glossary ADD COLUMN cluster_id TEXT'); } catch {}
   // 兼容旧库：账本补齐 retranslate 标记
   try { db.exec('ALTER TABLE ledger ADD COLUMN retranslate INTEGER NOT NULL DEFAULT 0'); } catch {}
+  try { db.exec('ALTER TABLE ledger ADD COLUMN retranslated INTEGER NOT NULL DEFAULT 0'); } catch {}
   // 兼容旧库：账本补齐原文 source
   try { db.exec('ALTER TABLE ledger ADD COLUMN source TEXT'); } catch {}
    // 兼容旧库：任务表补齐延迟删除时间点

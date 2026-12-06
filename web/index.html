@@ -12,11 +12,11 @@
   <a href="#/tasks" data-route="tasks">任务</a>
   <a href="#/terms" data-route="terms">术语管理</a>
   <a href="#/review" data-route="review">检查翻译管理</a>
+  <a href="#/retranslate" data-route="retranslate">重译词条管理</a>
   <a href="#/nodes" data-route="nodes">翻译节点</a>
   <a href="#/proxy" data-route="proxy">代理节点</a>
   <a href="#/logs" data-route="logs">日志记录</a>
   <a href="#/audit" data-route="audit">审计记录</a>
-  <a href="#/debug" data-route="debug">调试设置</a>
 </nav>
 <div id="wsBanner" style="display:none;background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:6px;margin:8px 0;">
   WebSocket 连接已断开或可能漏掉事件。
@@ -94,8 +94,19 @@
         <input id="reviewKeyword" type="text" style="max-width:200px;" placeholder="关键词搜索原文/译文"/>
         <button id="reviewLoadBtn">加载</button>
       </div>
-      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>译文</th><th>节点</th><th>状态</th><th>操作</th></tr></thead><tbody id="reviewBody"></tbody></table>
+      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>版本对比</th><th>选择</th></tr></thead><tbody id="reviewBody"></tbody></table>
       <div id="reviewPager" style="margin-top:6px;"></div>
+    </section>
+  </div>
+  <div id="view-retranslate" class="view">
+    <section>
+      <h2>重译词条管理（前后对比与版本选择）</h2>
+      <div class="row">
+        <label>任务 <select id="rtTaskSelect"></select></label>
+        <button id="rtLoadBtn">加载</button>
+      </div>
+      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table>
+      <div id="rtPager" style="margin-top:6px;"></div>
     </section>
   </div>
   <div id="view-audit" class="view">
@@ -108,15 +119,6 @@
     <section>
       <h2>日志 Tail</h2>
       <pre id="logTail"></pre>
-    </section>
-  </div>
-  <div id="view-debug" class="view">
-    <section>
-      <h2>调试开关</h2>
-      <div class="row">
-        <label><input type="checkbox" id="debugToggle"/> 启用调试卡点（断点）</label>
-        <span id="debugStatus" class="badge">-</span>
-      </div>
     </section>
   </div>
   <div id="view-proxy" class="view">

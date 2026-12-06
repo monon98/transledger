@@ -18,6 +18,7 @@ export interface LedgerEntry {
   error?: string | undefined;
   durationMs?: number | undefined;
   retranslate?: boolean | undefined;
+  retranslated?: boolean | undefined;
 }
 
 /**
@@ -26,14 +27,14 @@ export interface LedgerEntry {
  * @param e 台账条目。
  */
 export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
-  const stmt = db.prepare(`INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, retranslate, created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id, idx) DO UPDATE SET
+  const stmt = db.prepare(`INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, retranslate, retranslated, created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id, idx) DO UPDATE SET
       target=excluded.target, channel=excluded.channel, node_id=excluded.node_id,
       attempts=excluded.attempts, ok=excluded.ok, error=excluded.error,
-      duration_ms=excluded.duration_ms, retranslate=excluded.retranslate, created_at=excluded.created_at`);
+      duration_ms=excluded.duration_ms, retranslate=excluded.retranslate, retranslated=excluded.retranslated, created_at=excluded.created_at`);
   stmt.run(e.taskId, e.idx, e.sourceHash, e.source ?? null, e.target ?? null, e.channel ?? null,
     e.nodeId ?? null, e.attempts, e.ok ? 1 : 0, e.error ?? null,
-    e.durationMs ?? null, e.retranslate ? 1 : 0, Date.now());
+    e.durationMs ?? null, e.retranslate ? 1 : 0, e.retranslated ? 1 : 0, Date.now());
 }
 
 /**
@@ -61,5 +62,5 @@ export function listLedger(db: DatabaseSync, taskId: string): LedgerEntry[] {
   const rows = db.prepare('SELECT * FROM ledger WHERE task_id=?').all(taskId) as any[];
   return rows.map(r => ({ taskId: r.task_id, idx: r.idx, sourceHash: r.source_hash, source: r.source,
     target: r.target, channel: r.channel, nodeId: r.node_id, attempts: r.attempts, ok: !!r.ok,
-    error: r.error, durationMs: r.duration_ms }));
+    error: r.error, durationMs: r.duration_ms, retranslate: !!r.retranslate, retranslated: !!r.retranslated }));
 }

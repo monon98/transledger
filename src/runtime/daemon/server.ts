@@ -72,8 +72,8 @@ export async function buildServer(dbPath: string) {
 
   const { broadcast } = registerRoutes(app, storage);
 
-  // 延迟删除清理：删除 delete_after 已到期的任务及其数据
-  const cleanupInterval = setInterval(() => {
+  // 延迟删除清理函数（支持异常断电/退出后的恢复）
+  const runCleanup = async () => {
     try {
       const rows = storage.db.prepare('SELECT id FROM tasks WHERE status=? AND delete_after IS NOT NULL AND delete_after <= ?').all('pending_delete', Date.now()) as any[];
       for (const r of rows) {
@@ -82,10 +82,54 @@ export async function buildServer(dbPath: string) {
         try { storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id); } catch {}
         try { storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id); } catch {}
         try { storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id); } catch {}
+        try { storage.db.prepare('DELETE FROM entry_versions WHERE task_id=?').run(id); } catch {}
+        // clean task files and exported output
+        try {
+          const fsMod = await import('node:fs');
+          for (const pp of [`data/tasks/${id}.json`, `data/output/${id}.json`]) {
+            try { if (fsMod.existsSync(pp)) fsMod.unlinkSync(pp); } catch {}
+          }
+          const workDir = `data/work/${id}`;
+          try { if (fsMod.existsSync(workDir)) fsMod.rmSync(workDir, { recursive: true, force: true }); } catch {}
+        } catch {}
         try { broadcast({ type: 'task-deleted', id }); } catch {}
       }
     } catch {}
-  }, 60000);
+
+    // 崩溃恢复：将上次异常退出时遗留的 running 任务标记为 pending（可重新运行）
+    try {
+      const running = storage.db.prepare("SELECT id FROM tasks WHERE status='running'").all() as any[];
+      for (const r of running) {
+        try { storage.db.prepare("UPDATE tasks SET status='pending', updated_at=? WHERE id=?").run(Date.now(), r.id); } catch {}
+        log(`crash recovery: task ${r.id} reset from running to pending`);
+      }
+    } catch {}
+
+    // 孤儿文件清理：删除 data/tasks/ 和 data/output/ 中无对应 DB 记录的文件
+    try {
+      const fsMod = await import('node:fs');
+      const pathMod = await import('node:path');
+      for (const dir of ['data/tasks', 'data/output']) {
+        if (!fsMod.existsSync(dir)) continue;
+        const files = fsMod.readdirSync(dir) as string[];
+        for (const f of files) {
+          if (!f.endsWith('.json')) continue;
+          const id = f.replace(/\.json$/, '');
+          const exists = storage.db.prepare('SELECT 1 FROM tasks WHERE id=?').get(id);
+          if (!exists) {
+            try { fsMod.unlinkSync(pathMod.join(dir, f)); } catch {}
+          }
+        }
+      }
+    } catch {}
+  };
+
+  // 启动时立即执行一次清理（恢复异常退出后的状态）
+  await runCleanup();
+  log('startup cleanup done');
+
+  // 延迟删除清理：定时执行
+  const cleanupInterval = setInterval(runCleanup, 300000);
 
   // WebSocket 实时推送：定时广播任务进度、节点健康与日志尾部
   const pushInterval = setInterval(() => {
