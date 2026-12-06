@@ -280,7 +280,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)`)
             .run(c.term, 'candidate', null, null, 0, Date.now());
         }
-      } catch {}
+        log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
+      } catch (e: any) {
+        log.warn({ taskId: id, error: String(e?.message ?? e) }, 'term extraction failed');
+      }
     }
     // 增量：基于已有任务复用已翻译词条
     const baseTaskId = body?.baseTaskId ?? body?.base_task_id;

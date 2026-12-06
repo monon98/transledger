@@ -557,9 +557,14 @@ async function loadAll() {
 
 document.getElementById('createTaskBtn').addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
-    { idx: 0, source: 'Hello world' },
-    { idx: 1, source: 'This is a test sentence.' },
-    { idx: 2, source: 'Good morning.' }
+    { idx: 0, source: 'Hello world, welcome to DeepSeek Translate.' },
+    { idx: 1, source: 'This is a test sentence for the translation pipeline.' },
+    { idx: 2, source: 'Good morning, Alice and Bob.' },
+    { idx: 3, source: 'Alice lives in New York, Bob lives in London.' },
+    { idx: 4, source: 'DeepSeek provides a Machine Learning model for translation.' },
+    { idx: 5, source: 'The API endpoint accepts JSON and returns translated text.' },
+    { idx: 6, source: 'Please keep the term "DeepSeek" untranslated.' },
+    { idx: 7, source: 'Repeat DeepSeek to test candidate term extraction.' }
   ] }) }).catch(()=>null);
   if (res && res.id) await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
   loadAll();
