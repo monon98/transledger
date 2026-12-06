@@ -284,7 +284,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
         for (const c of candidates.slice(0, 50)) {
           storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
-            .run(c.term, 'candidate', null, null, 0, c.count, Date.now());
+            .run(c.term, 'candidate', null, id, 0, c.count, Date.now());
         }
         log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
       } catch (e: any) {
@@ -390,7 +390,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           // 术语门禁：校验 keep/fixed 术语，违规则标记需重译
           let retranslate = false;
           try {
-            const rows = storage.db.prepare('SELECT term, kind, target FROM glossary WHERE task_id IS NULL OR task_id=?').all(id) as any[];
+            const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
             const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
             const { checkTermGate } = await import('../../application/term/term-service.js');
             const gate = checkTermGate(text, r.text ?? '', terms as any);
@@ -457,8 +457,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const { term } = req.params;
     const body = req.body as any;
     const taskId = body?.taskId ?? body?.task_id ?? null;
+    const taskIdNorm = taskId ? String(taskId) : '';
+    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNorm) as any;
+    const kind = body?.kind ?? g?.kind ?? 'candidate';
+    const target = body?.target !== undefined ? body.target : (g?.target ?? null);
     storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target, task_id=excluded.task_id, retranslate=excluded.retranslate, count=excluded.count`).run(term, body?.kind ?? 'candidate', body?.target ?? null, taskId, body?.retranslate ? 1 : 0, body?.count ?? 1, Date.now());
+      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count`).run(term, kind, target, taskIdNorm, body?.retranslate ? 1 : 0, body?.count ?? 1, Date.now());
     return { ok: true };
   });
   app.post('/glossary/:term/translate', async (req: any) => {
@@ -466,7 +470,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const body = req.body as any;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
-    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=?').get(term) as any;
+    const taskIdNormTr = taskId ? String(taskId) : '';
+    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNormTr) as any;
     const kind = g?.kind ?? 'candidate';
     const target = g?.target ?? term;
     // 找出包含该术语的词条

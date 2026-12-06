@@ -70,13 +70,14 @@ CREATE INDEX IF NOT EXISTS idx_ledger_task_idx ON ledger(task_id, idx);
 CREATE INDEX IF NOT EXISTS idx_ledger_task_hash ON ledger(task_id, source_hash);
 CREATE INDEX IF NOT EXISTS idx_queue_task_status ON queue(task_id, status);
 CREATE TABLE IF NOT EXISTS glossary (
-  term TEXT PRIMARY KEY,
+  term TEXT NOT NULL,
   kind TEXT NOT NULL,
   target TEXT,
-  task_id TEXT,
+  task_id TEXT NOT NULL DEFAULT '',
   retranslate INTEGER NOT NULL DEFAULT 0,
   count INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (term, task_id)
 );
 CREATE TABLE IF NOT EXISTS proxy_endpoints (
   id TEXT PRIMARY KEY,
@@ -131,8 +132,31 @@ export function createStorage(dbPath: string): Storage {
   }
   // 兼容旧库：术语表补齐 task_id（区分全局/单任务）
   try { db.exec('ALTER TABLE glossary ADD COLUMN task_id TEXT'); } catch {}
+  // 兼容旧库：术语表主键升级为 (term, task_id)，支持范围隔离
+  try {
+    const cols = db.prepare('PRAGMA table_info(glossary)').all() as any[];
+    const tk = cols.find((c: any) => c.name === 'task_id');
+    if (tk && tk.notnull === 0) {
+      db.exec(`CREATE TABLE glossary_new (
+        term TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        target TEXT,
+        task_id TEXT NOT NULL DEFAULT '',
+        retranslate INTEGER NOT NULL DEFAULT 0,
+        count INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (term, task_id)
+      )`);
+      db.exec(`INSERT OR IGNORE INTO glossary_new (term, kind, target, task_id, retranslate, count, created_at)
+        SELECT term, kind, target, COALESCE(task_id, ''), retranslate, count, created_at FROM glossary`);
+      db.exec('DROP TABLE glossary');
+      db.exec('ALTER TABLE glossary_new RENAME TO glossary');
+    }
+  } catch {}
   // 兼容旧库：术语表补齐频次 count
   try { db.exec('ALTER TABLE glossary ADD COLUMN count INTEGER NOT NULL DEFAULT 1'); } catch {}
+  // 兼容旧库：全局术语 task_id 从 NULL 规范为 ''
+  try { db.exec("UPDATE glossary SET task_id='' WHERE task_id IS NULL"); } catch {}
   // 兼容旧库：账本补齐 retranslate 标记
   try { db.exec('ALTER TABLE ledger ADD COLUMN retranslate INTEGER NOT NULL DEFAULT 0'); } catch {}
   // 兼容旧库：账本补齐原文 source

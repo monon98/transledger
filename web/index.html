@@ -42,7 +42,7 @@
   <button onclick="location.reload()">刷新页面</button>
   <button onclick="document.getElementById('wsBanner').style.display='none'">忽略</button>
 </div>
-<div id="toast" style="display:none;position:fixed;top:16px;right:16px;padding:10px 16px;border-radius:6px;color:#fff;z-index:9999;box-shadow:0 2px 8px rgba(0,0,0,.2);"></div>
+<div id="toast" style="display:none;position:fixed;top:16px;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:6px;color:#fff;z-index:9999;box-shadow:0 2px 8px rgba(0,0,0,.2);"></div>
 <main>
   <div id="view-tasks" class="view">
     <section>
@@ -247,9 +247,9 @@ async function loadTasks() {
       <td>${t.id}</td><td>${t.profile}</td><td>${t.status}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
         <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
-        <button data-action="resume" data-id="${t.id}" ${running?'disabled':''}>继续</button>
+        <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
         <button data-action="delete" data-id="${t.id}">下载并删除</button>
-         <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
+         <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
          <button data-action="terms" data-id="${t.id}">术语管理</button>
          <button data-action="review" data-id="${t.id}">检查翻译</button>
          <button data-action="export" data-id="${t.id}">下载</button>
@@ -326,9 +326,8 @@ async function loadGlossary() {
   tbody.innerHTML = '';
   (Array.isArray(g) ? g : []).filter(x => {
     if (termScopeFilter === 'all') return true;
-    if (termScopeFilter === 'global') return !x.task_id;
-    // 单任务视图：展示该任务专属术语 + 全局术语（候选术语默认全局）
-    return !x.task_id || x.task_id === termScopeFilter;
+    if (termScopeFilter === 'global') return (x.task_id || '') === '';
+    return (x.task_id || '') === termScopeFilter;
   }).forEach(x => {
     const tr = document.createElement('tr');
     const kindLabel = x.kind === 'keep' ? '保留原文' : x.kind === 'fixed' ? '固定译文' : '候选术语';
@@ -341,7 +340,7 @@ async function loadGlossary() {
         </select>
       </td>
       <td>${x.target || '-'}</td>
-      <td>${x.task_id ? ('任务 ' + x.task_id) : '全局'}</td>
+      <td>${(x.task_id || '') === '' ? '全局' : ('任务 ' + x.task_id)}</td>
       <td>${x.count ?? 1}</td>
       <td>
         <button data-action="edit-target" data-term="${x.term}">译文</button>
@@ -354,7 +353,11 @@ async function loadGlossary() {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
       const aff = confirm('是否同时将包含该术语的已翻译词条标记为需重译？');
-      await api('/glossary/' + encodeURIComponent(term) + (aff ? '?retranslateAffected=1' : ''), { method: 'DELETE' }).catch(()=>{});
+      const scope = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : '';
+      const params = new URLSearchParams();
+      params.set('taskId', scope);
+      if (aff) params.set('retranslateAffected','1');
+      await api('/glossary/' + encodeURIComponent(term) + '?' + params.toString(), { method: 'DELETE' }).catch(()=>{});
       showToast('术语已删除', 'ok');
       loadGlossary();
     });
