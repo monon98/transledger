@@ -241,6 +241,8 @@ async function loadTasks() {
          <button data-action="run" data-id="${t.id}">运行</button>
          <button data-action="terms" data-id="${t.id}">术语</button>
          <button data-action="review" data-id="${t.id}">检查翻译</button>
+         <button data-action="progress" data-id="${t.id}">进度</button>
+         <button data-action="export" data-id="${t.id}">导出</button>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -250,6 +252,21 @@ async function loadTasks() {
       const action = btn.dataset.action;
       if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
        if (action === 'review') { location.hash = '#/review'; loadReview(id); return; }
+       if (action === 'progress') {
+         const p = await api('/tasks/' + id + '/progress').catch(()=>null);
+         showToast('进度：' + (p && p.stage ? p.stage : '未知'), 'ok');
+         return;
+       }
+       if (action === 'export') {
+         const ex = await api('/tasks/' + id + '/export').catch(()=>null);
+         if (ex) {
+           const blob = new Blob([JSON.stringify(ex, null, 2)], { type: 'application/json' });
+           const url = URL.createObjectURL(blob);
+           const a = document.createElement('a'); a.href = url; a.download = id + '.json'; a.click(); URL.revokeObjectURL(url);
+           showToast('已导出 ' + (Array.isArray(ex) ? ex.length : 0) + ' 条', 'ok');
+         }
+         return;
+       }
        if (action === 'delete' && !confirm('删除任务将先导出已翻译文件，确认？')) return;
       if (action === 'delete') {
         try {
