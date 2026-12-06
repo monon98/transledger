@@ -255,6 +255,22 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return { stage, data, done, total };
   });
 
+  app.post('/tasks/:id/retry-failed', async (req: any) => {
+    const { id } = req.params;
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    if (!cur) return { ok: false, error: 'not found' };
+    if (runningTasks.has(id)) return { ok: false, error: 'already running' };
+    // 重置失败队列条目为 pending，并删除其失败台账，以便重新翻译
+    storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND status='failed'").run(id);
+    const failedIdx = storage.db.prepare("SELECT idx FROM queue WHERE task_id=? AND status='pending'").all(id) as any[];
+    for (const r of failedIdx) {
+      try { storage.db.prepare('DELETE FROM ledger WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
+    }
+    storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('pending', Date.now(), id);
+    broadcast({ type: 'task-retry', id });
+    return { ok: true };
+  });
+
   app.delete('/tasks/:id', async (req: any) => {
     const { id } = req.params;
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
@@ -428,7 +444,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             const checks = [...structureChecks(text, r.text ?? ''), ...semanticChecks(text, r.text ?? '')];
             if (checks.some(c => !c.passed)) retranslate = true;
           } catch {}
-          try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
+          try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
           return { ok: r.ok, target: r.text, source: text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
         })) { /* continue */ }
         // 完成后生成最终输出文件
@@ -442,8 +458,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
           cleanupTaskFiles(`data/tasks/${id}`, true);
         } catch {}
-        storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
-        broadcast({ type: 'task-done', id });
+        const failedCnt = (storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='failed'").get(id) as any)?.c ?? 0;
+        if (failedCnt > 0) {
+          storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
+          broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
+        } else {
+          storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
+          broadcast({ type: 'task-done', id });
+        }
       } catch (e: any) {
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
         broadcast({ type: 'task-failed', id, error: String(e?.message ?? e) });
