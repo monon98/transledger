@@ -298,8 +298,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
     for (const r of rows) {
       // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
+      // 保留 source 字段，仅重置 target，避免原文丢失
       storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND idx=?").run(id, r.idx);
-      try { storage.db.prepare('DELETE FROM ledger WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
+      try { storage.db.prepare('UPDATE ledger SET target=NULL, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('pending', Date.now(), id);
     broadcast({ type: 'task-retranslate', id, count: idxs.length });
