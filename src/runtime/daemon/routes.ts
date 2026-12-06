@@ -344,8 +344,11 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
         const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
         for (const c of candidates.slice(0, 50)) {
+          // 复用已有术语译文
+          let __et: string | null = null;
+          try { const __r = storage.db.prepare("SELECT target FROM glossary WHERE term=? AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1").get(c.term) as any; if (__r?.target) __et = __r.target; } catch {}
           storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
-            .run(c.term, c.kind, null, id, 0, c.count, Date.now());
+            .run(c.term, c.kind, __et, id, 0, c.count, Date.now());
         }
         log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
       } catch (e: any) {
