@@ -52,13 +52,12 @@
         <ul style="line-height:1.7;margin:6px 0 0 18px;">
           <li><b>暂停</b>：挂起正在运行的任务，保留进度与队列，可稍后恢复。</li>
           <li><b>恢复</b>：继续已暂停的任务，从断点处继续翻译。</li>
-          <li><b>取消</b>：终止任务，保留已翻译词条与日志，状态变为 cancelled。</li>
-          <li><b>删除(导出)</b>：先将已翻译词条导出到 data/output/&lt;id&gt;.json 并下载，再删除任务及所有台账/进度/检查点。</li>
-          <li><b>运行</b>：在术语确认完成后手动启动翻译（创建任务后默认不自动运行）。</li>
-          <li><b>术语</b>：跳转到术语管理，按该任务过滤，标记专有名词为「保留原文」、通用词为「固定译文」。</li>
+          <li><b>下载并删除</b>：先将已翻译词条导出并下载，任务标记为待删除，5 分钟后后台自动清理数据。</li>
+          <li><b>开始翻译</b>：术语确认完成后手动启动翻译，仅可点击一次。</li>
+          <li><b>术语管理</b>：跳转到术语管理，按该任务过滤。</li>
           <li><b>检查翻译</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
-          <li><b>进度</b>：显示当前翻译阶段与已完成/总数。</li>
-          <li><b>导出</b>：将已翻译词条导出为 JSON 文件下载。</li>
+          <li><b>进度列</b>：直接显示 已完成/总数。</li>
+          <li><b>下载</b>：将已翻译词条导出为 JSON 文件下载。</li>
         </ul>
       </details>
       <div class="row">
@@ -77,6 +76,9 @@
         <label><input type="checkbox" id="importSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
         <button id="importFileBtn">导入大文件创建任务</button>
       </div>
+      <p style="max-width:720px;font-size:12px;color:#555;margin:4px 0 0;">
+        服务器端文件路径：运行 daemon 的机器上的本地文件路径（如 D:/data/big.txt 或 /opt/data/big.json），服务端读取该文件并拆分为词条创建任务，适合大文件导入；客户端浏览器无法直接访问服务器文件系统。
+      </p>
       <div class="row" style="margin-top:8px;">
         <p style="max-width:720px;line-height:1.6;">
           <b>基于已翻译文本继续翻译：</b>先通过「导入大文件」或自定义任务导入已翻译文本（每行 <code>源文 ||| 译文</code>，勾选「跳过术语分析」），创建一个新任务（该任务跳过术语/翻译过程）；
@@ -84,7 +86,7 @@
         </p>
         <span id="importProgress" class="badge" style="margin-left:8px;">-</span>
       </div>
-      <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
     </section>
   </div>
   <div id="view-nodes" class="view">
@@ -246,18 +248,17 @@ async function loadTasks() {
   }
   (Array.isArray(tasks) ? tasks : []).forEach(t => {
     const tr = document.createElement('tr');
+    const running = t.status === 'running';
     tr.innerHTML = `
-      <td>${t.id}</td><td>${t.profile}</td><td>${t.status}</td><td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>${t.id}</td><td>${t.profile}</td><td>${t.status}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
-        <button data-action="pause" data-id="${t.id}">暂停</button>
-        <button data-action="resume" data-id="${t.id}">恢复</button>
-        <button data-action="cancel" data-id="${t.id}">取消</button>
-        <button data-action="delete" data-id="${t.id}">删除(导出)</button>
-         <button data-action="run" data-id="${t.id}">运行</button>
-         <button data-action="terms" data-id="${t.id}">术语</button>
+        <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
+        <button data-action="resume" data-id="${t.id}" ${running?'disabled':''}>继续</button>
+        <button data-action="delete" data-id="${t.id}">下载并删除</button>
+         <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
+         <button data-action="terms" data-id="${t.id}">术语管理</button>
          <button data-action="review" data-id="${t.id}">检查翻译</button>
-         <button data-action="progress" data-id="${t.id}">进度</button>
-         <button data-action="export" data-id="${t.id}">导出</button>
+         <button data-action="export" data-id="${t.id}">下载</button>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -282,6 +283,7 @@ async function loadTasks() {
          }
          return;
        }
+        if (action === 'run') { btn.disabled = true; }
        if (action === 'delete' && !confirm('删除任务将先导出已翻译文件，确认？')) return;
       if (action === 'delete') {
         try {

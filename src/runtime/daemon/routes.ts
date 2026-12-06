@@ -201,7 +201,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     }
   });
 
-  app.get('/tasks', async () => storage.db.prepare('SELECT * FROM tasks').all());
+  app.get('/tasks', async () => {
+    const tasks = storage.db.prepare('SELECT * FROM tasks').all() as any[];
+    return tasks.map((t: any) => {
+      const total = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as any)?.c ?? 0;
+      const done = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL').get(t.id) as any)?.c ?? 0;
+      return { ...t, progress: total ? `${done}/${total}` : '0/0' };
+    });
+  });
 
   app.get('/tasks/:id/export', async (req: any, reply: any) => {
     const { id } = req.params;
@@ -243,12 +250,11 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       fs.mkdirSync('data/output', { recursive: true });
       fs.writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
     } catch {}
-    storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
-    storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id);
-    storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
-    storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
-    broadcast({ type: 'task-deleted', id });
-    return { ok: true, exported: exported.length };
+    // 延迟删除：先导出，标记待删除时间点，由后台清理任务实际删除
+    const deleteAfter = Date.now() + 5 * 60 * 1000;
+    storage.db.prepare('UPDATE tasks SET status=?, updated_at=?, delete_after=? WHERE id=?').run('pending_delete', Date.now(), deleteAfter, id);
+    broadcast({ type: 'task-pending-delete', id, deleteAfter });
+    return { ok: true, exported: exported.length, deleteAfter };
   });
 
   for (const action of ['pause', 'resume', 'cancel']) {

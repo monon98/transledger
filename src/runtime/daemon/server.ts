@@ -58,6 +58,21 @@ export async function buildServer(dbPath: string) {
 
   const { broadcast } = registerRoutes(app, storage);
 
+  // 延迟删除清理：删除 delete_after 已到期的任务及其数据
+  const cleanupInterval = setInterval(() => {
+    try {
+      const rows = storage.db.prepare('SELECT id FROM tasks WHERE status=? AND delete_after IS NOT NULL AND delete_after <= ?').all('pending_delete', Date.now()) as any[];
+      for (const r of rows) {
+        const id = r.id;
+        try { storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id); } catch {}
+        try { storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id); } catch {}
+        try { storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id); } catch {}
+        try { storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id); } catch {}
+        try { broadcast({ type: 'task-deleted', id }); } catch {}
+      }
+    } catch {}
+  }, 60000);
+
   // WebSocket 实时推送：定时广播任务进度、节点健康与日志尾部
   const pushInterval = setInterval(() => {
     try {
@@ -72,7 +87,7 @@ export async function buildServer(dbPath: string) {
     } catch {}
   }, 3000);
 
-  app.addHook('onClose', async () => { clearInterval(pushInterval); storage.close(); });
+  app.addHook('onClose', async () => { clearInterval(pushInterval); clearInterval(cleanupInterval); storage.close(); });
   return app;
 }
 
