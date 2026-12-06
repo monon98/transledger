@@ -317,10 +317,22 @@ async function loadGlossary() {
   }).forEach(x => {
     const tr = document.createElement('tr');
     const kindLabel = x.kind === 'keep' ? '保留原文' : x.kind === 'fixed' ? '固定译文' : '候选术语';
-    tr.innerHTML = `<td>${x.term}</td><td>${kindLabel}</td><td>${x.target || '-'}</td>
+    tr.innerHTML = `<td>${x.term}</td>
+      <td>
+        <select data-term="${x.term}" data-field="kind">
+          <option value="keep" ${x.kind==='keep'?'selected':''}>保留原文</option>
+          <option value="fixed" ${x.kind==='fixed'?'selected':''}>固定译文</option>
+          <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
+        </select>
+      </td>
+      <td><input data-term="${x.term}" data-field="target" value="${x.target || ''}" style="width:120px;" placeholder="译文"/></td>
       <td>${x.task_id ? ('任务 ' + x.task_id) : '全局'}</td>
       <td>${x.count ?? 1}</td>
-      <td><button data-action="delete-term" data-term="${x.term}">从术语表删除</button></td>`;
+      <td>
+        <button data-action="save-term" data-term="${x.term}">保存</button>
+        <button data-action="translate-term" data-term="${x.term}">翻译</button>
+        <button data-action="delete-term" data-term="${x.term}">删除</button>
+      </td>`;
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll('button[data-action=delete-term]').forEach(btn => {
@@ -329,6 +341,27 @@ async function loadGlossary() {
       const aff = confirm('是否同时将包含该术语的已翻译词条标记为需重译？');
       await api('/glossary/' + encodeURIComponent(term) + (aff ? '?retranslateAffected=1' : ''), { method: 'DELETE' }).catch(()=>{});
       loadGlossary();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=save-term]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const row = btn.closest('tr');
+      const kind = row.querySelector('select[data-field=kind]').value;
+      const target = row.querySelector('input[data-field=target]').value.trim() || null;
+      const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
+      showToast('术语已保存', 'ok');
+      loadGlossary();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=translate-term]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const tid = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid }) }).catch(()=>null);
+      showToast('已标记 ' + (res?.affected ?? 0) + ' 条词条需重译', 'ok');
+      loadAll();
     });
   });
 }

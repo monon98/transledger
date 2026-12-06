@@ -458,6 +458,33 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target, task_id=excluded.task_id, retranslate=excluded.retranslate, count=excluded.count`).run(term, body?.kind ?? 'candidate', body?.target ?? null, taskId, body?.retranslate ? 1 : 0, body?.count ?? 1, Date.now());
     return { ok: true };
   });
+  app.post('/glossary/:term/translate', async (req: any) => {
+    const { term } = req.params;
+    const body = req.body as any;
+    const taskId = body?.taskId ?? body?.task_id ?? null;
+    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=?').get(term) as any;
+    const kind = g?.kind ?? 'candidate';
+    const target = g?.target ?? term;
+    // 找出包含该术语的词条
+    const tasks = taskId ? [taskId] : (storage.db.prepare('SELECT id FROM tasks').all() as any[]).map((x:any)=>x.id);
+    let count = 0;
+    for (const tid of tasks) {
+      const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=?').all(tid) as any[];
+      for (const r of rows) {
+        if (!r.source || !r.source.includes(term)) continue;
+        // 标记需重译
+        storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(tid, r.idx);
+        // 重新入队（若未在队列）
+        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status) VALUES (?,?,?,?)').run(tid, r.idx, createHash('sha256').update(r.source).digest('hex'), 'pending'); } catch {}
+        count++;
+      }
+      // 将任务状态置为 pending，便于重新运行
+      try { storage.db.prepare("UPDATE tasks SET status='pending', updated_at=? WHERE id=? AND status IN ('done','running','pending_delete')").run(Date.now(), tid); } catch {}
+    }
+    broadcast({ type: 'glossary-translated', term, kind, target, count });
+    return { ok: true, term, kind, target, affected: count };
+  });
+
   app.delete('/glossary/:term', async (req: any) => {
     const { term } = req.params;
     const retranslateAffected = req.query?.retranslateAffected === '1' || (req.body && req.body.retranslateAffected === true);
