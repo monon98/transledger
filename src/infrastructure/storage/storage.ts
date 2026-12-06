@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS glossary (
   target TEXT,
   task_id TEXT,
   retranslate INTEGER NOT NULL DEFAULT 0,
+  count INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS proxy_endpoints (
@@ -130,6 +131,8 @@ export function createStorage(dbPath: string): Storage {
   }
   // 兼容旧库：术语表补齐 task_id（区分全局/单任务）
   try { db.exec('ALTER TABLE glossary ADD COLUMN task_id TEXT'); } catch {}
+  // 兼容旧库：术语表补齐频次 count
+  try { db.exec('ALTER TABLE glossary ADD COLUMN count INTEGER NOT NULL DEFAULT 1'); } catch {}
   // 兼容旧库：账本补齐 retranslate 标记
   try { db.exec('ALTER TABLE ledger ADD COLUMN retranslate INTEGER NOT NULL DEFAULT 0'); } catch {}
   // 兼容旧库：账本补齐原文 source

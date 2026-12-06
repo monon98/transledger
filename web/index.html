@@ -85,7 +85,7 @@
       <div class="row">
         <label>范围 <select id="termScopeSelect"><option value="all">全部</option><option value="global">全局</option></select></label>
       </div>
-      <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>范围</th><th>需重译</th></tr></thead><tbody id="glossaryBody"></tbody></table>
+      <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>范围</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
     </section>
   </div>
   <div id="view-review" class="view">
@@ -308,13 +308,16 @@ async function loadGlossary() {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${x.term}</td><td>${x.kind}</td><td>${x.target || '-'}</td>
       <td>${x.task_id ? ('任务 ' + x.task_id) : '全局'}</td>
-      <td><input type="checkbox" ${x.retranslate ? 'checked' : ''} data-term="${x.term}"/></td>`;
+      <td>${x.count ?? 1}</td>
+      <td><button data-action="delete-term" data-term="${x.term}">从术语表删除</button></td>`;
     tbody.appendChild(tr);
   });
-  tbody.querySelectorAll('input[type=checkbox]').forEach(cb => {
-    cb.addEventListener('change', async (e) => {
-      const term = e.target.dataset.term;
-      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: e.target.checked, kind: 'candidate' }) }).catch(()=>{});
+  tbody.querySelectorAll('button[data-action=delete-term]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const aff = confirm('是否同时将包含该术语的已翻译词条标记为需重译？');
+      await api('/glossary/' + encodeURIComponent(term) + (aff ? '?retranslateAffected=1' : ''), { method: 'DELETE' }).catch(()=>{});
+      loadGlossary();
     });
   });
 }

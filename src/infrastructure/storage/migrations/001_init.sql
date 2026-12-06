@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS glossary (
   term TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
   target TEXT,
+  task_id TEXT,
   retranslate INTEGER NOT NULL DEFAULT 0,
+  count INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );

@@ -277,8 +277,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
         const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
         for (const c of candidates.slice(0, 50)) {
-          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)`)
-            .run(c.term, 'candidate', null, null, 0, Date.now());
+          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
+            .run(c.term, 'candidate', null, null, 0, c.count, Date.now());
         }
         log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
       } catch (e: any) {
@@ -452,8 +452,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const { extractCandidateTerms } = await import('../../application/term/candidate-extractor.js');
         const candidates = extractCandidateTerms(filtered.map((e: any) => e.source), 1);
         for (const c of candidates.slice(0, 50)) {
-          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)`)
-            .run(c.term, 'candidate', null, null, 0, Date.now());
+          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
+            .run(c.term, 'candidate', null, null, 0, c.count, Date.now());
         }
       } catch {}
     }
@@ -508,9 +508,25 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const { term } = req.params;
     const body = req.body as any;
     const taskId = body?.taskId ?? body?.task_id ?? null;
-    storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, created_at) VALUES (?,?,?,?,?,?)
-      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target, task_id=excluded.task_id, retranslate=excluded.retranslate`).run(term, body?.kind ?? 'candidate', body?.target ?? null, taskId, body?.retranslate ? 1 : 0, Date.now());
+    storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(term) DO UPDATE SET kind=excluded.kind, target=excluded.target, task_id=excluded.task_id, retranslate=excluded.retranslate, count=excluded.count`).run(term, body?.kind ?? 'candidate', body?.target ?? null, taskId, body?.retranslate ? 1 : 0, body?.count ?? 1, Date.now());
     return { ok: true };
+  });
+  app.delete('/glossary/:term', async (req: any) => {
+    const { term } = req.params;
+    const retranslateAffected = req.query?.retranslateAffected === '1' || (req.body && req.body.retranslateAffected === true);
+    try {
+      storage.db.prepare('DELETE FROM glossary WHERE term=?').run(term);
+      if (retranslateAffected) {
+        const rows = storage.db.prepare('SELECT task_id, idx, source FROM ledger').all() as any[];
+        for (const r of rows) {
+          if (r.source && String(r.source).includes(term)) {
+            storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
+          }
+        }
+      }
+      return { ok: true };
+    } catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
   });
   app.get('/ledger', async (req: any) => {
     const taskId = req.query?.taskId ?? req.query?.task_id;
