@@ -318,18 +318,13 @@ async function loadGlossary() {
     const tr = document.createElement('tr');
     const kindLabel = x.kind === 'keep' ? '保留原文' : x.kind === 'fixed' ? '固定译文' : '候选术语';
     tr.innerHTML = `<td>${x.term}</td>
-      <td>
-        <select data-term="${x.term}" data-field="kind">
-          <option value="keep" ${x.kind==='keep'?'selected':''}>保留原文</option>
-          <option value="fixed" ${x.kind==='fixed'?'selected':''}>固定译文</option>
-          <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
-        </select>
-      </td>
-      <td><input data-term="${x.term}" data-field="target" value="${x.target || ''}" style="width:120px;" placeholder="译文"/></td>
+      <td>${kindLabel}</td>
+      <td>${x.target || '-'}</td>
       <td>${x.task_id ? ('任务 ' + x.task_id) : '全局'}</td>
       <td>${x.count ?? 1}</td>
       <td>
-        <button data-action="save-term" data-term="${x.term}">保存</button>
+        <button data-action="type-term" data-term="${x.term}">类型</button>
+        <button data-action="target-term" data-term="${x.term}">译文</button>
         <button data-action="translate-term" data-term="${x.term}">翻译</button>
         <button data-action="delete-term" data-term="${x.term}">删除</button>
       </td>`;
@@ -343,15 +338,33 @@ async function loadGlossary() {
       loadGlossary();
     });
   });
-  tbody.querySelectorAll('button[data-action=save-term]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=type-term]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
-      const row = btn.closest('tr');
-      const kind = row.querySelector('select[data-field=kind]').value;
-      const target = row.querySelector('input[data-field=target]').value.trim() || null;
+      const cur = (Array.from(tbody.querySelectorAll('tr')).find(r=>r.querySelector('button[data-term="'+term+'"]'))?.querySelector('td:nth-child(2)')?.textContent || '').trim();
+      const choice = prompt('设置类型：keep=保留原文, fixed=固定译文, candidate=候选术语', cur === '固定译文' ? 'fixed' : cur === '保留原文' ? 'keep' : 'candidate');
+      if (choice === null) return;
+      const kind = choice.trim();
+      if (!['keep','fixed','candidate'].includes(kind)) { showToast('无效类型', 'error'); return; }
       const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, taskId }) }).catch(()=>{});
+      showToast('类型已更新', 'ok');
+      loadGlossary();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=target-term]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const curTarget = btn.closest('tr').querySelector('td:nth-child(3)').textContent.trim();
+      const val = prompt('输入译文（留空清除）', curTarget === '-' ? '' : curTarget);
+      if (val === null) return;
+      const target = val.trim() || null;
+      const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+      // keep current kind
+      const curKind = btn.closest('tr').querySelector('td:nth-child(2)').textContent.trim();
+      const kind = curKind === '固定译文' ? 'fixed' : curKind === '保留原文' ? 'keep' : 'candidate';
       await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
-      showToast('术语已保存', 'ok');
+      showToast('译文已更新', 'ok');
       loadGlossary();
     });
   });
