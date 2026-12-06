@@ -257,6 +257,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const { id } = req.params;
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (cur?.status === 'pending_delete') return { ok: false, error: 'already pending delete' };
+    // 未开始翻译（pending 且无已翻译词条）：直接删除，不导出、不延迟
+    const translatedCount = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL').get(id) as any)?.c ?? 0;
+    if (cur?.status === 'pending' && translatedCount === 0) {
+      storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+      broadcast({ type: 'task-deleted', id });
+      return { ok: true, deleted: true, immediate: true };
+    }
     const rows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(id) as any[];
     const exported = rows.filter((r: any) => r.target && r.ok);
     try {
@@ -541,12 +551,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const r = await adapter.translate({ text: term, targetLang: 'zh-CN' });
       if (!r.ok) return { ok: false, error: r.error ?? 'translate failed' };
       const translated = (r.text ?? '').trim() || term;
-      const taskIdNorm = '';
-      // update glossary: set target + kind=fixed (global scope by default; use first matching row)
-      const scope = body?.taskId ?? body?.task_id ?? null;
-      const scopeNorm = scope ? String(scope) : '';
-      storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT(term, task_id) DO UPDATE SET target=excluded.target, retranslate=0`).run(term, 'fixed', translated, scopeNorm, 0, 1, Date.now());
+      // 回填译文到所有范围（全局 + 各任务）的该术语行，不修改类型
+      storage.db.prepare(`UPDATE glossary SET target=?, retranslate=0 WHERE term=?`).run(translated, term);
+      // 若不存在任何行，则插入全局行
+      const exists = storage.db.prepare('SELECT 1 FROM glossary WHERE term=? LIMIT 1').get(term);
+      if (!exists) {
+        storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
+          .run(term, 'fixed', translated, '', 0, 1, Date.now());
+      }
       return { ok: true, translated };
     } catch (e: any) {
       return { ok: false, error: String(e?.message ?? e) };
