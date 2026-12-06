@@ -29,13 +29,13 @@
 <nav>
   <span style="font-weight:bold;margin-right:12px;">翻译系统</span>
   <a href="#/tasks" data-route="tasks">任务</a>
-  <a href="#/nodes" data-route="nodes">翻译节点</a>
   <a href="#/terms" data-route="terms">术语管理</a>
   <a href="#/review" data-route="review">检查翻译管理</a>
-  <a href="#/audit" data-route="audit">审计</a>
-  <a href="#/logs" data-route="logs">日志</a>
-  <a href="#/debug" data-route="debug">调试</a>
-  <a href="#/proxy" data-route="proxy">代理</a>
+  <a href="#/nodes" data-route="nodes">翻译节点</a>
+  <a href="#/proxy" data-route="proxy">代理节点</a>
+  <a href="#/logs" data-route="logs">日志记录</a>
+  <a href="#/audit" data-route="audit">审计记录</a>
+  <a href="#/debug" data-route="debug">调试设置</a>
 </nav>
 <div id="wsBanner" style="display:none;background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:6px;margin:8px 0;">
   WebSocket 连接已断开或可能漏掉事件。
@@ -57,6 +57,7 @@
           <li><b>术语管理</b>：跳转到术语管理，按该任务过滤。</li>
           <li><b>检查翻译管理</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
           <li><b>进度列</b>：直接显示 已完成/总数。</li>
+          <li><b>Profile 列</b>：任务所属配置档案（默认 default），一般无需关注。</li>
           <li><b>下载</b>：将已翻译词条导出为 JSON 文件下载。</li>
         </ul>
       </details>
@@ -74,8 +75,8 @@
       </div>
       <div class="row" style="margin-top:8px;">
         <p style="max-width:720px;line-height:1.6;">
-          <b>基于已翻译文本继续翻译：</b>在下方自定义任务输入框中按每行 <code>源文 ||| 译文</code> 粘贴已翻译文本，勾选「跳过术语分析」创建任务（该任务跳过术语/翻译过程）；
-          然后在「基于任务」中选择该任务，系统将复用已翻译词条，仅翻译增量部分。
+          <b>待翻译输入框作用：</b>每行一条待翻译文本（普通场景）；若已有译文，可按每行 <code>源文 ||| 译文</code> 粘贴，勾选「跳过术语分析」后创建任务将自动运行一次翻译并复用译文。
+          <b>基于已翻译文本继续翻译：</b>在「基于任务」中选择一个已有任务，系统将复用该任务的已翻译词条，仅翻译增量部分。
         </p>
       </div>
       <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
@@ -166,7 +167,7 @@
 </main>
 
 <script>
-const routes = ['tasks','nodes','terms','review','audit','logs','debug','proxy'];
+const routes = ['tasks','terms','review','nodes','proxy','logs','audit','debug'];
 let termScopeFilter = 'all';
 
 function currentRoute() {
