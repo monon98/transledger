@@ -367,13 +367,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           .filter(n => !!n.enabled)
           .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10 }));
         sched.setNodes(schedNodes);
-        while (await q.processNext(id, async (idx, _hash) => {
+        while (await q.processNext(id, async (idx, _hash, preferredNode) => {
           const e = byIdx.get(idx) ?? { source: '' };
           const text = e.source ?? '';
           const item = { idx, kind: 'plain' as const, text };
           const failedSources = new Set<string>();
-          const picked = sched.pickNode(item, failedSources);
-          const nodeId = picked?.id ?? 'google-free';
+          let nodeId = preferredNode || '';
+          if (!nodeId) {
+            const picked = sched.pickNode(item, failedSources);
+            nodeId = picked?.id ?? 'google-free';
+          }
           const adapter = adapterMap.get(nodeId) ?? new GoogleFreeNode();
           log.debug({ taskId: id, idx, nodeId, text: (text||'').slice(0, 60) }, 'translating entry');
           const t0 = Date.now();
@@ -462,6 +465,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const { term } = req.params;
     const body = req.body as any;
     const taskId = body?.taskId ?? body?.task_id ?? null;
+    const nodeId = body?.nodeId ?? body?.node_id ?? null;
     const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=?').get(term) as any;
     const kind = g?.kind ?? 'candidate';
     const target = g?.target ?? term;
@@ -475,7 +479,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         // 标记需重译
         storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(tid, r.idx);
         // 重新入队（若未在队列）
-        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status) VALUES (?,?,?,?)').run(tid, r.idx, createHash('sha256').update(r.source).digest('hex'), 'pending'); } catch {}
+        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node) VALUES (?,?,?,?,?)').run(tid, r.idx, createHash('sha256').update(r.source).digest('hex'), 'pending', nodeId); } catch {}
+        // 若已存在队列行，更新指定节点
+        try { storage.db.prepare('UPDATE queue SET preferred_node=? WHERE task_id=? AND idx=?').run(nodeId, tid, r.idx); } catch {}
         count++;
       }
       // 将任务状态置为 pending，便于重新运行

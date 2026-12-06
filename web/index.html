@@ -359,8 +359,19 @@ async function loadGlossary() {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
       const tid = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
-      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid }) }).catch(()=>null);
-      showToast('已标记 ' + (res?.affected ?? 0) + ' 条词条需重译', 'ok');
+      let nodeId = null;
+      try {
+        const nodes = await api('/nodes');
+        const enabled = (Array.isArray(nodes)?nodes:[]).filter(n=>n.enabled);
+        if (enabled.length) {
+          const list = enabled.map(n=>n.id).join(', ');
+          const choice = prompt('选择翻译节点（可选）：\n' + list + '\n留空使用默认调度', enabled[0].id);
+          if (choice === null) return;
+          nodeId = choice.trim() || null;
+        }
+      } catch {}
+      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid, nodeId }) }).catch(()=>null);
+      showToast('已标记 ' + (res?.affected ?? 0) + ' 条词条需重译' + (nodeId ? ('（节点: ' + nodeId + '）') : ''), 'ok');
       loadAll();
     });
   });
