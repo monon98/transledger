@@ -47,6 +47,20 @@
   <div id="view-tasks" class="view">
     <section>
       <h2>任务列表</h2>
+      <details style="margin-bottom:8px;max-width:820px;">
+        <summary>任务操作说明</summary>
+        <ul style="line-height:1.7;margin:6px 0 0 18px;">
+          <li><b>暂停</b>：挂起正在运行的任务，保留进度与队列，可稍后恢复。</li>
+          <li><b>恢复</b>：继续已暂停的任务，从断点处继续翻译。</li>
+          <li><b>取消</b>：终止任务，保留已翻译词条与日志，状态变为 cancelled。</li>
+          <li><b>删除(导出)</b>：先将已翻译词条导出到 data/output/&lt;id&gt;.json 并下载，再删除任务及所有台账/进度/检查点。</li>
+          <li><b>运行</b>：在术语确认完成后手动启动翻译（创建任务后默认不自动运行）。</li>
+          <li><b>术语</b>：跳转到术语管理，按该任务过滤，标记专有名词为「保留原文」、通用词为「固定译文」。</li>
+          <li><b>检查翻译</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
+          <li><b>进度</b>：显示当前翻译阶段与已完成/总数。</li>
+          <li><b>导出</b>：将已翻译词条导出为 JSON 文件下载。</li>
+        </ul>
+      </details>
       <div class="row">
         <button id="createTaskBtn">创建示例任务</button>
         <button id="refreshBtn">刷新</button>
