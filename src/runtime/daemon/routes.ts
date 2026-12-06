@@ -548,38 +548,61 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             const picked = sched.pickNode(item, failedSources);
             nodeId = picked?.id ?? 'google-free';
           }
-          const node = schedNodes.find(n => n.id === nodeId) as any;
-          const adapter = (adapterMap.get(nodeId) ?? new GoogleFreeNode()) as any;
-          const supportsBatch = !!node?.batch && batch.length > 1;
-          const combinedText = batch.map(b => b.text).join('\n');
-          log.debug({ taskId: id, batchSize: batch.length, nodeId, chars: combinedText.length }, 'translating batch');
-          const t0 = Date.now();
-          let results: { ok: boolean; text: string; error?: string }[] = [];
-          if (supportsBatch) {
-            const r = await adapter.translate({ text: combinedText, targetLang });
-            const parts = (r.text ?? '').split('\n');
-            if (parts.length === batch.length) {
-              results = parts.map((p: string) => ({ ok: r.ok, text: p, error: r.error }));
-            } else {
-              // 拆分失败，回退单条翻译
-              for (const b of batch) {
-                const rr = await adapter.translate({ text: b.text, targetLang });
-                results.push({ ok: rr.ok, text: rr.text ?? '', error: rr.error });
-              }
-            }
-            if (!r.ok && results.every(x => !x.ok)) {
-              try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {}
-            } else {
-              try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
-            }
-          } else {
-            for (const b of batch) {
-              const r = await adapter.translate({ text: b.text, targetLang });
-              results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
-              if (!r.ok) { try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {} }
-              else { try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {} }
-            }
-          }
+           const combinedText = batch.map(b => b.text).join('\n');
+           log.debug({ taskId: id, batchSize: batch.length, nodeId, chars: combinedText.length }, 'translating batch');
+           const t0 = Date.now();
+           let results: { ok: boolean; text: string; error?: string }[] = [];
+           let attempts = 0;
+           while (attempts < 3) {
+             attempts++;
+             const node = schedNodes.find(n => n.id === nodeId) as any;
+             const adapter = (adapterMap.get(nodeId) ?? new GoogleFreeNode()) as any;
+             const supportsBatch = !!node?.batch && batch.length > 1;
+             results = [];
+             if (supportsBatch) {
+               const r = await adapter.translate({ text: combinedText, targetLang });
+               const parts = (r.text ?? '').split('\n');
+               if (parts.length === batch.length) {
+                 results = parts.map((p: string) => ({ ok: r.ok, text: p, error: r.error }));
+               } else {
+                 for (const b of batch) {
+                   const rr = await adapter.translate({ text: b.text, targetLang });
+                   results.push({ ok: rr.ok, text: rr.text ?? '', error: rr.error });
+                 }
+               }
+               if (!r.ok && results.every(x => !x.ok)) {
+                 try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {}
+                 sched.recordFailure(nodeId, r.error ?? 'empty');
+                 failedSources.add(nodeId);
+                 const next = sched.pickNode(item, failedSources);
+                 if (next) { nodeId = next.id; continue; }
+                 else break;
+               } else {
+                 try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
+                 sched.recordSuccess(nodeId);
+                 break;
+               }
+             } else {
+               let allFailed = true;
+               for (const b of batch) {
+                 const r = await adapter.translate({ text: b.text, targetLang });
+                 results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
+                 if (r.ok) allFailed = false;
+                 if (!r.ok) { try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {} }
+                 else { try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {} }
+               }
+               if (allFailed) {
+                 sched.recordFailure(nodeId, results[0]?.error ?? 'empty');
+                 failedSources.add(nodeId);
+                 const next = sched.pickNode(item, failedSources);
+                 if (next) { nodeId = next.id; continue; }
+                 else break;
+               } else {
+                 sched.recordSuccess(nodeId);
+                 break;
+               }
+             }
+           }
           log.info({ taskId: id, batchSize: batch.length, nodeId, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
           // 写入台账
           for (let i = 0; i < batch.length; i++) {

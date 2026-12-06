@@ -560,7 +560,7 @@ async function loadReview(taskId) {
     const redLabel = r.retranslated ? ' [已重译]' : '';
     tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${statusText}${retransLabel}${redLabel}</td>
       <td>
-        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${canRetranslate && !r.retranslate?'':'disabled'}>置为重翻译</button>
+        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${!r.retranslate?'':'disabled'}>置为重翻译</button>
         <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
       </td>`;
     tbody.appendChild(tr);

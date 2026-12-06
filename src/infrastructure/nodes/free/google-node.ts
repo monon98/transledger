@@ -25,7 +25,7 @@ export class GoogleFreeNode implements TranslationNode {
       if (!res.ok) return { text: '', ok: false, error: `HTTP ${res.status}` };
       const data = await res.json() as any;
       const text = Array.isArray(data?.[0]) ? data[0].map((x: any) => x[0]).join('') : '';
-      return { text, ok: true };
+      return { text, ok: text.length > 0 };
     } catch (e) {
       return { text: '', ok: false, error: String(e) };
     }
