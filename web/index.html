@@ -31,7 +31,7 @@
   <a href="#/tasks" data-route="tasks">任务</a>
   <a href="#/nodes" data-route="nodes">节点</a>
   <a href="#/terms" data-route="terms">术语</a>
-  <a href="#/review" data-route="review">检查翻译</a>
+  <a href="#/review" data-route="review">检查翻译管理</a>
   <a href="#/audit" data-route="audit">审计</a>
   <a href="#/logs" data-route="logs">日志</a>
   <a href="#/debug" data-route="debug">调试</a>
@@ -55,7 +55,7 @@
           <li><b>下载并删除</b>：先将已翻译词条导出并下载，任务标记为待删除，5 分钟后后台自动清理数据。</li>
           <li><b>开始翻译</b>：术语确认完成后手动启动翻译，仅可点击一次。</li>
           <li><b>术语管理</b>：跳转到术语管理，按该任务过滤。</li>
-          <li><b>检查翻译</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
+          <li><b>检查翻译管理</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
           <li><b>进度列</b>：直接显示 已完成/总数。</li>
           <li><b>下载</b>：将已翻译词条导出为 JSON 文件下载。</li>
         </ul>
@@ -99,10 +99,10 @@
   </div>
   <div id="view-review" class="view">
     <section>
-      <h2>检查翻译（可标记需重新翻译）</h2>
+      <h2>检查翻译管理（可标记需重新翻译）</h2>
       <div class="row">
         <label>任务 <select id="reviewTaskSelect"></select></label>
-        <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="done">已翻译</option><option value="pending">未翻译</option></select></label>
+        <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="done">已翻译</option><option value="pending">未翻译</option><option value="retranslate">重翻译</option></select></label>
         <input id="reviewKeyword" type="text" style="max-width:200px;" placeholder="关键词搜索原文/译文"/>
         <button id="reviewLoadBtn">加载</button>
       </div>
@@ -251,7 +251,7 @@ async function loadTasks() {
         <button data-action="delete" data-id="${t.id}">下载并删除</button>
          <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
          <button data-action="terms" data-id="${t.id}">术语管理</button>
-         <button data-action="review" data-id="${t.id}">检查翻译</button>
+         <button data-action="review" data-id="${t.id}">检查翻译管理</button>
          <button data-action="export" data-id="${t.id}">下载</button>
       </td>`;
     tbody.appendChild(tr);
@@ -611,6 +611,7 @@ async function loadReview(taskId) {
   (Array.isArray(rows) ? rows : []).filter(r => {
     if (statusFilter === 'done') return !!r.ok && r.target;
     if (statusFilter === 'pending') return !r.ok || !r.target;
+    if (statusFilter === 'retranslate') return !!r.retranslate;
     return true;
   }).filter(r => {
     if (!kw) return true;
@@ -618,9 +619,13 @@ async function loadReview(taskId) {
     return hay.includes(kw);
   }).forEach(r => {
     const tr = document.createElement('tr');
+    const canRetranslate = !!(r.target);
     tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${r.ok ? '✓' : (r.error ? '✗' : '-')}</td>
       <td><input type="checkbox" ${r.retranslate ? 'checked' : ''} data-task="${r.task_id}" data-idx="${r.idx}"/></td>
-      <td><button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}">置为重翻译</button></td>`;
+      <td>
+        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${canRetranslate?'':'disabled'}>置为重翻译</button>
+        <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
+      </td>`;
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll('input[type=checkbox]').forEach(cb => {
@@ -635,6 +640,14 @@ async function loadReview(taskId) {
       const tid = btn.dataset.task;
       const idx = btn.dataset.idx;
       await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) }).catch(()=>{});
+      loadReview();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=unmark]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) }).catch(()=>{});
       loadReview();
     });
   });
