@@ -609,8 +609,26 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               // 若此前存在历史版本，则本次为重译
               appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: rr.text, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation });
                if (rr.ok) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
-            // 重译自动采纳：重译完成后若质量门禁通过，自动选中新版本（直接采纳）
+            // 重译自动采纳：若译文与上一版本完全相同，直接选中并跳过手动选择
+            let __identicalAccepted = false;
             if (rr.ok && isRetranslation) {
+              try {
+                const prevVersions = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as any[];
+                const isIdentical = prevVersions.some((v: any) => v.target === (rr.text ?? ''));
+                if (isIdentical) {
+                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as any;
+                  if (newVer) {
+                    storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(rr.text ?? '', id, b.idx);
+                    storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
+                    storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(newVer.id);
+                    storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, b.idx, newVer.id);
+                  }
+                  __identicalAccepted = true;
+                }
+              } catch {}
+            }
+            // 重译自动采纳：重译完成后若质量门禁通过，自动选中新版本（直接采纳）（仅在未直接采纳相同译文时）
+            if (rr.ok && isRetranslation && !__identicalAccepted) {
               try {
                 const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
                 const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
