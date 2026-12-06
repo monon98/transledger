@@ -54,6 +54,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       healthy: !!r.healthy, latency: r.latency, lastCheck: r.last_check,
       failCount: r.fail_count, active: !!r.active,
     });
+    // 端点加载完成后重新应用上限，裁剪超限的激活节点
+    proxyPool.maxActive = proxyPool.maxActive;
     const subs = storage.db.prepare('SELECT url FROM proxy_subscriptions').all() as any[];
     for (const s of subs) proxyPool.addSubscription(s.url);
     // 一次性迁移：旧 proxy.json → 数据库
@@ -93,7 +95,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       saveProxy();
       const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
       const active = proxyPool.endpoints.filter(e => e.active).length;
-      proxyLog(`auto-ping: ${healthy}/${proxyPool.endpoints.length} healthy, active ${active}/10`);
+      proxyLog(`auto-ping: ${healthy}/${proxyPool.endpoints.length} healthy, active ${active}/${proxyPool.maxActive}`);
     } catch (e: any) {
       proxyLog(`auto-ping failed: ${e?.message ?? e}`);
     }
@@ -326,7 +328,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const candidates = extractCandidateTerms(entries.map((e: any) => e.source), 1);
         for (const c of candidates.slice(0, 50)) {
           storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
-            .run(c.term, 'candidate', null, id, 0, c.count, Date.now());
+            .run(c.term, c.kind, null, id, 0, c.count, Date.now());
         }
         log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
       } catch (e: any) {
@@ -714,11 +716,15 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   app.delete('/glossary/:term', async (req: any) => {
     const { term } = req.params;
+    const taskId = (req.query?.taskId ?? req.body?.taskId ?? '') as string;
     const retranslateAffected = req.query?.retranslateAffected === '1' || (req.body && req.body.retranslateAffected === true);
     try {
-      storage.db.prepare('DELETE FROM glossary WHERE term=?').run(term);
+      if (taskId) storage.db.prepare('DELETE FROM glossary WHERE term=? AND task_id=?').run(term, taskId);
+      else storage.db.prepare('DELETE FROM glossary WHERE term=? AND (task_id IS NULL OR task_id=\'\')').run(term);
       if (retranslateAffected) {
-        const rows = storage.db.prepare('SELECT task_id, idx, source FROM ledger').all() as any[];
+        const rows = taskId
+          ? storage.db.prepare('SELECT task_id, idx, source FROM ledger WHERE task_id=?').all(taskId) as any[]
+          : storage.db.prepare('SELECT task_id, idx, source FROM ledger').all() as any[];
         for (const r of rows) {
           if (r.source && String(r.source).includes(term)) {
             storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
@@ -726,6 +732,23 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         }
       }
       return { ok: true };
+    } catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
+  });
+  app.post('/glossary/:term/retranslate-affected', async (req: any) => {
+    const { term } = req.params;
+    const taskId = (req.query?.taskId ?? req.body?.taskId ?? '') as string;
+    try {
+      const rows = taskId
+        ? storage.db.prepare('SELECT task_id, idx, source FROM ledger WHERE task_id=?').all(taskId) as any[]
+        : storage.db.prepare('SELECT task_id, idx, source FROM ledger').all() as any[];
+      let n = 0;
+      for (const r of rows) {
+        if (r.source && String(r.source).includes(term)) {
+          storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
+          n++;
+        }
+      }
+      return { ok: true, affected: n };
     } catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
   });
   app.get('/ledger', async (req: any) => {

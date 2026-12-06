@@ -102,6 +102,12 @@ export function createProxyPool(enabled = false, maxParallel = 3, maxActive = 10
       return n;
     },
     async healthCheck() {
+      // 0. 先按上限裁剪激活池（防止历史数据/手动操作导致超限）
+      const active0 = endpoints.filter(e => e.active);
+      if (active0.length > _maxActive) {
+        const keep = new Set(active0.slice().sort((a,b) => (b.healthy?1:0)-(a.healthy?1:0) || a.latency - b.latency).slice(0,_maxActive).map(e=>e.id));
+        for (const e of active0) { if (!keep.has(e.id)) e.active = false; }
+      }
       // 1. 只 ping 备选池（激活节点）
       await Promise.all(endpoints.filter(e => e.active).map(async (e) => {
         const start = Date.now();
@@ -164,6 +170,12 @@ export function createProxyPool(enabled = false, maxParallel = 3, maxActive = 10
           }
           e.lastCheck = Date.now();
         }));
+      }
+      // 3. 最终再裁剪一次，保证 active <= maxActive
+      const activeEnd = endpoints.filter(e => e.active);
+      if (activeEnd.length > _maxActive) {
+        const keep2 = new Set(activeEnd.slice().sort((a,b) => (b.healthy?1:0)-(a.healthy?1:0) || a.latency - b.latency).slice(0,_maxActive).map(e=>e.id));
+        for (const e of activeEnd) { if (!keep2.has(e.id)) e.active = false; }
       }
     },
     pick() {

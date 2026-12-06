@@ -46,8 +46,9 @@ export async function buildServer(dbPath: string) {
     logger.debug({ method: req.method, url: req.url, status: reply.statusCode }, 'http');
   });
   app.get('/health', async () => ({ ok: true }));
+  const pathMod = await import('node:path');
+  const fs = await import('node:fs');
   const serveWeb = async (_req: any, reply: any) => {
-    const fs = await import('node:fs');
     for (const p of ['web/index.html', 'dist-web/index.html']) {
       try { const html = fs.readFileSync(p, 'utf8'); reply.type('text/html').send(html); return; } catch { /* try next */ }
     }
@@ -55,6 +56,19 @@ export async function buildServer(dbPath: string) {
   };
   app.get('/ui', serveWeb);
   app.get('/app', serveWeb);
+  // 静态资源：/web/* -> web/ 目录
+  app.get('/web/*', async (req: any, reply: any) => {
+    const rel = (req.params['*'] || '').replace(/\.\./g, '');
+    const fp = pathMod.join(process.cwd(), 'web', rel);
+    try {
+      const data = fs.readFileSync(fp);
+      const ext = pathMod.extname(fp).toLowerCase();
+      const type = ext === '.css' ? 'text/css' : ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : 'application/octet-stream';
+      reply.type(type).send(data);
+    } catch {
+      reply.code(404).send({ error: 'not found' });
+    }
+  });
 
   const { broadcast } = registerRoutes(app, storage);
 

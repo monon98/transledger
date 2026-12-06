@@ -3,7 +3,23 @@
  */
 
 /** 候选术语及出现次数。 */
-export interface CandidateTerm { term: string; count: number; }
+export interface CandidateTerm { term: string; count: number; kind: 'keep' | 'fixed' | 'candidate'; }
+
+/**
+ * 初步分类启发式：
+ *  - 全大写或含数字 → 保留原文 (keep)
+ *  - 含中文/非 ASCII → 候选术语 (candidate)
+ *  - 其余 → 候选术语 (candidate)
+ */
+function classifyKind(term: string): 'keep' | 'fixed' | 'candidate' {
+  if (/^[A-Z0-9][A-Z0-9\s\-_]*$/.test(term) && /[0-9]/.test(term) === false && term === term.toUpperCase()) {
+    return 'keep';
+  }
+  if (/[A-Z0-9]/.test(term) && !/[a-z]/.test(term)) {
+    return 'keep';
+  }
+  return 'candidate';
+}
 
 /**
  * 从文本列表中提取候选术语（大写开头的完整短语，支持多词短语），按频次过滤排序。
@@ -16,14 +32,12 @@ export function extractCandidateTerms(texts: string[], minCount = 2): CandidateT
   const freq = new Map<string, number>();
   const canonical = new Map<string, string>();
   for (const t of texts) {
-    // 提取连续的大写开头单词组成的完整短语（如 Machine Learning、New York），不拆分为单词
     const matches = t.match(/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g) ?? [];
     for (const raw of matches) {
       const m = raw.trim().replace(/\s+/g, ' ');
       if (m.length < 2) continue;
       const key = m.toLowerCase();
       if (STOP.has(key)) continue;
-      // 单个停用词组成的短语跳过
       if (m.split(' ').every(w => STOP.has(w.toLowerCase()))) continue;
       if (!canonical.has(key)) canonical.set(key, m);
       freq.set(key, (freq.get(key) ?? 0) + 1);
@@ -31,6 +45,6 @@ export function extractCandidateTerms(texts: string[], minCount = 2): CandidateT
   }
   return [...freq.entries()]
     .filter(([, c]) => c >= minCount)
-    .map(([key, count]) => ({ term: canonical.get(key)!, count }))
+    .map(([key, count]) => ({ term: canonical.get(key)!, count, kind: classifyKind(canonical.get(key)!) }))
     .sort((a, b) => b.count - a.count);
 }

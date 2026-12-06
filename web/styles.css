@@ -1,0 +1,18 @@
+body { font-family: system-ui, sans-serif; margin: 0; background: #f5f7fa; color: #222; }
+  nav { background: #1e3a8a; color: #fff; padding: 10px 20px; display: flex; gap: 12px; align-items: center; }
+  nav a { color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 4px; }
+  nav a.active { background: #3b82f6; }
+  main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+  section { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { margin-top: 0; font-size: 16px; border-bottom: 1px solid #eee; padding-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border: 1px solid #eee; padding: 6px 8px; text-align: left; }
+  th { background: #fafafa; }
+  button { padding: 4px 10px; margin: 2px; cursor: pointer; border: 1px solid #ddd; background: #fff; border-radius: 4px; }
+  button:hover { background: #f0f0f0; }
+  input[type=number] { width: 70px; }
+  pre { background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 6px; max-height: 240px; overflow: auto; font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #e0e7ff; color: #3730a3; }
+  .view { display: none; }
+  .view.active { display: block; }

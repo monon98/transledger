@@ -1,0 +1,711 @@
+const routes = ['tasks','terms','review','nodes','proxy','logs','audit','debug'];
+let termScopeFilter = 'all';
+const PAGE_SIZE = 10;
+const pageState = { tasks:1, terms:1, review:1, nodes:1, subs:1, cand:1, full:1 };
+function pager(id, total, page, onChange) {
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.innerHTML = '第 ' + page + '/' + pages + ' 页 ' +
+    (page>1 ? '<button data-p="prev">上一页</button>' : '') +
+    (page<pages ? '<button data-p="next">下一页</button>' : '');
+  el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+    onChange(b.dataset.p === 'next' ? page + 1 : page - 1);
+  }));
+}
+
+function currentRoute() {
+  const h = location.hash.replace(/^#\/?/, '');
+  return routes.includes(h) ? h : 'tasks';
+}
+
+function renderRoute() {
+  const r = currentRoute();
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  const el = document.getElementById('view-' + r);
+  if (el) el.classList.add('active');
+  document.querySelectorAll('nav a').forEach(a => {
+    a.classList.toggle('active', a.dataset.route === r);
+  });
+}
+
+window.addEventListener('hashchange', renderRoute);
+renderRoute();
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+  const ct = r.headers.get('content-type') || '';
+  return ct.includes('json') ? r.json() : r.text();
+}
+function showToast(msg, type) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.background = type === 'error' ? '#dc2626' : '#16a34a';
+  t.style.display = 'block';
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = 'none'; }, 3000);
+}
+
+async function loadNodes() {
+  // 编辑进行中（焦点在节点表格内）时不重建 DOM，避免输入被刷新冲掉
+  const active = document.activeElement;
+  if (active && active.closest && active.closest('#nodesBody')) return;
+  const nodes = await api('/nodes').catch(() => []);
+  const tbody = document.getElementById('nodesBody');
+  tbody.innerHTML = '';
+  const allNodes = Array.isArray(nodes) ? nodes : [];
+  const pg = pageState.nodes;
+  const start = (pg - 1) * PAGE_SIZE;
+  allNodes.slice(start, start + PAGE_SIZE).forEach(n => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${n.id}</td><td>${n.type}</td>
+      <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
+      <td><input type="number" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>
+      <td>${n.max_chars ?? '-'}</td>
+      <td>${n.batch ? '✓' : '✗'}</td>
+      <td>${n.adult ? '✓' : '✗'}</td>`;
+    tbody.appendChild(tr);
+  });
+  pager('nodesPager', allNodes.length, pg, (p) => { pageState.nodes = p; loadNodes(); });
+  tbody.querySelectorAll('input').forEach(inp => {
+    inp.addEventListener('change', async (e) => {
+      const id = e.target.dataset.id;
+      const field = e.target.dataset.field;
+      const val = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+      await api('/nodes/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [field]: val }) }).catch(()=>{});
+      showToast('节点已更新', 'ok');
+    });
+  });
+}
+
+function statusZh(s) {
+  const m = { pending:'待翻译', running:'翻译中', paused:'已暂停', done:'已完成', cancelled:'已取消', failed:'失败', pending_delete:'待删除' };
+  return m[s] || s;
+}
+async function loadTasks() {
+  const tasks = await api('/tasks').catch(() => []);
+  const tbody = document.getElementById('tasksBody');
+  tbody.innerHTML = '';
+  const baseSel = document.getElementById('newTaskBase');
+  if (baseSel) {
+    const cur = baseSel.value;
+    baseSel.innerHTML = '<option value="">无</option>' + (Array.isArray(tasks) ? tasks : []).map(t => `<option value="${t.id}">任务 ${t.id}</option>`).join('');
+    if (cur) baseSel.value = cur;
+  }
+  const allTasks = Array.isArray(tasks) ? tasks : [];
+  const pg = pageState.tasks;
+  const start = (pg - 1) * PAGE_SIZE;
+  const pageTasks = allTasks.slice(start, start + PAGE_SIZE);
+  pageTasks.forEach(t => {
+    const tr = document.createElement('tr');
+    const running = t.status === 'running';
+    tr.innerHTML = `
+      <td>${t.id}</td><td>${t.profile}</td><td>${statusZh(t.status)}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>
+        <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
+        <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
+        <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>下载并删除</button>
+         <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
+         <button data-action="retry-failed" data-id="${t.id}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
+         <button data-action="terms" data-id="${t.id}">术语管理</button>
+         <button data-action="review" data-id="${t.id}">检查翻译管理</button>
+         <button data-action="export" data-id="${t.id}">下载</button>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+  pager('tasksPager', allTasks.length, pg, (p) => { pageState.tasks = p; loadTasks(); });
+  tbody.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const action = btn.dataset.action;
+      if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
+       if (action === 'review') { location.hash = '#/review'; loadReview(id); return; }
+       if (action === 'progress') {
+         const p = await api('/tasks/' + id + '/progress').catch(()=>null);
+         showToast('进度：' + (p && p.stage ? p.stage : '未知'), 'ok');
+         return;
+       }
+       if (action === 'export') {
+         const ex = await api('/tasks/' + id + '/export').catch(()=>null);
+         if (ex) {
+           const blob = new Blob([JSON.stringify(ex, null, 2)], { type: 'application/json' });
+           const url = URL.createObjectURL(blob);
+           const a = document.createElement('a'); a.href = url; a.download = id + '.json'; a.click(); URL.revokeObjectURL(url);
+           showToast('已导出 ' + (Array.isArray(ex) ? ex.length : 0) + ' 条', 'ok');
+         }
+         return;
+       }
+        if (action === 'run') { btn.disabled = true; }
+        if (action === 'retry-failed') {
+          btn.disabled = true;
+          await api('/tasks/' + id + '/retry-failed', { method: 'POST' }).catch(()=>{});
+          await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+          showToast('已开始重译失败条目', 'ok');
+          loadAll();
+          return;
+        }
+       if (action === 'delete' && !confirm('删除任务将先导出已翻译文件，确认？')) return;
+      if (action === 'delete') {
+        try {
+          const ex = await api('/tasks/' + id + '/export');
+          // 触发浏览器下载
+          const blob = new Blob([JSON.stringify(ex, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a'); a.href = url; a.download = id + '.json'; a.click(); URL.revokeObjectURL(url);
+          showToast('已导出 ' + (Array.isArray(ex) ? ex.length : 0) + ' 条', 'ok');
+        } catch (e) { showToast('导出失败：' + e.message, 'error'); return; }
+      }
+      const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
+      const method = action === 'delete' ? 'DELETE' : 'POST';
+      await api(path, { method }).catch(()=>{});
+      const labels = { pause:'已暂停', resume:'已恢复', cancel:'已取消', run:'已开始翻译', delete:'已删除' };
+      showToast(labels[action] || '操作完成', 'ok');
+      loadAll();
+    });
+  });
+}
+
+async function loadGlossaryNodes() {
+  try {
+    const nodes = await api('/nodes');
+    const sel = document.getElementById('glossaryNode');
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">默认调度</option>' + (Array.isArray(nodes)?nodes:[]).filter(n=>n.enabled).map(n=>`<option value="${n.id}">${n.id}</option>`).join('');
+    if (cur) sel.value = cur;
+  } catch {}
+}
+async function loadGlossary() {
+  loadGlossaryNodes();
+  const sel = document.getElementById('termScopeSelect');
+  const tasks = await api('/tasks').catch(() => []);
+  // populate options (keep current selection)
+  const cur = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : (sel.value || 'global');
+  const opts = ['<option value="global">全局</option>'];
+  (Array.isArray(tasks) ? tasks : []).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
+  sel.innerHTML = opts.join('');
+  if (!cur || cur === 'all') termScopeFilter = 'global';
+  if (termScopeFilter) sel.value = termScopeFilter;
+  if (sel.value) termScopeFilter = sel.value;
+
+  const g = await api('/glossary').catch(() => []);
+  const tbody = document.getElementById('glossaryBody');
+  tbody.innerHTML = '';
+  const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
+  const filtered = (Array.isArray(g) ? g : []).filter(x => {
+    if (termScopeFilter === 'global') { if ((x.task_id || '') !== '') return false; }
+    else if ((x.task_id || '') !== termScopeFilter) return false;
+    if (kindFilter !== 'all' && x.kind !== kindFilter) return false;
+    return true;
+  });
+  const pg = pageState.terms;
+  const start = (pg - 1) * PAGE_SIZE;
+  const pageRows = filtered.slice(start, start + PAGE_SIZE);
+  pageRows.forEach(x => {
+    const tr = document.createElement('tr');
+    const kindLabel = x.kind === 'keep' ? '保留原文' : x.kind === 'fixed' ? '固定译文' : '候选术语';
+    tr.innerHTML = `<td>${x.term}</td>
+      <td>
+        <select data-term="${x.term}" data-field="kind" style="width:90px;">
+          <option value="keep" ${x.kind==='keep'?'selected':''}>保留原文</option>
+          <option value="fixed" ${x.kind==='fixed'?'selected':''}>固定译文</option>
+          <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
+        </select>
+      </td>
+      <td>${x.target || '-'}</td>
+      <td>${(x.task_id || '') === '' ? '全局' : ('任务 ' + x.task_id)}</td>
+      <td>${x.count ?? 1}</td>
+      <td>
+        <button data-action="edit-target" data-term="${x.term}">译文</button>
+        <button data-action="translate-term" data-term="${x.term}">翻译</button>
+        ${(x.kind === 'keep' || x.kind === 'fixed') ? '<button data-action="force-retranslate" data-term="' + x.term + '">强制重译</button>' : ''}
+        <button data-action="delete-term" data-term="${x.term}">删除</button>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+  pager('glossaryPager', filtered.length, pageState.terms, (p) => { pageState.terms = p; loadGlossary(); });
+  tbody.querySelectorAll('button[data-action=delete-term]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const row = btn.closest('tr');
+      const kindSel = row.querySelector('select[data-field=kind]');
+      const kind = kindSel ? kindSel.value : 'candidate';
+      const scope = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : '';
+      const params = new URLSearchParams();
+      params.set('taskId', scope);
+      // 固定译文删除需要重译受影响词条；候选术语/保留原文删除不需要
+      if (kind === 'fixed') params.set('retranslateAffected','1');
+      await api('/glossary/' + encodeURIComponent(term) + '?' + params.toString(), { method: 'DELETE' }).catch(()=>{});
+      showToast('术语已删除', 'ok');
+      loadGlossary();
+    });
+  });
+  // 保留原文：强制重新翻译相关词条
+  tbody.querySelectorAll('button[data-action=force-retranslate]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const scope = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : '';
+      const params = new URLSearchParams();
+      if (scope) params.set('taskId', scope);
+      await api('/glossary/' + encodeURIComponent(term) + '/retranslate-affected?' + params.toString(), { method: 'POST' }).catch(()=>{});
+      showToast('已标记相关词条需重译', 'ok');
+    });
+  });
+  // 自动保存：类型下拉变更
+  tbody.querySelectorAll('select[data-field=kind]').forEach(sel => {
+    sel.addEventListener('change', async () => {
+      const term = sel.dataset.term;
+      const kind = sel.value;
+      const row = sel.closest('tr');
+      const target = row.querySelector('td:nth-child(3)').textContent.trim();
+      const targetVal = target === '-' ? null : target;
+      const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: targetVal, taskId }) }).catch(()=>{});
+      showToast('类型已更新', 'ok');
+    });
+  });
+
+  tbody.querySelectorAll('button[data-action=edit-target]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const row = btn.closest('tr');
+      const cur = row.querySelector('td:nth-child(3)').textContent.trim();
+      const val = prompt('输入译文（留空清除）', cur === '-' ? '' : cur);
+      if (val === null) return;
+      const target = val.trim() || null;
+      const kind = row.querySelector('select[data-field=kind]').value;
+      const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
+      showToast('译文已更新', 'ok');
+      loadGlossary();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=translate-term]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const term = btn.dataset.term;
+      const tid = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+      const sel = document.getElementById('glossaryNode');
+      const nodeId = (sel && sel.value) ? sel.value : null;
+      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId }) }).catch(()=>null);
+      if (res && res.ok) {
+        showToast('术语已翻译：' + (res.translated || ''), 'ok');
+      } else {
+        showToast('翻译失败：' + (res?.error || 'unknown'), 'error');
+      }
+      loadGlossary();
+    });
+  });
+}
+document.getElementById('termScopeSelect').addEventListener('change', (e) => { termScopeFilter = e.target.value; pageState.terms = 1; loadGlossary(); });
+document.getElementById('termKindFilter').addEventListener('change', () => { pageState.terms = 1; loadGlossary(); });
+document.getElementById('translateAllTermsBtn').addEventListener('click', async () => {
+  const nodeId = document.getElementById('glossaryNode').value;
+  const scope = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+  const r = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId, taskId: scope }) }).catch(()=>null);
+  if (r && r.ok) showToast('一键翻译完成：成功 ' + r.okCount + ' / 失败 ' + r.failCount, 'ok');
+  else showToast('一键翻译失败', 'error');
+  loadGlossary();
+});
+
+async function loadAudit() {
+  const a = await api('/audit').catch(() => []);
+  document.getElementById('auditLog').textContent = (Array.isArray(a) ? a : []).map(x => `[${new Date(x.ts).toLocaleString()}] ${x.actor} ${x.action} ${x.target || ''}`).join('\n');
+}
+
+async function loadLogs() {
+  const l = await api('/logs').catch(() => []);
+  document.getElementById('logTail').textContent = (Array.isArray(l) ? l : []).join('\n');
+}
+
+async function loadDebug() {
+  try {
+    const d = await api('/debug');
+    const enabled = !!(d && (d.enabled === true || d.enabled === 1));
+    document.getElementById('debugToggle').checked = enabled;
+    document.getElementById('debugStatus').textContent = enabled ? '已启用' : '已关闭';
+  } catch {
+    document.getElementById('debugStatus').textContent = '未知';
+  }
+}
+
+async function loadProxy() {
+  let p;
+  try { p = await api('/proxy'); }
+  catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
+  document.getElementById('proxyToggle').checked = !!p.enabled;
+  if (p.maxParallel) document.getElementById('proxyMaxParallel').value = p.maxParallel;
+  if (p.maxActive) document.getElementById('proxyMaxActive').value = p.maxActive;
+  // subscriptions table
+  const subsBody = document.getElementById('subsBody');
+  subsBody.innerHTML = '';
+  const allSubs = p.subscriptions || [];
+  const subPg = pageState.subs;
+  const subStart = (subPg - 1) * PAGE_SIZE;
+  allSubs.slice(subStart, subStart + PAGE_SIZE).forEach(u => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${u}</td><td><button class="sub-del" data-url="${u}">删除</button></td>`;
+    subsBody.appendChild(tr);
+  });
+  pager('subsPager', allSubs.length, subPg, (pp) => { pageState.subs = pp; loadProxy(); });
+  subsBody.querySelectorAll('.sub-del').forEach(b => b.addEventListener('click', async () => {
+    await api('/proxy/remove-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: b.dataset.url }) });
+    showToast('已删除订阅', 'ok');
+    loadProxy();
+  }));
+
+  const epRow = (e, showToggle) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.latency >= 0 ? e.latency : '-'}</td><td>${e.failCount}</td>
+      <td>
+        ${showToggle ? `<button class="act-btn" data-id="${e.id}" data-active="${e.active}">${e.active ? '停用' : '激活'}</button>` : ''}
+        <button class="del-btn" data-id="${e.id}">删除</button>
+      </td>`;
+    return tr;
+  };
+
+  // full pool
+  const fullBody = document.getElementById('fullBody');
+  fullBody.innerHTML = '';
+  const allFull = p.endpoints || [];
+  const fullPg = pageState.full;
+  const fullStart = (fullPg - 1) * PAGE_SIZE;
+  allFull.slice(fullStart, fullStart + PAGE_SIZE).forEach(e => {
+    const tr = epRow(e, true);
+    fullBody.appendChild(tr);
+  });
+  pager('fullPager', allFull.length, fullPg, (pp) => { pageState.full = pp; loadProxy(); });
+  fullBody.querySelectorAll('.act-btn').forEach(b => b.addEventListener('click', async () => {
+    const active = b.dataset.active !== 'true';
+    const r = await api('/proxy/set-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, active }) });
+    if (r.error) { showToast(r.error, 'error'); return; }
+    showToast(active ? '已激活' : '已停用', 'ok');
+    loadProxy();
+  }));
+  fullBody.querySelectorAll('.del-btn').forEach(b => b.addEventListener('click', async () => {
+    await api('/proxy/delete-endpoint', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id }) });
+    showToast('已删除端点', 'ok');
+    loadProxy();
+  }));
+
+  // candidate pool (active)
+  const candBody = document.getElementById('candBody');
+  candBody.innerHTML = '';
+  const allCand = (p.endpoints || []).filter(e => e.active);
+  const candPg = pageState.cand;
+  const candStart = (candPg - 1) * PAGE_SIZE;
+  allCand.slice(candStart, candStart + PAGE_SIZE).forEach(e => {
+    const tr = epRow(e, true);
+    candBody.appendChild(tr);
+  });
+  pager('candPager', allCand.length, candPg, (pp) => { pageState.cand = pp; loadProxy(); });
+  candBody.querySelectorAll('.act-btn').forEach(b => b.addEventListener('click', async () => {
+    const active = b.dataset.active !== 'true';
+    const r = await api('/proxy/set-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, active }) });
+    if (r.error) { showToast(r.error, 'error'); return; }
+    showToast(active ? '已激活' : '已停用', 'ok');
+    loadProxy();
+  }));
+  candBody.querySelectorAll('.del-btn').forEach(b => b.addEventListener('click', async () => {
+    await api('/proxy/delete-endpoint', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id }) });
+    showToast('已删除端点', 'ok');
+    loadProxy();
+  }));
+
+  const candCount = (p.endpoints || []).filter(e => e.active).length;
+  document.getElementById('proxyStatus').textContent = `全池 ${ (p.endpoints||[]).length } · 备选(激活) ${candCount}/10` + (p.enabled ? ' · 已启用' : '');
+}
+
+document.getElementById('proxyImportUrlBtn').addEventListener('click', async () => {
+  const url = document.getElementById('proxyUrl').value.trim();
+  const status = document.getElementById('proxyStatus');
+  if (!url) { status.textContent = '请输入订阅 URL'; showToast('请输入订阅 URL', 'error'); return; }
+  status.textContent = '导入中…';
+  try {
+    const r = await api('/proxy/import-url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    if (r.error) throw new Error(r.error);
+    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`导入 ${r.imported} 个节点`, 'ok');
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '导入失败：' + e.message;
+    showToast('导入失败：' + e.message, 'error');
+  }
+});
+document.getElementById('proxyRefreshBtn').addEventListener('click', async () => {
+  const status = document.getElementById('proxyStatus');
+  status.textContent = '刷新中…';
+  try {
+    const r = await api('/proxy/refresh', { method: 'POST' });
+    if (r.error) throw new Error(r.error);
+    status.textContent = `刷新：导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`刷新：${r.imported} 个节点`, 'ok');
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '刷新失败：' + e.message;
+    showToast('刷新失败：' + e.message, 'error');
+  }
+});
+let autoRefreshTimer = null;
+document.getElementById('proxyAutoRefresh').addEventListener('change', (e) => {
+  if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+  if (e.target.checked) {
+    autoRefreshTimer = setInterval(() => { document.getElementById('proxyRefreshBtn').click(); }, 5 * 60 * 1000);
+  }
+});
+
+document.getElementById('proxyToggle').addEventListener('change', async (e) => {
+  const status = document.getElementById('proxyStatus');
+  try {
+    const r = await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) });
+    status.textContent = r.enabled ? '代理已启用' : '代理已关闭';
+    showToast(r.enabled ? '代理已启用' : '代理已关闭', 'ok');
+  } catch (err) {
+    status.textContent = '切换失败：' + err.message + '（请确认 daemon 已重启为最新构建）';
+    showToast('切换失败：' + err.message, 'error');
+    e.target.checked = !e.target.checked;
+  }
+  loadProxy();
+});
+document.getElementById('proxyMaxParallel').addEventListener('change', async (e) => {
+  const v = Number(e.target.value);
+  if (!Number.isFinite(v) || v < 1) { showToast('并行数需 ≥1', 'error'); loadProxy(); return; }
+  try {
+    const r = await api('/proxy/max-parallel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxParallel: v }) });
+    if (r.error) throw new Error(r.error);
+    showToast(`并行代理数设为 ${r.maxParallel}`, 'ok');
+  } catch (err) {
+    showToast('设置失败：' + err.message, 'error');
+    loadProxy();
+  }
+});
+document.getElementById('proxyMaxActive').addEventListener('change', async (e) => {
+  const v = Number(e.target.value);
+  if (!Number.isFinite(v) || v < 1) { showToast('备选池大小需 ≥1', 'error'); loadProxy(); return; }
+  try {
+    const r = await api('/proxy/max-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxActive: v }) });
+    if (r.error) throw new Error(r.error);
+    showToast(`备选池大小设为 ${r.maxActive}`, 'ok');
+  } catch (err) {
+    showToast('设置失败：' + err.message, 'error');
+    loadProxy();
+  }
+});
+document.getElementById('proxyImportBtn').addEventListener('click', async () => {
+  const yaml = document.getElementById('proxyYaml').value;
+  const status = document.getElementById('proxyStatus');
+  if (!yaml.trim()) { status.textContent = '请先粘贴 Clash YAML'; showToast('请先粘贴 Clash YAML', 'error'); return; }
+  status.textContent = '导入中…';
+  try {
+    const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) });
+    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`导入 ${r.imported} 个节点`, 'ok');
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '导入失败：' + e.message + '（请确认 daemon 已重启为最新构建）';
+    alert('导入失败：' + e.message);
+  }
+});
+document.getElementById('proxyHealthBtn').addEventListener('click', async () => {
+  try {
+    const r = await api('/proxy/health', { method: 'POST' });
+    const healthy = (r.endpoints || []).filter(e => e.healthy).length;
+    showToast(`健康检查：${healthy}/${(r.endpoints||[]).length} 可用`, 'ok');
+    loadProxy();
+  } catch (e) {
+    showToast('健康检查失败：' + e.message, 'error');
+  }
+});
+
+async function loadReview(taskId) {
+  const sel = document.getElementById('reviewTaskSelect');
+  // populate task select
+  const tasks = await api('/tasks').catch(() => []);
+  const cur = taskId || sel.value;
+  sel.innerHTML = '';
+  (Array.isArray(tasks) ? tasks : []).forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = t.id + ' (' + t.status + ')';
+    sel.appendChild(opt);
+  });
+  if (cur) sel.value = cur;
+  const tid = sel.value;
+  const statusFilter = document.getElementById('reviewStatusFilter').value;
+  const rows = await api('/ledger' + (tid ? '?taskId=' + encodeURIComponent(tid) : '')).catch(() => []);
+  const tbody = document.getElementById('reviewBody');
+  tbody.innerHTML = '';
+  const kw = (document.getElementById('reviewKeyword').value || '').trim().toLowerCase();
+  const filtered = (Array.isArray(rows) ? rows : []).filter(r => {
+    if (statusFilter === 'done') return !!r.ok && r.target;
+    if (statusFilter === 'pending') return !r.ok || !r.target;
+    if (statusFilter === 'retranslate') return !!r.retranslate;
+    return true;
+  }).filter(r => {
+    if (!kw) return true;
+    const hay = ((r.source || '') + ' ' + (r.target || '')).toLowerCase();
+    return hay.includes(kw);
+  });
+  const pg = pageState.review;
+  const start = (pg - 1) * PAGE_SIZE;
+  filtered.slice(start, start + PAGE_SIZE).forEach(r => {
+    const tr = document.createElement('tr');
+    const canRetranslate = !!(r.target);
+    const statusText = r.ok && r.target ? '已翻译' : (r.error ? '失败' : (r.target ? '已翻译' : '未翻译'));
+    const retransLabel = r.retranslate ? ' [需重译]' : '';
+    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${statusText}${retransLabel}</td>
+      <td>
+        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${canRetranslate?'':'disabled'}>置为重翻译</button>
+        <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+
+  pager('reviewPager', filtered.length, pg, (p) => { pageState.review = p; loadReview(); });
+
+  tbody.querySelectorAll('button[data-action=mark]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) }).catch(()=>{});
+      loadReview();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=unmark]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) }).catch(()=>{});
+      loadReview();
+    });
+  });
+}
+document.getElementById('reviewLoadBtn').addEventListener('click', loadReview);
+document.getElementById('reviewKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadReview(); });
+document.getElementById('reviewStatusFilter').addEventListener('change', loadReview);
+async function loadAll() {
+  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadDebug(), loadProxy(), loadReview()]);
+}
+
+document.getElementById('createTaskBtn').addEventListener('click', async () => {
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
+    { idx: 0, source: 'Hello world, welcome to DeepSeek Translate.' },
+    { idx: 1, source: 'This is a test sentence for the translation pipeline.' },
+    { idx: 2, source: 'Good morning, Alice and Bob.' },
+    { idx: 3, source: 'Alice lives in New York, Bob lives in London.' },
+    { idx: 4, source: 'DeepSeek provides a Machine Learning model for translation.' },
+    { idx: 5, source: 'The API endpoint accepts JSON and returns translated text.' },
+    { idx: 6, source: 'Please keep the term "DeepSeek" untranslated.' },
+    { idx: 7, source: 'Repeat DeepSeek to test candidate term extraction.' },
+    { idx: 8, source: 'Special chars: <>&\"\' and unicode café naïve.' },
+    { idx: 9, source: 'A very long sentence that should be split or batched properly by the scheduler when it exceeds the maxChars limit of the selected node, ensuring no truncation occurs during translation.' },
+    { idx: 10, source: 'function foo() { return 42; } // code snippet should be skipped' },
+    { idx: 11, source: 'Numbers and dates: 2024-01-01, price $19.99, 50% off.' },
+    { idx: 12, source: 'Mixed 语言 text with 中文 and English together.' },
+    { idx: 13, source: 'DeepSeek DeepSeek DeepSeek repeated term frequency test.' },
+    { idx: 14, source: 'Short.' },
+    { idx: 15, source: 'Adult content keyword test: porn sex xxx explicit.' },
+    { idx: 16, source: 'Emoji test: Hello 🌍 world 🚀 translation.' },
+    { idx: 17, source: 'URL and email: https://example.com and user@test.com.' },
+    { idx: 18, source: '   leading and trailing spaces   ' },
+    { idx: 19, source: 'HTML entities: &lt;div&gt; &amp; &quot;test&quot;.' },
+    { idx: 20, source: 'Very long repeated term: DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek.' },
+    { idx: 21, source: 'Single word: Hello' },
+    { idx: 22, source: 'Punctuation-heavy: hello, world! how are you? (test) [brackets] {braces}.' },
+    { idx: 23, source: 'Tab\there and newline\nembedded text.' },
+    { idx: 24, source: 'Null-ish empty placeholder: N/A, n/a, none, null.' }
+  ] }) }).catch(()=>null);
+  if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
+  loadAll();
+});
+
+document.getElementById('importFileBtn').addEventListener('click', async () => {
+  const input = document.getElementById('importFileInput');
+  const file = input.files && input.files[0];
+  if (!file) { alert('请选择文件'); return; }
+  const text = await file.text();
+  let entries = [];
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.json')) {
+    let obj;
+    try { obj = JSON.parse(text); } catch (e) { alert('JSON 解析失败：' + e.message); return; }
+    if (Array.isArray(obj)) {
+      entries = obj.map((e, i) => {
+        if (typeof e === 'string') return { idx: i, source: e };
+        const src = e.source ?? e.text ?? e.src ?? '';
+        const tgt = e.target ?? e.translation ?? e.tgt;
+        return { idx: e.idx ?? i, source: src, target: (tgt && tgt !== src) ? tgt : undefined };
+      });
+    } else if (obj && typeof obj === 'object') {
+      let i = 0;
+      for (const [k, v] of Object.entries(obj)) {
+        const src = String(k);
+        const val = v == null ? '' : String(v);
+        entries.push({ idx: i++, source: src, target: (val && val !== src) ? val : undefined });
+      }
+    } else {
+      alert('JSON 格式不支持'); return;
+    }
+  } else {
+    const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    entries = lines.map((s, i) => {
+      const parts = s.split('|||');
+      if (parts.length >= 2) return { idx: i, source: parts[0].trim(), target: parts.slice(1).join('|||').trim() };
+      const tabParts = s.split('\t');
+      if (tabParts.length >= 2) return { idx: i, source: tabParts[0].trim(), target: tabParts.slice(1).join('\t').trim() };
+      return { idx: i, source: s };
+    });
+  }
+  entries = entries.filter(e => e.source && e.source.trim().length > 0);
+  if (entries.length === 0) { alert('未解析到有效词条'); return; }
+  const skipTerm = document.getElementById('customSkipTerm').checked || entries.every(e => !!e.target);
+  const base = document.getElementById('newTaskBase').value;
+  const body = { profile: 'default', entries, skipTermAnalysis: skipTerm };
+  if (base) body.baseTaskId = base;
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(()=>null);
+  if (res && res.id) {
+    if (skipTerm) {
+      await api('/tasks/' + encodeURIComponent(res.id) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+      showToast('任务 ' + res.id + ' 已创建并开始翻译', 'ok');
+    } else {
+      showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
+    }
+  }
+  loadAll();
+});
+
+document.getElementById('refreshBtn').addEventListener('click', loadAll);
+document.getElementById('debugToggle').addEventListener('change', async (e) => {
+  await api('/debug', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) }).catch(()=>{});
+  loadDebug();
+});
+
+// WebSocket 实时推送：接收 progress 消息并刷新视图
+try {
+  const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(wsProto + '//' + location.host + '/ws');
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'progress') {
+        loadAll();
+      } else if (msg.type === 'task-progress') {
+        const prog = document.getElementById('importProgress');
+        if (prog && msg.id) prog.textContent = '任务 ' + msg.id + ' 进度 ' + (msg.done||0) + '/' + (msg.total||0);
+        loadAll();
+      } else if (msg.type === 'task-created' || msg.type === 'task-deleted' || msg.type.startsWith('task-')) {
+        loadAll();
+      }
+    } catch {}
+  };
+  ws.onclose = () => {
+    // 断线/漏事件时提示刷新，避免静默不同步
+    const banner = document.getElementById('wsBanner');
+    if (banner) banner.style.display = 'block';
+  };
+} catch {}
+
+loadAll();
+// 仅作兜底（WS 断线/漏事件时），避免频繁全量重建 DOM 影响编辑
+setInterval(loadAll, 30000);
