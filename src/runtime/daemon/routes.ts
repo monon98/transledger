@@ -243,6 +243,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   app.delete('/tasks/:id', async (req: any) => {
     const { id } = req.params;
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    if (cur?.status === 'pending_delete') return { ok: false, error: 'already pending delete' };
     const rows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(id) as any[];
     const exported = rows.filter((r: any) => r.target && r.ok);
     try {

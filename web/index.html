@@ -231,6 +231,10 @@ async function loadNodes() {
   });
 }
 
+function statusZh(s) {
+  const m = { pending:'待翻译', running:'翻译中', paused:'已暂停', done:'已完成', cancelled:'已取消', failed:'失败', pending_delete:'待删除' };
+  return m[s] || s;
+}
 async function loadTasks() {
   const tasks = await api('/tasks').catch(() => []);
   const tbody = document.getElementById('tasksBody');
@@ -245,11 +249,11 @@ async function loadTasks() {
     const tr = document.createElement('tr');
     const running = t.status === 'running';
     tr.innerHTML = `
-      <td>${t.id}</td><td>${t.profile}</td><td>${t.status}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>${t.id}</td><td>${t.profile}</td><td>${statusZh(t.status)}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
         <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
         <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
-        <button data-action="delete" data-id="${t.id}">下载并删除</button>
+        <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>下载并删除</button>
          <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
          <button data-action="terms" data-id="${t.id}">术语管理</button>
          <button data-action="review" data-id="${t.id}">检查翻译管理</button>
@@ -315,18 +319,18 @@ async function loadGlossary() {
   const sel = document.getElementById('termScopeSelect');
   const tasks = await api('/tasks').catch(() => []);
   // populate options (keep current selection)
-  const cur = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : (sel.value || 'all');
-  const opts = ['<option value="all">全部</option>', '<option value="global">全局</option>'];
+  const cur = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : (sel.value || 'global');
+  const opts = ['<option value="global">全局</option>'];
   (Array.isArray(tasks) ? tasks : []).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
   sel.innerHTML = opts.join('');
-  if (cur) sel.value = cur;
+  if (!cur || cur === 'all') termScopeFilter = 'global';
+  if (termScopeFilter) sel.value = termScopeFilter;
   if (sel.value) termScopeFilter = sel.value;
 
   const g = await api('/glossary').catch(() => []);
   const tbody = document.getElementById('glossaryBody');
   tbody.innerHTML = '';
   (Array.isArray(g) ? g : []).filter(x => {
-    if (termScopeFilter === 'all') return true;
     if (termScopeFilter === 'global') return (x.task_id || '') === '';
     return (x.task_id || '') === termScopeFilter;
   }).forEach(x => {
