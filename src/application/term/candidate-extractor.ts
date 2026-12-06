@@ -6,7 +6,7 @@
 export interface CandidateTerm { term: string; count: number; }
 
 /**
- * 从文本列表中提取候选术语（大写开头单词/长词），按频次过滤排序。
+ * 从文本列表中提取候选术语（大写开头的完整短语，支持多词短语），按频次过滤排序。
  * @param texts 文本列表。
  * @param minCount 最小出现次数，默认 2。
  * @returns 候选术语列表。
@@ -16,10 +16,15 @@ export function extractCandidateTerms(texts: string[], minCount = 2): CandidateT
   const freq = new Map<string, number>();
   const canonical = new Map<string, string>();
   for (const t of texts) {
-    const matches = t.match(/\b[A-Z][a-zA-Z]{2,}\b/g) ?? [];
-    for (const m of matches) {
+    // 提取连续的大写开头单词组成的完整短语（如 Machine Learning、New York），不拆分为单词
+    const matches = t.match(/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g) ?? [];
+    for (const raw of matches) {
+      const m = raw.trim().replace(/\s+/g, ' ');
+      if (m.length < 2) continue;
       const key = m.toLowerCase();
       if (STOP.has(key)) continue;
+      // 单个停用词组成的短语跳过
+      if (m.split(' ').every(w => STOP.has(w.toLowerCase()))) continue;
       if (!canonical.has(key)) canonical.set(key, m);
       freq.set(key, (freq.get(key) ?? 0) + 1);
     }

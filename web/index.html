@@ -93,6 +93,7 @@
       <div class="row">
         <label>范围 <select id="termScopeSelect"><option value="all">全部</option><option value="global">全局</option></select></label>
         <label>翻译节点（全局） <select id="glossaryNode"><option value="">默认调度</option></select></label>
+         <button id="translateAllTermsBtn" class="btn">一键翻译</button>
       </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>范围</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
     </section>
@@ -408,6 +409,14 @@ async function loadGlossary() {
   });
 }
 document.getElementById('termScopeSelect').addEventListener('change', (e) => { termScopeFilter = e.target.value; loadGlossary(); });
+document.getElementById('translateAllTermsBtn').addEventListener('click', async () => {
+  const nodeId = document.getElementById('glossaryNode').value;
+  const scope = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+  const r = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId, taskId: scope }) }).catch(()=>null);
+  if (r && r.ok) showToast('一键翻译完成：成功 ' + r.okCount + ' / 失败 ' + r.failCount, 'ok');
+  else showToast('一键翻译失败', 'error');
+  loadGlossary();
+});
 
 async function loadAudit() {
   const a = await api('/audit').catch(() => []);
@@ -682,7 +691,15 @@ document.getElementById('createCustomTaskBtn').addEventListener('click', async (
   const body = { profile: 'default', entries, skipTermAnalysis: skipTerm };
   if (base) body.baseTaskId = base;
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(()=>null);
-  if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
+  if (res && res.id) {
+    if (skipTerm) {
+      // 导入/已翻译文本：默认先翻译一遍
+      await api('/tasks/' + encodeURIComponent(res.id) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+      showToast('任务 ' + res.id + ' 已创建并开始翻译', 'ok');
+    } else {
+      showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
+    }
+  }
   loadAll();
 });
 

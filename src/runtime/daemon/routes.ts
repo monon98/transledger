@@ -532,11 +532,61 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const scope = body?.taskId ?? body?.task_id ?? null;
       const scopeNorm = scope ? String(scope) : '';
       storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT(term, task_id) DO UPDATE SET kind='fixed', target=excluded.target, retranslate=0`).run(term, 'fixed', translated, scopeNorm, 0, 1, Date.now());
+        ON CONFLICT(term, task_id) DO UPDATE SET target=excluded.target, retranslate=0`).run(term, 'fixed', translated, scopeNorm, 0, 1, Date.now());
       return { ok: true, translated };
     } catch (e: any) {
       return { ok: false, error: String(e?.message ?? e) };
     }
+  });
+
+  app.post('/glossary/translate-all', async (req: any) => {
+    const body = req.body as any;
+    const nodeId = body?.nodeId ?? body?.node_id ?? null;
+    const taskId = body?.taskId ?? body?.task_id ?? null;
+    const scopeNorm = taskId ? String(taskId) : '';
+    const rows = taskId
+      ? storage.db.prepare('SELECT term, kind FROM glossary WHERE task_id=?').all(scopeNorm) as any[]
+      : storage.db.prepare('SELECT term, kind FROM glossary').all() as any[];
+    const adapterMap = new Map<string, any>();
+    try {
+      const { GoogleFreeNode } = await import('../../infrastructure/nodes/free/google-node.js');
+      const { MyMemoryNode } = await import('../../infrastructure/nodes/free/mymemory-node.js');
+      const { BingNode } = await import('../../infrastructure/nodes/free/bing-node.js');
+      const { AlibabaNode } = await import('../../infrastructure/nodes/free/alibaba-node.js');
+      const { LaraNode } = await import('../../infrastructure/nodes/free/lara-node.js');
+      const { LingvanexNode } = await import('../../infrastructure/nodes/free/lingvanex-node.js');
+      const { BilibiliNode } = await import('../../infrastructure/nodes/free/bilibili-node.js');
+      const { LocalLlamaNode } = await import('../../infrastructure/nodes/local/llama-node.js');
+      adapterMap.set('google-free', new GoogleFreeNode());
+      adapterMap.set('mymemory', new MyMemoryNode());
+      adapterMap.set('bing', new BingNode());
+      adapterMap.set('alibaba', new AlibabaNode());
+      adapterMap.set('lara', new LaraNode());
+      adapterMap.set('lingvanex', new LingvanexNode());
+      adapterMap.set('bilibili', new BilibiliNode());
+      adapterMap.set('local-llama', new LocalLlamaNode());
+    } catch {}
+    const adapter = adapterMap.get(nodeId || 'google-free') ?? adapterMap.get('google-free');
+    let okCount = 0, failCount = 0;
+    const results: any[] = [];
+    for (const r of rows) {
+      try {
+        const tr = await adapter.translate({ text: r.term, targetLang: 'zh-CN' });
+        if (tr.ok) {
+          const translated = (tr.text ?? '').trim() || r.term;
+          storage.db.prepare(`UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=?`).run(translated, r.term, scopeNorm);
+          okCount++;
+          results.push({ term: r.term, ok: true, translated });
+        } else {
+          failCount++;
+          results.push({ term: r.term, ok: false, error: tr.error });
+        }
+      } catch (e: any) {
+        failCount++;
+        results.push({ term: r.term, ok: false, error: String(e?.message ?? e) });
+      }
+    }
+    return { ok: true, total: rows.length, okCount, failCount, results };
   });
 
   app.delete('/glossary/:term', async (req: any) => {
