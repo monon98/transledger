@@ -136,7 +136,7 @@
       <h2>代理池（多 IP / Clash 订阅）</h2>
       <div class="row">
         <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
-        <label style="margin-left:12px;">并行代理数 <input type="number" id="proxyMaxParallel" min="1" value="3" style="width:50px;"/></label>
+        <label style="margin-left:12px;">并行代理数 <input type="number" id="proxyMaxParallel" min="1" value="3" style="width:50px;"/></label> <label style="margin-left:12px;">备选池大小 <input type="number" id="proxyMaxActive" min="1" value="10" style="width:50px;"/></label>
         <button id="proxyHealthBtn">健康检查</button>
         <button id="proxyRefreshBtn">刷新全部订阅</button>
         <label style="margin-left:12px;"><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新(5min)</label>
@@ -156,7 +156,7 @@
         <button id="proxyImportBtn">导入 YAML</button>
       </div>
 
-      <h3 style="margin-top:16px;">备选池（激活，最多 10 个，自动维护）</h3>
+      <h3 style="margin-top:16px;">备选池（激活，自动维护）</h3>
       <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>健康</th><th>延迟(ms)</th><th>失败</th><th>操作</th></tr></thead><tbody id="candBody"></tbody></table>
 
       <h3 style="margin-top:16px;">全池（所有节点）</h3>
@@ -449,6 +449,7 @@ async function loadProxy() {
   catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle').checked = !!p.enabled;
   if (p.maxParallel) document.getElementById('proxyMaxParallel').value = p.maxParallel;
+  if (p.maxActive) document.getElementById('proxyMaxActive').value = p.maxActive;
   // subscriptions table
   const subsBody = document.getElementById('subsBody');
   subsBody.innerHTML = '';
@@ -580,6 +581,18 @@ document.getElementById('proxyMaxParallel').addEventListener('change', async (e)
     loadProxy();
   }
 });
+document.getElementById('proxyMaxActive').addEventListener('change', async (e) => {
+  const v = Number(e.target.value);
+  if (!Number.isFinite(v) || v < 1) { showToast('备选池大小需 ≥1', 'error'); loadProxy(); return; }
+  try {
+    const r = await api('/proxy/max-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxActive: v }) });
+    if (r.error) throw new Error(r.error);
+    showToast(`备选池大小设为 ${r.maxActive}`, 'ok');
+  } catch (err) {
+    showToast('设置失败：' + err.message, 'error');
+    loadProxy();
+  }
+});
 document.getElementById('proxyImportBtn').addEventListener('click', async () => {
   const yaml = document.getElementById('proxyYaml').value;
   const status = document.getElementById('proxyStatus');
@@ -679,7 +692,14 @@ document.getElementById('createTaskBtn').addEventListener('click', async () => {
     { idx: 4, source: 'DeepSeek provides a Machine Learning model for translation.' },
     { idx: 5, source: 'The API endpoint accepts JSON and returns translated text.' },
     { idx: 6, source: 'Please keep the term "DeepSeek" untranslated.' },
-    { idx: 7, source: 'Repeat DeepSeek to test candidate term extraction.' }
+    { idx: 7, source: 'Repeat DeepSeek to test candidate term extraction.' },
+    { idx: 8, source: 'Special chars: <>&\"\' and unicode café naïve.' },
+    { idx: 9, source: 'A very long sentence that should be split or batched properly by the scheduler when it exceeds the maxChars limit of the selected node, ensuring no truncation occurs during translation.' },
+    { idx: 10, source: 'function foo() { return 42; } // code snippet should be skipped' },
+    { idx: 11, source: 'Numbers and dates: 2024-01-01, price $19.99, 50% off.' },
+    { idx: 12, source: 'Mixed 语言 text with 中文 and English together.' },
+    { idx: 13, source: 'DeepSeek DeepSeek DeepSeek repeated term frequency test.' },
+    { idx: 14, source: 'Short.' }
   ] }) }).catch(()=>null);
   if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
   loadAll();

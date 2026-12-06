@@ -46,6 +46,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (enabledRow) proxyPool.enabled = enabledRow.value === '1';
     const mpRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as any;
     if (mpRow) proxyPool.maxParallel = Number(mpRow.value) || 3;
+    const maRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_active'").get() as any;
+    if (maRow) proxyPool.maxActive = Number(maRow.value) || 10;
     const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
     for (const r of rows) proxyPool.endpoints.push({
       id: r.id, host: r.host, port: r.port, protocol: r.protocol,
@@ -79,6 +81,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       for (const u of proxyPool.subscriptions) insSub.run(u);
       db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('enabled',?)").run(proxyPool.enabled ? '1' : '0');
        db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('max_parallel',?)").run(String(proxyPool.maxParallel));
+       db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('max_active',?)").run(String(proxyPool.maxActive));
     } catch {}
   };
   const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
@@ -120,6 +123,15 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     saveProxy();
     proxyLog(`proxy maxParallel set to ${proxyPool.maxParallel}`);
     return { maxParallel: proxyPool.maxParallel };
+  });
+  app.post('/proxy/max-active', async (req: any) => {
+    const body = req.body as any;
+    const v = Number(body?.maxActive);
+    if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxActive' };
+    proxyPool.maxActive = v;
+    saveProxy();
+    proxyLog(`proxy maxActive set to ${proxyPool.maxActive}`);
+    return { maxActive: proxyPool.maxActive };
   });
   app.post('/proxy/import', async (req: any) => {
     const body = req.body as any;

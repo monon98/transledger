@@ -14,13 +14,14 @@ export interface ProxyEndpoint {
   latency: number;   // ms，-1 表示未测量/失败
   lastCheck: number;
   failCount: number;
-  active: boolean;  // 是否在备选（激活）池中，最多 10 个
+  active: boolean;  // 是否在备选（激活）池中，最多 maxActive 个
 }
 
 /** 代理池接口。 */
 export interface ProxyPool {
   enabled: boolean;
   maxParallel: number;   // 并行代理节点数上限（每个 IP 串行）
+  maxActive: number;      // 备选池大小上限（动态可配）
   endpoints: ProxyEndpoint[];
   subscriptions: string[];
   importFromClashYaml(yamlText: string): number;
@@ -28,25 +29,25 @@ export interface ProxyPool {
   healthCheck(): Promise<void>;
   pick(): ProxyEndpoint | undefined;
   deleteEndpoint(id: string): void;
-  setActive(id: string, active: boolean): boolean; // 返回是否成功（受 10 个上限约束）
+  setActive(id: string, active: boolean): boolean; // 返回是否成功（受 maxActive 上限约束）
   addSubscription(url: string): void;
   removeSubscription(url: string): void;
   refreshAll(): Promise<number>;
   activeCount(): number;
 }
 
-const MAX_ACTIVE = 10;
 
 /**
  * 创建代理池。
  * @param enabled 是否启用代理，默认 false。
  * @returns 代理池实例。
  */
-export function createProxyPool(enabled = false, maxParallel = 3): ProxyPool {
+export function createProxyPool(enabled = false, maxParallel = 3, maxActive = 10): ProxyPool {
   const endpoints: ProxyEndpoint[] = [];
   const subscriptions: string[] = [];
   let rrIndex = 0;
   let _maxParallel = Math.max(1, maxParallel);
+  let _maxActive = Math.max(1, maxActive);
 
   const importYaml = (yamlText: string): number => {
     const doc = parse(yamlText) as any;
@@ -75,6 +76,8 @@ export function createProxyPool(enabled = false, maxParallel = 3): ProxyPool {
     enabled,
     get maxParallel() { return _maxParallel; },
     set maxParallel(v: number) { _maxParallel = Math.max(1, Number(v) || 1); },
+    get maxActive() { return _maxActive; },
+    set maxActive(v: number) { _maxActive = Math.max(1, Number(v) || 1); },
     endpoints,
     subscriptions,
     importFromClashYaml(yamlText: string): number {
@@ -116,8 +119,8 @@ export function createProxyPool(enabled = false, maxParallel = 3): ProxyPool {
 
       // 2. 全量池只测剩余席位数量的节点（批量），失败再开下一个，直到填满或耗尽
       const testedThisCall = new Set<string>();
-      while (endpoints.filter(e => e.active).length < MAX_ACTIVE) {
-        const need = MAX_ACTIVE - endpoints.filter(e => e.active).length;
+      while (endpoints.filter(e => e.active).length < _maxActive) {
+        const need = _maxActive - endpoints.filter(e => e.active).length;
         const pool = endpoints
           .filter(e => !e.active && e.failCount < 3 && !testedThisCall.has(e.id))
           .sort((a, b) => {
@@ -168,7 +171,7 @@ export function createProxyPool(enabled = false, maxParallel = 3): ProxyPool {
       const e = endpoints.find(x => x.id === id);
       if (!e) return false;
       if (active && !e.active) {
-        if (activeCountFn() >= MAX_ACTIVE) return false;
+        if (activeCountFn() >= _maxActive) return false;
       }
       e.active = active;
       return true;
