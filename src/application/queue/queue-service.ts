@@ -9,7 +9,7 @@ import { appendLedger } from '../../infrastructure/storage/ledger.js';
 /** 队列服务接口。 */
 export interface QueueService {
   enqueueAll(taskId: string, entries: { idx: number; sourceHash: string }[]): void;
-  processNext(taskId: string, handler: (idx: number, sourceHash: string) => Promise<{ ok: boolean; target?: string | undefined; channel?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; retranslate?: boolean }>): Promise<boolean>;
+  processNext(taskId: string, handler: (idx: number, sourceHash: string) => Promise<{ ok: boolean; target?: string | undefined; source?: string | undefined; channel?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; retranslate?: boolean }>): Promise<boolean>;
 }
 
 /**
@@ -33,7 +33,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       }
       // 追加台账记录
       appendLedger(db, {
-        taskId, idx: c.idx, sourceHash: c.sourceHash, target: r.target,
+        taskId, idx: c.idx, sourceHash: c.sourceHash, source: r.source, target: r.target,
         channel: r.channel, nodeId: r.nodeId, attempts: r.attempts,
         ok: r.ok, error: r.error, durationMs: r.durationMs, retranslate: r.retranslate,
       });

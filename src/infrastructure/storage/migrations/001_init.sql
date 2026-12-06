@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   idx INTEGER NOT NULL,
   source_hash TEXT NOT NULL,
   target TEXT,
+  source TEXT,
   channel TEXT,
   node_id TEXT,
   attempts INTEGER DEFAULT 0,

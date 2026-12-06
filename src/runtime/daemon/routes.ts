@@ -297,8 +297,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const res = matchIncremental(oldEntries as any, newEntries as any);
         // 复用的词条直接写入新任务台账
         for (const r of res.reused) {
-          storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, r.idx, r.sourceHash, r.target ?? null, 'reused', null, 0, 1, null, 0, Date.now());
+          storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, r.idx, r.sourceHash, null, r.target ?? null, 'reused', null, 0, 1, null, 0, Date.now());
         }
         entries = res.toTranslate.map((e: any) => ({ ...e, source: newEntries.find((n: any) => n.idx === e.idx)?.source ?? e.source }));
       } catch {}
@@ -309,8 +309,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     for (const e of importedEntries) {
       const h = e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0));
       try {
-        storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-          .run(id, e.idx ?? 0, h, e.target, 'imported', null, 0, 1, null, 0, Date.now());
+        storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(id, e.idx ?? 0, h, e.source ?? null, e.target, 'imported', null, 0, 1, null, 0, Date.now());
       } catch {}
     }
     if (pendingEntries.length === 0) {
@@ -394,7 +394,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             if (checks.some(c => !c.passed)) retranslate = true;
           } catch {}
           try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
-          return { ok: r.ok, target: r.text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
+          return { ok: r.ok, target: r.text, source: text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
         })) { /* continue */ }
         // 完成后生成最终输出文件
         try {
@@ -462,8 +462,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     for (const e of importedEntries) {
       const h = e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0));
       try {
-        storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-          .run(id, e.idx ?? 0, h, e.target, 'imported', null, 0, 1, null, 0, Date.now());
+        storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(id, e.idx ?? 0, h, e.source ?? null, e.target, 'imported', null, 0, 1, null, 0, Date.now());
       } catch {}
     }
     if (pendingEntries.length === 0) {

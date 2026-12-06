@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   idx INTEGER NOT NULL,
   source_hash TEXT NOT NULL,
   target TEXT,
+  source TEXT,
   channel TEXT,
   node_id TEXT,
   attempts INTEGER DEFAULT 0,
@@ -131,6 +132,8 @@ export function createStorage(dbPath: string): Storage {
   try { db.exec('ALTER TABLE glossary ADD COLUMN task_id TEXT'); } catch {}
   // 兼容旧库：账本补齐 retranslate 标记
   try { db.exec('ALTER TABLE ledger ADD COLUMN retranslate INTEGER NOT NULL DEFAULT 0'); } catch {}
+  // 兼容旧库：账本补齐原文 source
+  try { db.exec('ALTER TABLE ledger ADD COLUMN source TEXT'); } catch {}
   // 种子：首次启动时写入默认节点，便于节点管理页面与调度器使用
   const count = (db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as any)?.c ?? 0;
   if (count === 0) {
