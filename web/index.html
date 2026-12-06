@@ -64,10 +64,10 @@
         <button id="importFileBtn">导入大文件创建任务</button>
       </div>
       <div class="row" style="margin-top:8px;">
-        <textarea id="translatedEntries" rows="4" style="width:100%;max-width:600px;" placeholder="已翻译文本：每行 '源文 ||| 译文'"></textarea>
-      </div>
-      <div class="row" style="margin-top:4px;">
-        <button id="createTranslatedTaskBtn">基于已翻译文本创建任务</button>
+        <p style="max-width:720px;line-height:1.6;">
+          <b>基于已翻译文本继续翻译：</b>先通过「导入大文件」或自定义任务导入已翻译文本（每行 <code>源文 ||| 译文</code>，勾选「跳过术语分析」），创建一个新任务（该任务跳过术语/翻译过程）；
+          然后在「创建任务」时选择该任务作为「基于已有任务」(baseTaskId)，系统将复用已翻译词条，仅翻译增量部分。
+        </p>
         <span id="importProgress" class="badge" style="margin-left:8px;">-</span>
       </div>
       <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
@@ -609,32 +609,7 @@ document.getElementById('createCustomTaskBtn').addEventListener('click', async (
   if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
   loadAll();
 });
-document.getElementById('createTranslatedTaskBtn').addEventListener('click', async () => {
-  const text = document.getElementById('translatedEntries').value || '';
-  const lines = text.split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
-  if (lines.length === 0) { alert('请输入至少一条已翻译文本'); return; }
-  const entries = [];
-  lines.forEach((line, i) => {
-    const parts = line.split('|||');
-    const source = (parts[0] || '').trim();
-    const target = (parts[1] || '').trim();
-    if (!source) return;
-    const e = { idx: i, source };
-    if (target) e.target = target;
-    entries.push(e);
-  });
-  if (entries.length === 0) { alert('解析失败'); return; }
-  const prog = document.getElementById('importProgress');
-  if (prog) prog.textContent = '创建中...';
-  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries, skipTermAnalysis: true }) }).catch(()=>null);
-  if (res && res.id) {
-    if (prog) prog.textContent = '任务 ' + res.id + ' 创建完成';
-    showToast('任务 ' + res.id + ' 已导入，确认术语后点击「运行」开始翻译', 'ok');
-  } else {
-    if (prog) prog.textContent = '创建失败';
-  }
-  loadAll();
-});
+
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
 document.getElementById('debugToggle').addEventListener('change', async (e) => {
   await api('/debug', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) }).catch(()=>{});
