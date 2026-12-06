@@ -30,6 +30,9 @@ export class Scheduler {
   /** 节点排序：批处理优先、大 maxChars 优先、低失败率优先。 */
   private sortNodes(nodes: SchedulableNode[]): SchedulableNode[] {
     return [...nodes].sort((a, b) => {
+      const pa = a.priority ?? 0;
+      const pb = b.priority ?? 0;
+      if (pa !== pb) return pb - pa; // 优先级高的优先
       if (a.batch !== b.batch) return a.batch ? -1 : 1;
       if (a.maxChars !== b.maxChars) return b.maxChars - a.maxChars;
       return a.failureRate - b.failureRate;

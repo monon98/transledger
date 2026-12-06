@@ -3,7 +3,7 @@
  */
 
 /** 节点能力。 */
-export type NodeCapability = { batch: boolean; maxChars: number; adult: boolean; enabled: boolean; failureRate: number; };
+export type NodeCapability = { batch: boolean; maxChars: number; adult: boolean; enabled: boolean; failureRate: number; priority?: number; };
 
 /** 可调度节点。 */
 export interface SchedulableNode extends NodeCapability { id: string; }

@@ -429,7 +429,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count FROM nodes').all() as any[];
         const schedNodes = dbNodes
           .filter(n => !!n.enabled)
-          .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10 }));
+          .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10, priority: n.priority ?? 0 }));
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
