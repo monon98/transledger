@@ -398,7 +398,12 @@ async function loadGlossary() {
       const sel = document.getElementById('glossaryNode');
       const nodeId = (sel && sel.value) ? sel.value : null;
       const res = await api('/glossary/' + encodeURIComponent(term) + '/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid, nodeId }) }).catch(()=>null);
-      showToast('已标记 ' + (res?.affected ?? 0) + ' 条词条需重译' + (nodeId ? ('（节点: ' + nodeId + '）') : ''), 'ok');
+      const affected = res?.affected ?? 0;
+      showToast('已标记 ' + affected + ' 条词条需重译' + (nodeId ? ('（节点: ' + nodeId + '）') : ''), 'ok');
+      // 自动启动翻译（若任务未在运行）
+      if (affected > 0 && tid) {
+        await api('/tasks/' + encodeURIComponent(tid) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+      }
       loadAll();
     });
   });
