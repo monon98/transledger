@@ -109,6 +109,7 @@ async function loadTasks() {
         <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>下载并删除</button>
          <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
          <button data-action="retry-failed" data-id="${t.id}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
+         <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
          <button data-action="terms" data-id="${t.id}">术语管理</button>
          <button data-action="review" data-id="${t.id}">检查翻译管理</button>
          <button data-action="export" data-id="${t.id}">下载</button>
@@ -146,6 +147,18 @@ async function loadTasks() {
           loadAll();
           return;
         }
+         if (action === 'retranslate-marked') {
+           btn.disabled = true;
+           const r = await api('/tasks/' + id + '/retranslate-marked', { method: 'POST' });
+           if (r && r.ok && (r.count||0) > 0) {
+             await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+             showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
+           } else {
+             showToast((r && (r.message||r.error)) || '无标记词条', 'ok');
+           }
+           loadAll();
+           return;
+         }
        if (action === 'delete' && !confirm('删除任务将先导出已翻译文件，确认？')) return;
       if (action === 'delete') {
         try {

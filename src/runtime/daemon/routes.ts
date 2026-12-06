@@ -273,6 +273,23 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return { ok: true };
   });
 
+  app.post('/tasks/:id/retranslate-marked', async (req: any) => {
+    const { id } = req.params;
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    if (!cur) return { ok: false, error: 'not found' };
+    if (runningTasks.has(id)) return { ok: false, error: 'already running' };
+    const rows = storage.db.prepare("SELECT idx FROM ledger WHERE task_id=? AND retranslate=1").all(id) as any[];
+    const idxs = rows.map((r: any) => r.idx);
+    if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
+    for (const idx of idxs) {
+      storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND idx=?").run(id, idx);
+      try { storage.db.prepare('DELETE FROM ledger WHERE task_id=? AND idx=?').run(id, idx); } catch {}
+    }
+    storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('pending', Date.now(), id);
+    broadcast({ type: 'task-retranslate', id, count: idxs.length });
+    return { ok: true, count: idxs.length };
+  });
+
   app.delete('/tasks/:id', async (req: any) => {
     const { id } = req.params;
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
