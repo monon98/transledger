@@ -225,6 +225,7 @@ async function loadNodes() {
       const field = e.target.dataset.field;
       const val = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
       await api('/nodes/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [field]: val }) }).catch(()=>{});
+      showToast('节点已更新', 'ok');
     });
   });
 }
@@ -291,6 +292,8 @@ async function loadTasks() {
       const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
       const method = action === 'delete' ? 'DELETE' : 'POST';
       await api(path, { method }).catch(()=>{});
+      const labels = { pause:'已暂停', resume:'已恢复', cancel:'已取消', run:'已开始翻译', delete:'已删除' };
+      showToast(labels[action] || '操作完成', 'ok');
       loadAll();
     });
   });
@@ -352,6 +355,7 @@ async function loadGlossary() {
       const term = btn.dataset.term;
       const aff = confirm('是否同时将包含该术语的已翻译词条标记为需重译？');
       await api('/glossary/' + encodeURIComponent(term) + (aff ? '?retranslateAffected=1' : ''), { method: 'DELETE' }).catch(()=>{});
+      showToast('术语已删除', 'ok');
       loadGlossary();
     });
   });
@@ -361,9 +365,11 @@ async function loadGlossary() {
       const term = sel.dataset.term;
       const kind = sel.value;
       const row = sel.closest('tr');
-      const target = row.querySelector('input[data-field=target]').value.trim() || null;
+      const target = row.querySelector('td:nth-child(3)').textContent.trim();
+      const targetVal = target === '-' ? null : target;
       const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
-      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
+      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: targetVal, taskId }) }).catch(()=>{});
+      showToast('类型已更新', 'ok');
     });
   });
 
