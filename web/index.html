@@ -63,6 +63,13 @@
         <label><input type="checkbox" id="importSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
         <button id="importFileBtn">导入大文件创建任务</button>
       </div>
+      <div class="row" style="margin-top:8px;">
+        <textarea id="translatedEntries" rows="4" style="width:100%;max-width:600px;" placeholder="已翻译文本：每行 '源文 ||| 译文'"></textarea>
+      </div>
+      <div class="row" style="margin-top:4px;">
+        <button id="createTranslatedTaskBtn">基于已翻译文本创建任务</button>
+        <span id="importProgress" class="badge" style="margin-left:8px;">-</span>
+      </div>
       <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
     </section>
   </div>
@@ -544,8 +551,16 @@ document.getElementById('importFileBtn').addEventListener('click', async () => {
   const path = document.getElementById('importFilePath').value.trim();
   if (!path) { alert('请输入服务器文件路径'); return; }
   const skipTerm = document.getElementById('importSkipTerm').checked;
+  const prog = document.getElementById('importProgress');
+  if (prog) prog.textContent = '导入中...';
   const res = await api('/tasks/import-file', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, skipTermAnalysis: skipTerm }) }).catch(()=>null);
-  if (res && res.id) { showToast('导入任务 ' + res.id + '（待翻译 ' + (res.pending||0) + '，已导入 ' + (res.imported||0) + '）', 'ok'); await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{}); }
+  if (res && res.id) {
+    if (prog) prog.textContent = '任务 ' + res.id + ' 已导入（待翻译 ' + (res.pending||0) + '，已导入 ' + (res.imported||0) + '）';
+    showToast('导入任务 ' + res.id + '（待翻译 ' + (res.pending||0) + '，已导入 ' + (res.imported||0) + '）', 'ok');
+    await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+  } else {
+    if (prog) prog.textContent = '导入失败';
+  }
   loadAll();
 });
 document.getElementById('createCustomTaskBtn').addEventListener('click', async () => {
@@ -558,6 +573,32 @@ document.getElementById('createCustomTaskBtn').addEventListener('click', async (
   if (base) body.baseTaskId = base;
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(()=>null);
   if (res && res.id) await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+  loadAll();
+});
+document.getElementById('createTranslatedTaskBtn').addEventListener('click', async () => {
+  const text = document.getElementById('translatedEntries').value || '';
+  const lines = text.split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
+  if (lines.length === 0) { alert('请输入至少一条已翻译文本'); return; }
+  const entries = [];
+  lines.forEach((line, i) => {
+    const parts = line.split('|||');
+    const source = (parts[0] || '').trim();
+    const target = (parts[1] || '').trim();
+    if (!source) return;
+    const e = { idx: i, source };
+    if (target) e.target = target;
+    entries.push(e);
+  });
+  if (entries.length === 0) { alert('解析失败'); return; }
+  const prog = document.getElementById('importProgress');
+  if (prog) prog.textContent = '创建中...';
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries, skipTermAnalysis: true }) }).catch(()=>null);
+  if (res && res.id) {
+    if (prog) prog.textContent = '任务 ' + res.id + ' 创建完成';
+    await api('/tasks/' + res.id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
+  } else {
+    if (prog) prog.textContent = '创建失败';
+  }
   loadAll();
 });
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
