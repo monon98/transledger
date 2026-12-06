@@ -558,7 +558,7 @@ async function loadReview(taskId) {
     const statusText = r.ok && r.target ? '已翻译' : (r.error ? '失败' : (r.target ? '已翻译' : '未翻译'));
     const retransLabel = (r.retranslate && !r.retranslated) ? ' [需重译]' : '';
     const redLabel = r.retranslated ? ' [已重译]' : '';
-    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${r.node_id || '-'}</td><td>${statusText}${retransLabel}${redLabel}</td>
+    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${statusText}${retransLabel}${redLabel}</td>
       <td>
         <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${canRetranslate && !r.retranslate?'':'disabled'}>置为重翻译</button>
         <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
