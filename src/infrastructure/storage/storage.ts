@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS queue (
   source_hash TEXT NOT NULL,
   status TEXT NOT NULL,
   failed_source TEXT,
+  preferred_node TEXT,
+  priority INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (task_id, idx)
 );
 CREATE TABLE IF NOT EXISTS ledger (

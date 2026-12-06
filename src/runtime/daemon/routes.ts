@@ -484,9 +484,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         // 标记需重译
         storage.db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=?').run(tid, r.idx);
         // 重新入队（若未在队列）
-        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node) VALUES (?,?,?,?,?)').run(tid, r.idx, createHash('sha256').update(r.source).digest('hex'), 'pending', nodeId); } catch {}
-        // 若已存在队列行，更新指定节点
-        try { storage.db.prepare('UPDATE queue SET preferred_node=? WHERE task_id=? AND idx=?').run(nodeId, tid, r.idx); } catch {}
+        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority) VALUES (?,?,?,?,?,?)').run(tid, r.idx, createHash('sha256').update(r.source).digest('hex'), 'pending', nodeId, 1); } catch {}
+        // 若已存在队列行，重置为 pending 并提升优先级、更新节点
+        try { storage.db.prepare("UPDATE queue SET status='pending', preferred_node=?, priority=1 WHERE task_id=? AND idx=?").run(nodeId, tid, r.idx); } catch {}
         count++;
       }
       // 将任务状态置为 pending，便于重新运行

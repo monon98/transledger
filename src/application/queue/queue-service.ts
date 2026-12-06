@@ -8,7 +8,7 @@ import { appendLedger } from '../../infrastructure/storage/ledger.js';
 
 /** 队列服务接口。 */
 export interface QueueService {
-  enqueueAll(taskId: string, entries: { idx: number; sourceHash: string; preferredNode?: string | null }[]): void;
+  enqueueAll(taskId: string, entries: { idx: number; sourceHash: string; preferredNode?: string | null; priority?: number }[]): void;
   processNext(taskId: string, handler: (idx: number, sourceHash: string, preferredNode?: string | null) => Promise<{ ok: boolean; target?: string | undefined; source?: string | undefined; channel?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; retranslate?: boolean }>): Promise<boolean>;
 }
 
@@ -20,7 +20,7 @@ export interface QueueService {
 export function createQueueService(db: DatabaseSync): QueueService {
   return {
     enqueueAll(taskId, entries) {
-      for (const e of entries) enqueue(db, taskId, e.idx, e.sourceHash, e.preferredNode);
+      for (const e of entries) enqueue(db, taskId, e.idx, e.sourceHash, e.preferredNode, e.priority);
     },
     async processNext(taskId, handler) {
       const c = claimNext(db, taskId);
