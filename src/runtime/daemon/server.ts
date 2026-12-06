@@ -7,6 +7,7 @@ import websocket from '@fastify/websocket';
 import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
+import { logger } from '../../infrastructure/logging/logger.js';
 
 /**
  * 构建并返回 Fastify 服务实例。
@@ -41,6 +42,9 @@ export async function buildServer(dbPath: string) {
     if (!tokens.has(t)) { reply.code(401).send({ error: 'unauthorized' }); }
   });
 
+  app.addHook('onResponse', async (req, reply) => {
+    logger.debug({ method: req.method, url: req.url, status: reply.statusCode }, 'http');
+  });
   app.get('/health', async () => ({ ok: true }));
   const serveWeb = async (_req: any, reply: any) => {
     const fs = await import('node:fs');
@@ -77,12 +81,12 @@ if (isMain) {
   const port = Number(process.env.PORT ?? 3000);
   buildServer(process.env.DB_PATH ?? 'data/translate.sqlite').then(app => {
     app.listen({ port, host: '0.0.0.0' }).then(() => {
-      console.log(`daemon listening on ${port}; UI at http://localhost:${port}/ui`);
+      logger.info({ port }, `daemon listening on ${port}; UI at http://localhost:${port}/ui`);
       try { appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[${new Date().toISOString()}] daemon listening on ${port}\n`); } catch {}
     });
     // 优雅停机：SIGTERM/SIGINT → 完成当前批次 → checkpoint → 退出
     const shutdown = async (signal: string) => {
-      console.log(`received ${signal}, shutting down gracefully...`);
+      logger.info({ signal }, `received ${signal}, shutting down gracefully...`);
       try { await app.close(); } catch {}
       process.exit(0);
     };

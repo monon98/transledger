@@ -3,6 +3,8 @@
  */
 
 import Fastify from 'fastify';
+import { childLogger } from '../../infrastructure/logging/logger.js';
+const log = childLogger('daemon');
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
@@ -330,6 +332,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
     runningTasks.add(id);
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
+    log.info({ taskId: id, targetLang }, 'task started');
     broadcast({ type: 'task-started', id });
     // 异步执行，不阻塞响应
     (async () => {
@@ -363,8 +366,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           const picked = sched.pickNode(item, failedSources);
           const nodeId = picked?.id ?? 'google-free';
           const adapter = adapterMap.get(nodeId) ?? new GoogleFreeNode();
+          log.debug({ taskId: id, idx, nodeId, text: (text||'').slice(0, 60) }, 'translating entry');
           const t0 = Date.now();
           const r = await adapter.translate({ text, targetLang });
+          log.info({ taskId: id, idx, nodeId, ok: r.ok, error: r.error, durationMs: Date.now()-t0 }, 'entry translated');
           if (!r.ok) {
             try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {}
           } else {
