@@ -304,7 +304,8 @@ async function loadGlossary() {
   (Array.isArray(g) ? g : []).filter(x => {
     if (termScopeFilter === 'all') return true;
     if (termScopeFilter === 'global') return !x.task_id;
-    return x.task_id === termScopeFilter;
+    // 单任务视图：展示该任务专属术语 + 全局术语（候选术语默认全局）
+    return !x.task_id || x.task_id === termScopeFilter;
   }).forEach(x => {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${x.term}</td><td>${x.kind}</td><td>${x.target || '-'}</td>
