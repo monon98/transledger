@@ -300,7 +300,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
       // 保留 source 字段，仅重置 target，避免原文丢失
       storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND idx=?").run(id, r.idx);
-      try { storage.db.prepare('UPDATE ledger SET target=NULL, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
+      // 保留原译文，仅重置重译标记；新译文成功后由 run loop 覆盖
+      try { storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('pending', Date.now(), id);
     broadcast({ type: 'task-retranslate', id, count: idxs.length });
@@ -607,8 +608,13 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             else storage.db.prepare("UPDATE queue SET status='failed', failed_source=? WHERE task_id=? AND idx=?").run(nodeId, id, b.idx);
             try {
               const { appendLedger } = await import('../../infrastructure/storage/ledger.js');
+              // 若翻译失败，保留原有译文不覆盖
+              let targetToSave = rr.text;
+              if (!rr.ok) {
+                try { const old = storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) as any; if (old?.target) targetToSave = old.target; } catch {}
+              }
               // 若此前存在历史版本，则本次为重译
-              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: rr.text, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation });
+              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation });
                if (rr.ok) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
             // 重译自动采纳：若译文与上一版本完全相同，直接选中并跳过手动选择
             let __identicalAccepted = false;
