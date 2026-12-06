@@ -409,44 +409,117 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           .filter(n => !!n.enabled)
           .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10 }));
         sched.setNodes(schedNodes);
-        while (await q.processNext(id, async (idx, _hash, preferredNode) => {
-          const e = byIdx.get(idx) ?? { source: '' };
-          const text = e.source ?? '';
-          const item = { idx, kind: 'plain' as const, text };
+        // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
+        const TARGET_RATIO = 0.8;
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; text: string }[]) => {
+          if (batch.length === 0) return;
+          const firstText = batch[0]!.text;
+          const item = { idx: batch[0]!.idx, kind: 'plain' as const, text: firstText };
           const failedSources = new Set<string>();
-          let nodeId = preferredNode || '';
+          let nodeId = batch[0]!.preferredNode || '';
           if (!nodeId) {
             const picked = sched.pickNode(item, failedSources);
             nodeId = picked?.id ?? 'google-free';
           }
-          const adapter = adapterMap.get(nodeId) ?? new GoogleFreeNode();
-          log.debug({ taskId: id, idx, nodeId, text: (text||'').slice(0, 60) }, 'translating entry');
+          const node = schedNodes.find(n => n.id === nodeId) as any;
+          const adapter = (adapterMap.get(nodeId) ?? new GoogleFreeNode()) as any;
+          const supportsBatch = !!node?.batch && batch.length > 1;
+          const combinedText = batch.map(b => b.text).join('\n');
+          log.debug({ taskId: id, batchSize: batch.length, nodeId, chars: combinedText.length }, 'translating batch');
           const t0 = Date.now();
-          const r = await adapter.translate({ text, targetLang });
-          log.info({ taskId: id, idx, nodeId, ok: r.ok, error: r.error, durationMs: Date.now()-t0 }, 'entry translated');
-          if (!r.ok) {
-            try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {}
+          let results: { ok: boolean; text: string; error?: string }[] = [];
+          if (supportsBatch) {
+            const r = await adapter.translate({ text: combinedText, targetLang });
+            const parts = (r.text ?? '').split('\n');
+            if (parts.length === batch.length) {
+              results = parts.map((p: string) => ({ ok: r.ok, text: p, error: r.error }));
+            } else {
+              // 拆分失败，回退单条翻译
+              for (const b of batch) {
+                const rr = await adapter.translate({ text: b.text, targetLang });
+                results.push({ ok: rr.ok, text: rr.text ?? '', error: rr.error });
+              }
+            }
+            if (!r.ok && results.every(x => !x.ok)) {
+              try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {}
+            } else {
+              try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
+            }
           } else {
-            try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
+            for (const b of batch) {
+              const r = await adapter.translate({ text: b.text, targetLang });
+              results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
+              if (!r.ok) { try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {} }
+              else { try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {} }
+            }
           }
-          // 术语门禁：校验 keep/fixed 术语，违规则标记需重译
-          let retranslate = false;
-          try {
-            const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
-            const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
-            const { checkTermGate } = await import('../../application/term/term-service.js');
-            const gate = checkTermGate(text, r.text ?? '', terms as any);
-            if (!gate.ok) retranslate = true;
-          } catch {}
-          // QA 闸门：结构/语义检查
-          try {
-            const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
-            const checks = [...structureChecks(text, r.text ?? ''), ...semanticChecks(text, r.text ?? '')];
-            if (checks.some(c => !c.passed)) retranslate = true;
-          } catch {}
+          log.info({ taskId: id, batchSize: batch.length, nodeId, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
+          // 写入台账
+          for (let i = 0; i < batch.length; i++) {
+            const b = batch[i]!;
+            const rr = results[i] ?? { ok: false, text: '', error: 'no result' };
+            let retranslate = false;
+            try {
+              const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
+              const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
+              const { checkTermGate } = await import('../../application/term/term-service.js');
+              const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
+              if (!gate.ok) retranslate = true;
+            } catch {}
+            try {
+              const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
+              const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
+              if (checks.some(c => !c.passed)) retranslate = true;
+            } catch {}
+            if (rr.ok) storage.db.prepare("UPDATE queue SET status='done' WHERE task_id=? AND idx=?").run(id, b.idx);
+            else storage.db.prepare("UPDATE queue SET status='failed', failed_source=? WHERE task_id=? AND idx=?").run(nodeId, id, b.idx);
+            try {
+              const { appendLedger } = await import('../../infrastructure/storage/ledger.js');
+              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: rr.text, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate });
+            } catch {}
+          }
           try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
-          return { ok: r.ok, target: r.text, source: text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
-        })) { /* continue */ }
+        };
+
+        // 并发处理：maxParallel 个 worker
+        const concurrency = Math.max(1, proxyPool?.maxParallel ?? 3);
+        const claimBatch = () => {
+          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as any[];
+          if (rows.length === 0) return [];
+          // 选取第一个节点决定 maxChars
+          const firstEntry = byIdx.get(rows[0].idx) ?? { source: '' };
+          const firstItem = { idx: rows[0].idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
+          const failedSources = new Set<string>();
+          let nodeId = rows[0].preferred_node || '';
+          if (!nodeId) { const picked = sched.pickNode(firstItem, failedSources); nodeId = picked?.id ?? 'google-free'; }
+          const node = schedNodes.find(n => n.id === nodeId) as any;
+          const maxChars = node?.maxChars ?? 5000;
+          const target = Math.floor(maxChars * TARGET_RATIO);
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; text: string }[] = [];
+          let chars = 0;
+          for (const r of rows) {
+            const e = byIdx.get(r.idx) ?? { source: '' };
+            const text = e.source ?? '';
+            if (batch.length > 0 && chars + text.length > target) break;
+            // mark claimed
+            storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, r.idx);
+            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? null, text });
+            chars += text.length;
+            if (chars >= target) break;
+            if (batch.length >= 20) break;
+          }
+          return batch;
+        };
+
+        const workers = Array.from({ length: concurrency }, async () => {
+          while (true) {
+            const batch = claimBatch();
+            if (batch.length === 0) break;
+            try { await processOne(batch); }
+            catch (e) { log.error({ taskId: id, error: String(e) }, 'batch failed'); }
+          }
+        });
+        await Promise.all(workers);
         // 完成后生成最终输出文件
         try {
           const rows = storage.db.prepare('SELECT idx, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
