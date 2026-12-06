@@ -113,6 +113,7 @@ async function loadTasks() {
          <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
          <button data-action="terms" data-id="${t.id}">术语管理</button>
          <button data-action="review" data-id="${t.id}">检查翻译管理</button>
+         <button data-action="retranslate-mgmt" data-id="${t.id}">重译词条管理</button>
          <button data-action="export" data-id="${t.id}">下载</button>
       </td>`;
     tbody.appendChild(tr);
@@ -124,6 +125,7 @@ async function loadTasks() {
       const action = btn.dataset.action;
       if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
        if (action === 'review') { location.hash = '#/review'; loadReview(id); return; }
+       if (action === 'retranslate-mgmt') { location.hash = '#/retranslate'; loadRetranslate(id); return; }
        if (action === 'progress') {
          const p = await api('/tasks/' + id + '/progress').catch(()=>null);
          showToast('进度：' + (p && p.stage ? p.stage : '未知'), 'ok');
