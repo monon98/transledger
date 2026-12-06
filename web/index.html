@@ -632,11 +632,10 @@ try {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'progress') {
-        // 用推送数据局部更新，避免全量轮询
-        if (Array.isArray(msg.tasks)) {
-          const tbody = document.getElementById('tasksBody');
-          // 简单策略：触发一次轻量刷新
-        }
+        loadAll();
+      } else if (msg.type === 'task-progress') {
+        const prog = document.getElementById('importProgress');
+        if (prog && msg.id) prog.textContent = '任务 ' + msg.id + ' 进度 ' + (msg.done||0) + '/' + (msg.total||0);
         loadAll();
       } else if (msg.type === 'task-created' || msg.type === 'task-deleted' || msg.type.startsWith('task-')) {
         loadAll();

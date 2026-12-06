@@ -218,8 +218,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   app.get('/tasks/:id/progress', async (req: any) => {
     const { id } = req.params;
-    try { return storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) ?? { stage: 'none', data: null }; }
-    catch { return { stage: 'none', data: null }; }
+    let stage = 'none', data: any = null;
+    try { const r = storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) as any; if (r) { stage = r.stage; try { data = JSON.parse(r.data); } catch {} } } catch {}
+    let done = 0, total = 0;
+    try { done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; } catch {}
+    try { total = (storage.db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id) as any)?.c ?? 0; if (!total) total = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; } catch {}
+    // total = max(done, queue) or entries count from task file
+    try {
+      const fs = await import('node:fs');
+      const entries = JSON.parse(fs.readFileSync(`data/tasks/${id}.json`, 'utf8'));
+      if (Array.isArray(entries)) total = entries.length;
+    } catch {}
+    return { stage, data, done, total };
   });
 
   app.delete('/tasks/:id', async (req: any) => {
@@ -375,6 +385,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             const checks = [...structureChecks(text, r.text ?? ''), ...semanticChecks(text, r.text ?? '')];
             if (checks.some(c => !c.passed)) retranslate = true;
           } catch {}
+          try { const done = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
           return { ok: r.ok, target: r.text, channel: 'free', nodeId, error: r.error, attempts: 1, durationMs: Date.now() - t0, retranslate };
         })) { /* continue */ }
         // 完成后生成最终输出文件
