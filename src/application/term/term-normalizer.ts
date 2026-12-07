@@ -4,7 +4,7 @@
 
 import { extractCandidateTerms, type CandidateTerm } from './candidate-extractor.js';
 import { normalizeTermKey, normalizeVariants, areNormalizedEqual } from '../../domain/term/normalize.js';
-import { clusterCandidateTerms, type ClusteredTerm } from '../../domain/term/cluster.js';
+import { clusterCandidateTerms, clusterOnlyExtraction, type ClusteredTerm } from '../../domain/term/cluster.js';
 
 export interface NormalizedCandidate extends CandidateTerm {
   /** 归一化键。 */
@@ -26,7 +26,7 @@ export interface NormalizedCandidate extends CandidateTerm {
 export function processTerms(
   texts: string[],
   minCount = 0,
-  clusterConfig?: { maxEditDistance?: number; minJaccard?: number; minTokenOverlap?: number; minFuzzyLength?: number },
+  clusterConfig?: { maxEditDistance?: number; minJaccard?: number; minTokenOverlap?: number; minFuzzyLength?: number; dbscanEps?: number; dbscanMinPts?: number; enableDbscan?: boolean; canonicalStrategy?: 'shortest' | 'mostFrequent' | 'longest' },
 ): NormalizedCandidate[] {
   // 1. 提取候选术语
   const raw = extractCandidateTerms(texts, minCount);
@@ -47,7 +47,8 @@ export function processTerms(
   }
   const deduped = [...byKey.values()];
 
-  // 3. 聚类
+  // 3. 聚类（传入 countMap 用于频次加权 canonical 选择）
+  const countMap = new Map(deduped.map(d => [d.term, d.count]));
   const clustered = clusterCandidateTerms(
     deduped.map(d => ({ term: d.term, count: d.count })),
     clusterConfig,
@@ -64,6 +65,25 @@ export function processTerms(
       count: cl?.count ?? d.count,
     };
   });
+}
+
+/**
+ * 纯聚类抽取模式：不依赖频次阈值，完全基于字符串相似度聚类。
+ * 适用于短文本或需要发现所有潜在术语的场景。
+ */
+export function processTermsClusterOnly(
+  texts: string[],
+  clusterConfig?: { maxEditDistance?: number; minJaccard?: number; minTokenOverlap?: number; minFuzzyLength?: number; dbscanEps?: number; dbscanMinPts?: number; enableDbscan?: boolean; canonicalStrategy?: 'shortest' | 'mostFrequent' | 'longest' },
+): NormalizedCandidate[] {
+  const clustered = clusterOnlyExtraction(texts, clusterConfig);
+  return clustered.map(c => ({
+    term: c.term,
+    count: c.count,
+    kind: 'candidate' as const,
+    normalizedKey: normalizeTermKey(c.term),
+    clusterId: c.clusterId,
+    variants: c.variants,
+  }));
 }
 
 /**
