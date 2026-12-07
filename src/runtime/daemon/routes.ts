@@ -424,7 +424,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (!skipTerm) {
       try {
         const { processTerms } = await import('../../application/term/term-normalizer.js');
-        const candidates = processTerms(entries.map((e: any) => e.source), 1);
+        const candidates = processTerms(entries.map((e: any) => e.source), 0);
         // 术语自动生成译文开关（config/default.json: termAutoTranslate）
         let __autoTranslate = false;
         try { const cfg = (globalThis as any).__config ?? {}; __autoTranslate = cfg.termAutoTranslate === true; } catch {}

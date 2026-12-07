@@ -19,13 +19,13 @@ export interface NormalizedCandidate extends CandidateTerm {
  * 完整的术语处理管线：提取 → 归一化 → 去重 → 聚类。
  *
  * @param texts 输入文本列表。
- * @param minCount 最小出现次数。
+ * @param minCount 最小出现次数。0 或未传入时使用自适应策略。
  * @param clusterConfig 聚类配置。
  * @returns 归一化+聚类后的术语列表。
  */
 export function processTerms(
   texts: string[],
-  minCount = 2,
+  minCount = 0,
   clusterConfig?: { maxEditDistance?: number; minJaccard?: number; minTokenOverlap?: number; minFuzzyLength?: number },
 ): NormalizedCandidate[] {
   // 1. 提取候选术语

@@ -23,12 +23,33 @@ function classifyKind(term: string): 'keep' | 'fixed' | 'candidate' {
 
 /**
  * 从文本列表中提取候选术语（大写开头的完整短语，支持多词短语），按频次过滤排序。
+ *
+ * 最小频次策略（自适应）：
+ *  - 基础阈值：根据文本量（条目数 + 总字符数）动态调整
+ *    · ≤5 条目：minCount=1（短文本，保留所有候选）
+ *    · 6-20 条目：minCount=2
+ *    · 21-50 条目：minCount=3
+ *    · >50 条目：minCount = max(3, floor(N * 0.05))（5% 相对阈值）
+ *  - 长度加权：多词术语（≥2 词）阈值降低 1（更具体，噪声更低）
+ *  - 单词术语（1 词）阈值提高 1（更通用，噪声更高）
+ *
  * @param texts 文本列表。
- * @param minCount 最小出现次数，默认 2。
+ * @param minCount 最小出现次数。若为 0 或未传入，使用自适应策略。
  * @returns 候选术语列表。
  */
 const STOP = new Set(['the','and','for','are','but','not','you','all','can','her','was','one','our','out','this','that','with','have','from','they','will','your','said','each','which','their','time','about','would','there','could','other','into','more','some','than','then','when','what','where','who','how','why','also','just','only','even','back','after','before','between','through','during','without','under','over','again','further','once','here','there','any','both','few','most','such','nor','too','very','should','now']);
-export function extractCandidateTerms(texts: string[], minCount = 2): CandidateTerm[] {
+
+/**
+ * 根据文本量计算自适应最小频次阈值。
+ */
+function adaptiveMinCount(entryCount: number, totalChars: number): number {
+  if (entryCount <= 5) return 1;
+  if (entryCount <= 20) return 2;
+  if (entryCount <= 50) return 3;
+  return Math.max(3, Math.floor(entryCount * 0.05));
+}
+
+export function extractCandidateTerms(texts: string[], minCount = 0): CandidateTerm[] {
   const freq = new Map<string, number>();
   const canonical = new Map<string, string>();
   for (const t of texts) {
@@ -43,8 +64,17 @@ export function extractCandidateTerms(texts: string[], minCount = 2): CandidateT
       freq.set(key, (freq.get(key) ?? 0) + 1);
     }
   }
+  // 计算自适应基础阈值
+  const baseMin = minCount > 0 ? minCount : adaptiveMinCount(texts.length, texts.reduce((s, t) => s + (t?.length ?? 0), 0));
+
   return [...freq.entries()]
-    .filter(([, c]) => c >= minCount)
+    .filter(([key, c]) => {
+      const term = canonical.get(key)!;
+      const wordCount = term.split(/\s+/).filter(Boolean).length;
+      // 长度加权：多词术语阈值降低 1，单词术语阈值提高 1
+      const adjustedMin = wordCount >= 2 ? Math.max(1, baseMin - 1) : baseMin + 1;
+      return c >= adjustedMin;
+    })
     .map(([key, count]) => ({ term: canonical.get(key)!, count, kind: classifyKind(canonical.get(key)!) }))
     .sort((a, b) => b.count - a.count);
 }

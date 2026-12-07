@@ -135,7 +135,14 @@ const skipTerm = body?.skipTermAnalysis === true || entries.every(e => !!e?.targ
 
 - 正则 `\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b` 匹配大写开头短语
 - 停用词过滤（STOP set, ~60 个常见英文词）
-- 最小长度 ≥ 2，最小频次 ≥ minCount（默认 2）
+- 最小长度 ≥ 2
+- **自适应最小频次策略**：
+  - 基础阈值根据文本量动态调整：
+    - ≤5 条目：minCount=1（短文本，保留所有候选）
+    - 6-20 条目：minCount=2
+    - 21-50 条目：minCount=3
+    - >50 条目：minCount = max(3, floor(N × 5%))（相对阈值）
+  - 长度加权：多词术语（≥2 词）阈值降低 1（更具体、噪声更低）；单词术语阈值提高 1（更通用、噪声更高）
 - 启发式分类：
   - 全大写且无数字 → `keep`（保留原文）
   - 含大写/数字且无小写 → `keep`
@@ -169,6 +176,29 @@ const skipTerm = body?.skipTermAnalysis === true || entries.every(e => !!e?.targ
 INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
 VALUES (?, ?, ?, ?, 0, ?, ?, ?)
 ```
+
+### 最小频次策略（自适应）
+
+术语抽取的最小频次（minCount）不再使用固定值，而是根据文本量和术语长度动态调整：
+
+| 文本量（条目数 N） | 基础 minCount | 说明 |
+|---|---|---|
+| N ≤ 5 | 1 | 短文本，保留所有候选 |
+| 6 ≤ N ≤ 20 | 2 | 中等文本 |
+| 21 ≤ N ≤ 50 | 3 | 较长文本 |
+| N > 50 | max(3, floor(N × 5%)) | 相对阈值，避免噪声爆炸 |
+
+**长度加权：**
+
+| 术语类型 | 阈值调整 | 理由 |
+|---------|---------|------|
+| 多词术语（≥2 词） | baseMin - 1（最低 1） | 更具体，噪声更低 |
+| 单词术语（1 词） | baseMin + 1 | 更通用，噪声更高 |
+
+**设计理由：**
+- 短文本中术语出现次数天然少，固定阈值会漏掉重要术语
+- 长文本中单次出现的术语大概率是噪声，需要提高阈值
+- 多词术语（如 "DeepSeek Translate"）比单词术语（如 "API"）更具体，相同频次下信息量更高
 
 ### 配置开关
 
