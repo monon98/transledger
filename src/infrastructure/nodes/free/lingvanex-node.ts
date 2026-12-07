@@ -21,7 +21,7 @@ export class LingvanexNode implements TranslationNode {
     try {
       const res = await proxyFetch('https://api-b2b.backenster.com/b1/api/v3/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'api', text: req.text, to: req.targetLang, from: 'auto' }) });
       const data = await res.json() as any;
-      return { text: data?.result ?? '', ok: res.ok };
+      return { text: data?.result ?? '', ok: res.ok && (data?.translatedText ?? data?.translation ?? data?.result ?? data?.responseData?.translatedText ?? "").length > 0 };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }
 }

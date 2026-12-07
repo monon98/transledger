@@ -259,11 +259,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     let done = 0, total = 0;
     try { done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target <> ''").get(id) as any)?.c ?? 0; } catch {}
     try { total = (storage.db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id) as any)?.c ?? 0; if (!total) total = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; } catch {}
-    // total = max(done, queue) or entries count from task file
+    // total = ledger entries count (entries not stored in JSON file)
     try {
-      const fs = await import('node:fs');
-      const entries = JSON.parse(fs.readFileSync(`data/tasks/${id}.json`, 'utf8'));
-      if (Array.isArray(entries)) total = entries.length;
+      const c = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0;
+      if (c > 0) total = c;
     } catch {}
     return { stage, data, done, total };
   });
@@ -495,6 +494,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         mkdirSync('data/tasks', { recursive: true });
         writeFileSync(`data/tasks/${id}.json`, JSON.stringify(pendingEntries));
       } catch {}
+      // 同时将待翻译词条写入 ledger（source 非空），保证 run 循环能从 DB 读取源文本
+      for (const e of pendingEntries) {
+        const h = e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0));
+        try {
+          storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, e.idx ?? 0, h, e.source ?? null, null, 'pending', null, 0, 0, null, 0, Date.now());
+        } catch {}
+      }
       const q = createQueueService(storage.db);
       q.enqueueAll(id, pendingEntries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0)) })));
     }
@@ -514,9 +521,15 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     // 异步执行，不阻塞响应
     (async () => {
       try {
-        let entries: any[] = [];
-        try { entries = JSON.parse(readFileSync(`data/tasks/${id}.json`, 'utf8')); } catch {}
-        const byIdx = new Map(entries.map((e: any) => [e.idx ?? 0, e]));
+        // 从 SQLite ledger 读取条目源文本（entries 不再存 JSON 文件）
+        const ledgerRows = storage.db.prepare('SELECT idx, source FROM ledger WHERE task_id=?').all(id) as any[];
+        const byIdxMap = new Map<number, any>();
+        for (const r of ledgerRows) {
+          if (!byIdxMap.has(r.idx) || (r.source && r.source.trim())) {
+            byIdxMap.set(r.idx, { idx: r.idx, source: r.source ?? '' });
+          }
+        }
+        const byIdx = byIdxMap;
         const q = createQueueService(storage.db);
         // 调度器：从数据库读取已启用节点，按优先级/失败率选择；失败则记录并冷却
         const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
@@ -563,7 +576,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                const r = await adapter.translate({ text: combinedText, targetLang });
                const parts = (r.text ?? '').split('\n');
                if (parts.length === batch.length) {
-                 results = parts.map((p: string) => ({ ok: r.ok, text: p, error: r.error }));
+                 results = parts.map((p: string) => ({ ok: r.ok && (p ?? '').trim().length > 0, text: p, error: r.error }));
                } else {
                  for (const b of batch) {
                    const rr = await adapter.translate({ text: b.text, targetLang });
@@ -637,11 +650,11 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                 try { const old = storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) as any; if (old?.target) targetToSave = old.target; } catch {}
               }
               // 若此前存在历史版本，则本次为重译
-              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation });
-               if (rr.ok) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
+              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0 });
+               if (rr.ok && (rr.text ?? '').trim().length > 0) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
             // 重译自动采纳：若译文与上一版本完全相同，直接选中并跳过手动选择
             let __identicalAccepted = false;
-            if (rr.ok && isRetranslation) {
+            if (rr.ok && isRetranslation && (rr.text ?? "").trim().length > 0) {
               try {
                 const prevVersions = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as any[];
                 const isIdentical = prevVersions.some((v: any) => v.target === (rr.text ?? ''));
@@ -658,7 +671,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               } catch {}
             }
             // 重译自动采纳：重译完成后若质量门禁通过，自动选中新版本（直接采纳）（仅在未直接采纳相同译文时）
-            if (rr.ok && isRetranslation && !__identicalAccepted) {
+            if (rr.ok && isRetranslation && !__identicalAccepted && (rr.text ?? "").trim().length > 0) {
               try {
                 const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
                 const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
@@ -676,7 +689,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             }
             } catch {}
           }
-          try { const done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total: entries.length }); } catch {}
+          try { const done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0; const total = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total }); } catch {}
         };
 
         // 并发处理：maxParallel 个 worker

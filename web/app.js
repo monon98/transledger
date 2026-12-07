@@ -1,3 +1,4 @@
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 const routes = ['tasks','terms','review','retranslate','nodes','proxy','logs','audit'];
 let termScopeFilter = 'all';
 const PAGE_SIZE = 10;
@@ -222,9 +223,9 @@ async function loadGlossary() {
   pageRows.forEach(x => {
     const tr = document.createElement('tr');
     const kindLabel = x.kind === 'keep' ? '保留原文' : x.kind === 'fixed' ? '固定译文' : '候选术语';
-    tr.innerHTML = `<td>${x.term}</td>
+    tr.innerHTML = `<td>${esc(x.term)}</td>
       <td>
-        <select data-term="${x.term}" data-field="kind" style="width:90px;">
+        <select data-term="${esc(x.term)}" data-field="kind" style="width:90px;">
           <option value="keep" ${x.kind==='keep'?'selected':''}>保留原文</option>
           <option value="fixed" ${x.kind==='fixed'?'selected':''}>固定译文</option>
           <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
@@ -234,10 +235,10 @@ async function loadGlossary() {
       <td>${(x.task_id || '') === '' ? '全局' : ('任务 ' + x.task_id)}</td>
       <td>${x.count ?? 1}</td>
       <td>
-        <button data-action="edit-target" data-term="${x.term}">译文</button>
-        <button data-action="translate-term" data-term="${x.term}">翻译</button>
-        ${(x.kind === 'keep' || x.kind === 'fixed') ? '<button data-action="force-retranslate" data-term="' + x.term + '">强制重译</button>' : ''}
-        <button data-action="delete-term" data-term="${x.term}">删除</button>
+        <button data-action="edit-target" data-term="${esc(x.term)}">译文</button>
+        <button data-action="translate-term" data-term="${esc(x.term)}">翻译</button>
+        ${(x.kind === 'keep' || x.kind === 'fixed') ? '<button data-action="force-retranslate" data-term="' + esc(x.term) + '">强制重译</button>' : ''}
+        <button data-action="delete-term" data-term="${esc(x.term)}">删除</button>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -350,7 +351,7 @@ async function loadProxy() {
   const subStart = (subPg - 1) * PAGE_SIZE;
   allSubs.slice(subStart, subStart + PAGE_SIZE).forEach(u => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${u}</td><td><button class="sub-del" data-url="${u}">删除</button></td>`;
+    tr.innerHTML = `<td>${esc(u)}</td><td><button class="sub-del" data-url="${esc(u)}">删除</button></td>`;
     subsBody.appendChild(tr);
   });
   pager('subsPager', allSubs.length, subPg, (pp) => { pageState.subs = pp; loadProxy(); });
@@ -560,7 +561,7 @@ async function loadReview(taskId) {
     const statusText = r.ok && r.target ? '已翻译' : (r.error ? '失败' : (r.target ? '已翻译' : '未翻译'));
     const retransLabel = (r.retranslate && !r.retranslated) ? ' [需重译]' : '';
     const redLabel = r.retranslated ? ' [已重译]' : '';
-    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${r.source || '-'}</td><td style="max-width:200px;white-space:pre-wrap;">${r.target || '-'}</td><td>${statusText}${retransLabel}${redLabel}</td>
+    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusText}${retransLabel}${redLabel}</td>
       <td>
         <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${!r.retranslate?'':'disabled'}>置为重翻译</button>
         <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
@@ -631,7 +632,7 @@ async function loadRetranslate(taskId) {
          </div></details>` : '';
     const rtBadge = (e.retranslate && !e.retranslated) ? ' <span style="color:#dc2626;font-size:11px;">[需重译]</span>' : '';
     const redBadge = e.retranslated ? ' <span style="color:#16a34a;font-size:11px;">[已重译]</span>' : '';
-    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${e.source || '-'}</td><td style="max-width:180px;white-space:pre-wrap;">${e.currentTarget || '-'}${rtBadge}${redBadge}</td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
+    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')}${rtBadge}${redBadge}</td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
       <td>
         <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;" ${e.retranslate ? 'disabled' : ''}>需重译</button>
         <span style="font-size:11px;color:#999;" title="选择版本后自动替换当前译文并删除其他版本">选择即应用</span>
