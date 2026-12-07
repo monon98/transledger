@@ -21,7 +21,7 @@ export class GoogleFreeNode implements TranslationNode {
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
       const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${req.targetLang}&dt=t&q=${encodeURIComponent(req.text)}`;
-      const res = await proxyFetch(url);
+      const res = await proxyFetch(url, undefined, req.proxy);
       if (!res.ok) return { text: '', ok: false, error: `HTTP ${res.status}` };
       const data = await res.json() as any;
       const text = Array.isArray(data?.[0]) ? data[0].map((x: any) => x[0]).join('') : '';

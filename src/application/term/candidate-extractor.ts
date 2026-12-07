@@ -57,9 +57,16 @@ export function extractCandidateTerms(texts: string[], minCount = 0): CandidateT
     for (const raw of matches) {
       const m = raw.trim().replace(/\s+/g, ' ');
       if (m.length < 2) continue;
-      const key = m.toLowerCase();
+      const words = m.split(/\s+/).filter(Boolean);
+      // 丢弃重复 token 序列（同一词重复 >=3）
+      if (words.length >= 3 && new Set(words.map(w => w.toLowerCase())).size === 1) continue;
+      // 丢弃重复短语（如 A A A）
+      if (/^(.+?)(?:\s+\1){2,}$/i.test(m)) continue;
+      // 丢弃超长短语（>6 词）
+      if (words.length > 6) continue;
+      const key = m.toLowerCase().replace(/\s+/g, ' ');
       if (STOP.has(key)) continue;
-      if (m.split(' ').every(w => STOP.has(w.toLowerCase()))) continue;
+      if (words.every(w => STOP.has(w.toLowerCase()))) continue;
       if (!canonical.has(key)) canonical.set(key, m);
       freq.set(key, (freq.get(key) ?? 0) + 1);
     }
@@ -71,8 +78,10 @@ export function extractCandidateTerms(texts: string[], minCount = 0): CandidateT
     .filter(([key, c]) => {
       const term = canonical.get(key)!;
       const wordCount = term.split(/\s+/).filter(Boolean).length;
-      // 长度加权：多词术语阈值降低 1，单词术语阈值提高 1
-      const adjustedMin = wordCount >= 2 ? Math.max(1, baseMin - 1) : baseMin + 1;
+      const words = term.split(/\s+/).filter(Boolean);
+      const hasStop = words.some(w => STOP.has(w.toLowerCase()));
+      // 长度加权：多词术语阈值降低 1，单词术语阈值提高 1；含停用词短语提高阈值
+      const adjustedMin = (wordCount >= 2 ? Math.max(1, baseMin - 1) : baseMin + 1) + (hasStop ? 2 : 0);
       return c >= adjustedMin;
     })
     .map(([key, count]) => ({ term: canonical.get(key)!, count, kind: classifyKind(canonical.get(key)!) }))

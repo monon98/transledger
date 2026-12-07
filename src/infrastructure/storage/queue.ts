@@ -14,9 +14,9 @@ export type QueueStatus = 'pending' | 'claimed' | 'done' | 'failed';
  * @param idx 条目索引。
  * @param sourceHash 源文本哈希。
  */
-export function enqueue(db: DatabaseSync, taskId: string, idx: number, sourceHash: string, preferredNode?: string | null, priority?: number): void {
-  db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority) VALUES (?,?,?,?,?,?)')
-    .run(taskId, idx, sourceHash, 'pending', preferredNode ?? null, priority ?? 0);
+export function enqueue(db: DatabaseSync, taskId: string, idx: number, sourceHash: string, preferredNode?: string | null, priority?: number, avoidNode?: string | null): void {
+  db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?,?,?,?,?,?,?)')
+    .run(taskId, idx, sourceHash, 'pending', preferredNode ?? null, priority ?? 0, avoidNode ?? null);
 }
 
 /**
@@ -25,11 +25,11 @@ export function enqueue(db: DatabaseSync, taskId: string, idx: number, sourceHas
  * @param taskId 任务 id。
  * @returns 条目信息或 undefined。
  */
-export function claimNext(db: DatabaseSync, taskId: string): { idx: number; sourceHash: string; preferredNode: string | null } | undefined {
-  const row = db.prepare("SELECT idx, source_hash, preferred_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1").get(taskId) as any;
+export function claimNext(db: DatabaseSync, taskId: string): { idx: number; sourceHash: string; preferredNode: string | null; avoidNode: string | null } | undefined {
+  const row = db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1").get(taskId) as any;
   if (!row) return undefined;
   db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(taskId, row.idx);
-  return { idx: row.idx, sourceHash: row.source_hash, preferredNode: row.preferred_node ?? null };
+  return { idx: row.idx, sourceHash: row.source_hash, preferredNode: row.preferred_node ?? null, avoidNode: row.avoid_node ?? null };
 }
 
 /**

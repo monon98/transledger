@@ -39,18 +39,23 @@
 - `POST /glossary/:term/retranslate-affected`：重译受影响词条
 
 ## 代理池
-- `GET /proxy`：状态与端点
+- `GET /proxy`：状态与端点（含 thresholds、subscriptions 元数据、subscriptionUrls 兼容字段）
 - `POST /proxy/enabled` {enabled}
 - `POST /proxy/max-parallel` {maxParallel}
 - `POST /proxy/max-active` {maxActive}
-- `POST /proxy/import` {yaml}
-- `POST /proxy/import-url` {url}
-- `POST /proxy/remove-subscription` {url}
-- `POST /proxy/refresh`：刷新所有订阅
-- `POST /proxy/health`：健康检查
+- `POST /proxy/import` {yaml, subscriptionUrl?}
+- `POST /proxy/import-url` {url} → `{imported, updated, total, subscription}`
+- `POST /proxy/remove-subscription` {url} → `{removedSubscription, affectedEndpoints, subscriptions}`（默认不删端点）
+- `POST /proxy/refresh`：`{url?}` 刷新全部或单个 → `{imported, updated, removedSubscriptions, total}`
+- `POST /proxy/refresh-subscription` {url} → 单订阅刷新结果
+- `POST /proxy/settings` {refreshIntervalMs?, pingIntervalMs?, maxProxyRetries?, thresholds?, maxParallel?, maxActive?} → `{ok, settings}`
+- `GET /proxy/settings` → 当前设置
+- `POST /proxy/health`：健康检查（ping 降级/补齐/兜底） → `{endpoints}`
 - `POST /proxy/delete-endpoint` {id}
 - `POST /proxy/set-active` {id, active}
-- `POST /proxy/pick`：选取代理
+- `POST /proxy/pick`：选取代理 → `{endpoint}`
+
+> 翻译失败类型不新增路由，通过 `ledger.error` 前缀（如 `node_error: timeout`）暴露。
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询

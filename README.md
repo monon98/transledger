@@ -14,7 +14,7 @@ node dist/runtime/daemon/server.js   # http://localhost:3000/ui
 
 ## 目录
 
-- `docs/` 设计与 PRD（18 篇专题文档）
+- `docs/` 设计与 PRD（专题文档，见 docs/README.md）
 - `src/domain` 纯逻辑（无 IO）
 - `src/application` 应用服务（调度、术语、QA、增量、任务上下文、调试）
 - `src/infrastructure` 存储、节点适配器、代理池、profile

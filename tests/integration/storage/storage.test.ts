@@ -34,6 +34,18 @@ describe('storage', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('queue avoid_node persists', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-'));
+    const dbPath = join(dir, 't.sqlite');
+    const s = createStorage(dbPath);
+    enqueue(s.db, 't1', 0, 'h0', 'node-a', 0, 'node-prev');
+    const c = claimNext(s.db, 't1');
+    expect(c?.avoidNode).toBe('node-prev');
+    expect(c?.preferredNode).toBe('node-a');
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('checkpoint save + load + checksum', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ts-'));
     const dbPath = join(dir, 't.sqlite');
@@ -42,6 +54,27 @@ describe('storage', () => {
     const cp = loadCheckpoint(s.db, 't1');
     expect(cp?.stage).toBe('prepare');
     expect((cp?.data as any).n).toBe(5);
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('proxy endpoints persist new columns', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-'));
+    const dbPath = join(dir, 't.sqlite');
+    const s = createStorage(dbPath);
+    s.db.prepare('INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active,upstream_subscription,ping_fail_count,priority,last_success_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('e1', '1.2.3.4', 8080, 'http', 1, 50, 1000, 0, 1, 'http://sub', 2, 80, 999);
+    s.db.prepare('INSERT INTO proxy_subscriptions (url,fail_count,last_refresh_at,last_error,status,removed_at) VALUES (?,?,?,?,?,?)')
+      .run('http://sub', 1, 2000, 'err', 'failing', null);
+    const row = s.db.prepare('SELECT * FROM proxy_endpoints WHERE id=?').get('e1') as any;
+    expect(row.upstream_subscription).toBe('http://sub');
+    expect(row.ping_fail_count).toBe(2);
+    expect(row.priority).toBe(80);
+    expect(row.last_success_at).toBe(999);
+    const sub = s.db.prepare('SELECT * FROM proxy_subscriptions WHERE url=?').get('http://sub') as any;
+    expect(sub.fail_count).toBe(1);
+    expect(sub.status).toBe('failing');
+    expect(sub.last_error).toBe('err');
     s.close();
     rmSync(dir, { recursive: true, force: true });
   });

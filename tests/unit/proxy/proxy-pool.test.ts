@@ -1,26 +1,186 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createProxyPool } from '../../../src/application/proxy/proxy-pool.js';
+
+const YAML = `proxies:\n  - name: p1\n    type: http\n    server: 1.2.3.4\n    port: 8080\n  - name: p2\n    type: socks5\n    server: 5.6.7.8\n    port: 1080\n`;
+const YAML2 = `proxies:\n  - name: p3\n    type: http\n    server: 9.9.9.9\n    port: 9090\n`;
 
 describe('proxy pool (WP2.7)', () => {
   it('imports from clash yaml', () => {
-    const yaml = `proxies:\n  - name: p1\n    type: http\n    server: 1.2.3.4\n    port: 8080\n  - name: p2\n    type: socks5\n    server: 5.6.7.8\n    port: 1080\n`;
     const pool = createProxyPool(true);
-    const n = pool.importFromClashYaml(yaml);
+    const n = pool.importFromClashYaml(YAML);
     expect(n).toBe(2);
     expect(pool.endpoints.length).toBe(2);
     expect(pool.endpoints[0].protocol).toBe('http');
     expect(pool.endpoints[1].protocol).toBe('socks5');
   });
+
   it('pick rotates', () => {
-    const yaml = `proxies:\n  - name: p1\n    type: http\n    server: 1.2.3.4\n    port: 8080\n  - name: p2\n    type: http\n    server: 5.6.7.8\n    port: 8080\n`;
     const pool = createProxyPool(true);
-    pool.importFromClashYaml(yaml);
+    pool.importFromClashYaml(YAML);
     const a = pool.pick();
     const b = pool.pick();
     expect(a?.id).not.toBe(b?.id);
   });
+
   it('disabled pool returns undefined', () => {
     const pool = createProxyPool(false);
     expect(pool.pick()).toBeUndefined();
+  });
+
+  it('dedup preserves state on re-import', () => {
+    const pool = createProxyPool(true);
+    pool.importFromClashYaml(YAML, 'http://sub');
+    const ep = pool.endpoints[0]!;
+    ep.healthy = false;
+    ep.latency = 123;
+    ep.priority = 40;
+    ep.pingFailCount = 2;
+    const added = pool.importFromClashYaml(YAML, 'http://sub');
+    expect(added).toBe(0);
+    const ep2 = pool.endpoints.find(e => e.id === ep.id)!;
+    expect(ep2.healthy).toBe(false);
+    expect(ep2.latency).toBe(123);
+    expect(ep2.priority).toBe(40);
+    expect(ep2.pingFailCount).toBe(2);
+  });
+
+  it('subscription add is idempotent', () => {
+    const pool = createProxyPool(true);
+    pool.addSubscription('http://sub');
+    pool.addSubscription('http://sub');
+    expect(pool.subscriptions.length).toBe(1);
+    expect(pool.subscriptions[0].status).toBe('active');
+  });
+
+  it('removeSubscription nulls upstream and removes sub', () => {
+    const pool = createProxyPool(true);
+    pool.importFromClashYaml(YAML, 'http://sub');
+    pool.addSubscription('http://sub');
+    const affected = pool.endpoints.filter(e => e.upstreamSubscription === 'http://sub').length;
+    pool.removeSubscription('http://sub');
+    expect(pool.subscriptions.find(s => s.url === 'http://sub')).toBeUndefined();
+    expect(pool.endpoints.every(e => e.upstreamSubscription === null)).toBe(true);
+    expect(affected).toBe(2);
+  });
+
+  it('subscription count derived from endpoints', () => {
+    const pool = createProxyPool(true);
+    pool.importFromClashYaml(YAML, 'http://sub');
+    pool.addSubscription('http://sub');
+    const count = pool.endpoints.filter(e => e.upstreamSubscription === 'http://sub').length;
+    expect(count).toBe(2);
+  });
+
+  it('sortEndpoints orders by healthy desc, priority desc, latency asc', () => {
+    const pool = createProxyPool(true);
+    pool.importFromClashYaml(YAML);
+    const e0 = pool.endpoints[0]!;
+    const e1 = pool.endpoints[1]!;
+    e0.healthy = false;
+    e0.priority = 10;
+    e0.latency = 5;
+    e1.healthy = true;
+    e1.priority = 100;
+    e1.latency = 100;
+    pool.sortEndpoints();
+    expect(pool.endpoints[0].id).toBe(e1.id);
+    expect(pool.endpoints[1].id).toBe(e0.id);
+  });
+
+  it('ping success resets stats', async () => {
+    const pool = createProxyPool(true);
+    pool.importFromClashYaml(YAML);
+    const ep = pool.endpoints[0]!;
+    ep.active = true;
+    ep.pingFailCount = 5;
+    ep.priority = 0;
+    ep.healthy = false;
+    ep.latency = -1;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true } as any));
+    await pool.healthCheck();
+    vi.unstubAllGlobals();
+    expect(ep.pingFailCount).toBe(0);
+    expect(ep.priority).toBe(100);
+    expect(ep.healthy).toBe(true);
+  });
+
+  it('ping failure degrades priority and active', async () => {
+    const pool = createProxyPool(true, 3, 10, { thresholds: { pingDegraded: 1, pingUnhealthy: 2, pingRemove: 5, subscriptionFailRemove: 3 } });
+    pool.importFromClashYaml(YAML);
+    const ep = pool.endpoints[0]!;
+    ep.active = true;
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fail')));
+    await pool.healthCheck();
+    vi.unstubAllGlobals();
+    expect(ep.pingFailCount).toBeGreaterThanOrEqual(1);
+    expect(ep.priority).toBeLessThan(100);
+  });
+
+  it('removes endpoint after repeated ping failures (fallback)', async () => {
+    const pool = createProxyPool(true, 3, 1, { thresholds: { pingDegraded: 1, pingUnhealthy: 2, pingRemove: 3, subscriptionFailRemove: 3 } });
+    pool.importFromClashYaml(YAML);
+    const ep = pool.endpoints[0]!;
+    ep.active = true;
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fail')));
+    for (let i = 0; i < 6; i++) await pool.healthCheck();
+    vi.unstubAllGlobals();
+    // endpoint should have been removed at some point
+    expect(pool.endpoints.find(e => e.id === ep.id)).toBeUndefined();
+  });
+
+  it('refreshSubscription success resets failCount', async () => {
+    const pool = createProxyPool(true);
+    const url = 'http://example.com/sub.yaml';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: async () => YAML } as any));
+    pool.addSubscription(url);
+    // make a failing sub first
+    const sub = pool.subscriptions[0]!;
+    sub.failCount = 2;
+    sub.lastError = 'boom';
+    sub.status = 'failing';
+    const n = await pool.refreshSubscription(url);
+    vi.unstubAllGlobals();
+    expect(n).toBe(2);
+    expect(sub.failCount).toBe(0);
+    expect(sub.lastError).toBeNull();
+    expect(sub.status).toBe('active');
+  });
+
+  it('refreshSubscription failure increments and auto-removes at threshold', async () => {
+    const pool = createProxyPool(true, 3, 10, { thresholds: { pingDegraded: 3, pingUnhealthy: 5, pingRemove: 7, subscriptionFailRemove: 2 } });
+    const url = 'http://example.com/sub.yaml';
+    pool.addSubscription(url);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('HTTP 404')));
+    await pool.refreshSubscription(url);
+    await pool.refreshSubscription(url);
+    vi.unstubAllGlobals();
+    expect(pool.subscriptions.find(s => s.url === url)).toBeUndefined();
+    expect(pool.removedSubscriptions).toContain(url);
+  });
+
+  it('refreshAll dedups and preserves state', async () => {
+    const pool = createProxyPool(true);
+    const url = 'http://example.com/sub.yaml';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: async () => YAML } as any));
+    pool.addSubscription(url);
+    await pool.refreshSubscription(url);
+    // mark state
+    const ep = pool.endpoints[0]!;
+    ep.priority = 77;
+    // re-refresh should preserve
+    await pool.refreshSubscription(url);
+    vi.unstubAllGlobals();
+    const ep2 = pool.endpoints.find(e => e.id === ep.id)!;
+    expect(ep2.priority).toBe(77);
+  });
+
+  it('importFromUrl adds subscription', async () => {
+    const pool = createProxyPool(true);
+    const url = 'http://example.com/sub.yaml';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: async () => YAML } as any));
+    const n = await pool.importFromUrl(url);
+    vi.unstubAllGlobals();
+    expect(n).toBe(2);
+    expect(pool.subscriptionUrls).toContain(url);
   });
 });

@@ -36,7 +36,7 @@ export class GoogleInternalNode implements TranslationNode {
           'X-Goog-API-Key': apiKey,
         },
         body: payload,
-      });
+      }, req.proxy);
       if (!res.ok) return { text: '', ok: false, error: `HTTP ${res.status}` };
       const data = await res.json() as any;
       // 尝试多种响应结构提取译文

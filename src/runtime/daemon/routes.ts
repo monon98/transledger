@@ -8,6 +8,7 @@ const log = childLogger('daemon');
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
+import { classifyTranslationFailure, isProxyRetryable, isProviderSwitch } from '../../application/translation/failure-classifier.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
 import { GoogleInternalNode } from '../../infrastructure/nodes/free/google-internal-node.js';
 import { AlibabaNode } from '../../infrastructure/nodes/free/alibaba-node.js';
@@ -38,6 +39,19 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const data = JSON.stringify(msg);
     for (const s of wsClients) { try { s.send(data); } catch {} }
   };
+  const getSetting = (key: string): string | null => {
+    try { const r = storage.db.prepare('SELECT value FROM app_settings WHERE key=?').get(key) as any; if (r?.value != null) return String(r.value); } catch {}
+    try { const r = storage.db.prepare("SELECT value FROM proxy_settings WHERE key=?").get(key) as any; if (r?.value != null) return String(r.value); } catch {}
+    return null;
+  };
+  const setSetting = (key: string, value: string) => {
+    storage.db.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').run(key, value, Date.now());
+  };
+  const getRetentionDays = (storage: any, key: string, def: number) => {
+    const v = getSetting(key);
+    const n = v != null ? Number(v) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : def;
+  };
 
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
   const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
@@ -49,16 +63,42 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (mpRow) proxyPool.maxParallel = Number(mpRow.value) || 3;
     const maRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_active'").get() as any;
     if (maRow) proxyPool.maxActive = Number(maRow.value) || 10;
+    const rifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='refresh_interval_ms'").get() as any;
+    if (rifRow) proxyPool.refreshIntervalMs = Number(rifRow.value) || 3600000;
+    const pifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_interval_ms'").get() as any;
+    if (pifRow) proxyPool.pingIntervalMs = Number(pifRow.value) || 120000;
+    const mprRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_proxy_retries'").get() as any;
+    if (mprRow) proxyPool.maxProxyRetries = Number(mprRow.value) || 2;
+    const pdRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_degraded_threshold'").get() as any;
+    if (pdRow) proxyPool.thresholds.pingDegraded = Number(pdRow.value) || 3;
+    const puRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_unhealthy_threshold'").get() as any;
+    if (puRow) proxyPool.thresholds.pingUnhealthy = Number(puRow.value) || 5;
+    const prRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_remove_threshold'").get() as any;
+    if (prRow) proxyPool.thresholds.pingRemove = Number(prRow.value) || 7;
+    const sfrRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='subscription_fail_remove_threshold'").get() as any;
+    if (sfrRow) proxyPool.thresholds.subscriptionFailRemove = Number(sfrRow.value) || 3;
     const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
     for (const r of rows) proxyPool.endpoints.push({
       id: r.id, host: r.host, port: r.port, protocol: r.protocol,
       healthy: !!r.healthy, latency: r.latency, lastCheck: r.last_check,
-      failCount: r.fail_count, active: !!r.active,
+      lastSuccessAt: r.last_success_at ?? 0, pingFailCount: r.ping_fail_count ?? 0,
+      failCount: r.fail_count, priority: r.priority ?? 100, active: !!r.active,
+      upstreamSubscription: r.upstream_subscription ?? null,
     });
     // 端点加载完成后重新应用上限，裁剪超限的激活节点
     proxyPool.maxActive = proxyPool.maxActive;
-    const subs = storage.db.prepare('SELECT url FROM proxy_subscriptions').all() as any[];
-    for (const s of subs) proxyPool.addSubscription(s.url);
+    const subs = storage.db.prepare('SELECT * FROM proxy_subscriptions').all() as any[];
+    for (const s of subs) {
+      proxyPool.addSubscription(s.url);
+      const sub = proxyPool.subscriptions.find(x => x.url === s.url);
+      if (sub) {
+        sub.failCount = s.fail_count ?? 0;
+        sub.lastRefreshAt = s.last_refresh_at ?? 0;
+        sub.lastError = s.last_error ?? null;
+        sub.status = s.status ?? 'active';
+        sub.removedAt = s.removed_at ?? null;
+      }
+    }
     // 一次性迁移：旧 proxy.json → 数据库
     try {
       const proxyFile = join(process.cwd(), 'data', 'proxy.json');
@@ -66,7 +106,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const saved = JSON.parse(readFileSync(proxyFile, 'utf8'));
         if (saved && typeof saved === 'object') {
           if (Array.isArray(saved.endpoints)) for (const e of saved.endpoints) proxyPool.endpoints.push(e);
-          if (Array.isArray(saved.subscriptions)) for (const u of saved.subscriptions) proxyPool.addSubscription(u);
+          if (Array.isArray(saved.subscriptions)) for (const u of saved.subscriptions) proxyPool.addSubscription(typeof u === 'string' ? u : (u?.url ?? String(u)));
           else if (saved.subscriptionUrl) proxyPool.addSubscription(saved.subscriptionUrl);
           if (saved.enabled !== undefined) proxyPool.enabled = !!saved.enabled;
           saveProxy();
@@ -78,39 +118,106 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     try {
       const db = storage.db;
       db.exec('DELETE FROM proxy_endpoints; DELETE FROM proxy_subscriptions; DELETE FROM proxy_settings;');
-      const insEp = db.prepare('INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active) VALUES (?,?,?,?,?,?,?,?,?)');
-      for (const e of proxyPool.endpoints) insEp.run(e.id, e.host, e.port, e.protocol, e.healthy ? 1 : 0, e.latency, e.lastCheck, e.failCount, e.active ? 1 : 0);
-      const insSub = db.prepare('INSERT INTO proxy_subscriptions (url) VALUES (?)');
-      for (const u of proxyPool.subscriptions) insSub.run(u);
-      db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('enabled',?)").run(proxyPool.enabled ? '1' : '0');
-       db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('max_parallel',?)").run(String(proxyPool.maxParallel));
-       db.prepare("INSERT INTO proxy_settings (key,value) VALUES ('max_active',?)").run(String(proxyPool.maxActive));
+      const insEp = db.prepare('INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active,upstream_subscription,ping_fail_count,priority,last_success_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      for (const e of proxyPool.endpoints) insEp.run(e.id, e.host, e.port, e.protocol, e.healthy ? 1 : 0, e.latency, e.lastCheck, e.failCount, e.active ? 1 : 0, e.upstreamSubscription, e.pingFailCount, e.priority, e.lastSuccessAt);
+      const insSub = db.prepare('INSERT INTO proxy_subscriptions (url,fail_count,last_refresh_at,last_error,status,removed_at) VALUES (?,?,?,?,?,?)');
+      for (const s of proxyPool.subscriptions) insSub.run(s.url, s.failCount, s.lastRefreshAt, s.lastError, s.status, s.removedAt);
+      const settings: [string,string][] = [
+        ['enabled', proxyPool.enabled ? '1' : '0'],
+        ['max_parallel', String(proxyPool.maxParallel)],
+        ['max_active', String(proxyPool.maxActive)],
+        ['refresh_interval_ms', String(proxyPool.refreshIntervalMs)],
+        ['ping_interval_ms', String(proxyPool.pingIntervalMs)],
+        ['max_proxy_retries', String(proxyPool.maxProxyRetries)],
+        ['ping_degraded_threshold', String(proxyPool.thresholds.pingDegraded)],
+        ['ping_unhealthy_threshold', String(proxyPool.thresholds.pingUnhealthy)],
+        ['ping_remove_threshold', String(proxyPool.thresholds.pingRemove)],
+        ['subscription_fail_remove_threshold', String(proxyPool.thresholds.subscriptionFailRemove)],
+      ];
+      const insSet = db.prepare("INSERT INTO proxy_settings (key,value) VALUES (?,?)");
+      for (const [k,v] of settings) insSet.run(k,v);
     } catch {}
   };
   const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
-  // 备选池定时 ping（每 2 分钟），仅在代理启用时执行
-  setInterval(async () => {
-    if (!proxyPool.enabled) return;
-    try {
-      await proxyPool.healthCheck();
-      saveProxy();
-      const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
-      const active = proxyPool.endpoints.filter(e => e.active).length;
-      proxyLog(`auto-ping: ${healthy}/${proxyPool.endpoints.length} healthy, active ${active}/${proxyPool.maxActive}`);
-    } catch (e: any) {
-      proxyLog(`auto-ping failed: ${e?.message ?? e}`);
+  // 备选池定时 ping（按 pingIntervalMs），仅在代理启用时执行
+  const runPingLoop = async () => {
+    if (proxyPool.enabled) {
+      try {
+        const before = proxyPool.endpoints.length;
+        await proxyPool.healthCheck();
+        for (const id of (proxyPool.removedEndpoints ?? [])) {
+          try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'endpoint_removed_ping_failed', id, 'removed', Date.now(), '{}'); } catch {}
+        }
+        if (proxyPool.removedEndpoints) proxyPool.removedEndpoints.length = 0;
+        saveProxy();
+        const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
+        const active = proxyPool.endpoints.filter(e => e.active).length;
+        proxyLog(`auto-ping: ${healthy}/${proxyPool.endpoints.length} healthy, active ${active}/${proxyPool.maxActive}`);
+      } catch (e: any) {
+        proxyLog(`auto-ping failed: ${e?.message ?? e}`);
+      }
     }
-  }, 2 * 60 * 1000);
+    setTimeout(runPingLoop, proxyPool.pingIntervalMs);
+  };
+  setTimeout(runPingLoop, proxyPool.pingIntervalMs);
+  // 订阅定时刷新（按 refreshIntervalMs），仅在代理启用时执行
+  const runRefreshLoop = async () => {
+    if (proxyPool.enabled) {
+      try {
+        const beforeUrls = new Set(proxyPool.subscriptionUrls);
+        const beforeMeta = new Map(proxyPool.subscriptions.map((s: any) => [s.url, { failCount: s.failCount, lastError: s.lastError, lastRefreshAt: s.lastRefreshAt, status: s.status }]));
+        const n = await proxyPool.refreshAll();
+        const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
+        for (const u of removed) {
+          proxyLog(`subscription auto-removed (refresh failures): ${u}`);
+          const meta = beforeMeta.get(u) ?? {};
+          try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: (meta as any).failCount ?? null, lastError: (meta as any).lastError ?? null, lastRefreshAt: (meta as any).lastRefreshAt ?? null, status: (meta as any).status ?? null })); } catch {}
+        }
+        saveProxy();
+        proxyLog(`auto-refresh: imported ${n} (total ${proxyPool.endpoints.length}, subs ${proxyPool.subscriptions.length})`);
+      } catch (e: any) {
+        proxyLog(`auto-refresh failed: ${e?.message ?? e}`);
+      }
+    }
+    setTimeout(runRefreshLoop, proxyPool.refreshIntervalMs);
+  };
+  setTimeout(runRefreshLoop, proxyPool.refreshIntervalMs);
   const fetchSubscription = async (url: string) => {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
-    const n = proxyPool.importFromClashYaml(text);
+    const n = proxyPool.importFromClashYaml(text, url);
     proxyPool.addSubscription(url);
     saveProxy();
     return n;
   };
-  app.get('/proxy', async () => ({ enabled: proxyPool.enabled, maxParallel: proxyPool.maxParallel, endpoints: proxyPool.endpoints, subscriptions: proxyPool.subscriptions }));
+  const sortSubs = (subs: any[]) => subs.map((s: any) => ({
+    url: s.url,
+    endpointCount: proxyPool.endpoints.filter(e => e.upstreamSubscription === s.url).length,
+    failCount: s.failCount,
+    lastRefreshAt: s.lastRefreshAt,
+    lastError: s.lastError,
+    status: s.status,
+    removedAt: s.removedAt,
+  }));
+  const sortEndpoints = () => proxyPool.endpoints.slice().sort((a: any, b: any) => {
+    if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
+    if (a.priority !== b.priority) return b.priority - a.priority;
+    const la = a.latency < 0 ? 99999 : a.latency;
+    const lb = b.latency < 0 ? 99999 : b.latency;
+    return la - lb;
+  });
+  app.get('/proxy', async () => ({
+    enabled: proxyPool.enabled,
+    maxParallel: proxyPool.maxParallel,
+    maxActive: proxyPool.maxActive,
+    refreshIntervalMs: proxyPool.refreshIntervalMs,
+    pingIntervalMs: proxyPool.pingIntervalMs,
+    thresholds: proxyPool.thresholds,
+    endpoints: sortEndpoints(),
+    subscriptions: sortSubs(proxyPool.subscriptions),
+    subscriptionUrls: proxyPool.subscriptionUrls,
+  }));
   app.post('/proxy/enabled', async (req: any) => {
     const body = req.body as any;
     proxyPool.enabled = !!body?.enabled;
@@ -132,7 +239,6 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const v = Number(body?.maxActive);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxActive' };
     proxyPool.maxActive = v;
-    // 立即动态调整备选池
     try { await proxyPool.healthCheck(); } catch {}
     saveProxy();
     proxyLog(`proxy maxActive set to ${proxyPool.maxActive}`);
@@ -140,10 +246,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
   app.post('/proxy/import', async (req: any) => {
     const body = req.body as any;
-    const n = proxyPool.importFromClashYaml(body?.yaml ?? '');
+    const subUrl = body?.subscriptionUrl ?? null;
+    const n = proxyPool.importFromClashYaml(body?.yaml ?? '', subUrl);
+    if (subUrl) proxyPool.addSubscription(subUrl);
     saveProxy();
     proxyLog(`imported ${n} endpoints from YAML (total ${proxyPool.endpoints.length})`);
-    return { imported: n, total: proxyPool.endpoints.length };
+    return { imported: n, total: proxyPool.endpoints.length, subscription: subUrl ? { url: subUrl, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === subUrl).length } : null };
   });
   app.post('/proxy/import-url', async (req: any) => {
     const body = req.body as any;
@@ -152,7 +260,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     try {
       const n = await fetchSubscription(url);
       proxyLog(`imported ${n} endpoints from URL ${url} (total ${proxyPool.endpoints.length})`);
-      return { imported: n, total: proxyPool.endpoints.length };
+      const sub = proxyPool.subscriptions.find((s: any) => s.url === url);
+      return { imported: n, updated: Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url).length - n), total: proxyPool.endpoints.length, subscription: sub ? { url: sub.url, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url).length, failCount: sub.failCount, lastRefreshAt: sub.lastRefreshAt, lastError: sub.lastError, status: sub.status } : null };
     } catch (e: any) {
       proxyLog(`import-url failed: ${e?.message ?? e}`);
       return { error: String(e?.message ?? e) };
@@ -162,28 +271,125 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const body = req.body as any;
     const url = body?.url;
     if (!url) return { error: 'url required' };
+    const affectedEndpointsList = proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url);
+    const affected = affectedEndpointsList.length;
+    const removeEndpoints = !!body?.removeEndpoints;
     proxyPool.removeSubscription(url);
+    if (removeEndpoints) {
+      for (const e of affectedEndpointsList) proxyPool.deleteEndpoint(e.id);
+    }
     saveProxy();
-    proxyLog(`removed subscription ${url}`);
-    return { subscriptions: proxyPool.subscriptions };
+    proxyLog(`removed subscription ${url} (affected endpoints ${affected})`);
+    try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-remove-${Date.now()}`, null, 'user', 'subscription_removed', url, 'ok', Date.now(), JSON.stringify({ affectedEndpoints: affected, removeEndpoints })); } catch {}
+    return { removedSubscription: url, affectedEndpoints: affected, removedEndpoints: removeEndpoints ? affected : 0, subscriptions: sortSubs(proxyPool.subscriptions) };
   });
-  app.post('/proxy/refresh', async () => {
-    if (proxyPool.subscriptions.length === 0) return { error: 'no subscription url saved' };
+  app.post('/proxy/refresh', async (req: any) => {
+    const body = req.body as any;
+    const url = body?.url;
     try {
-      const n = await proxyPool.refreshAll();
-      proxyLog(`refreshed all subscriptions: imported ${n} (total ${proxyPool.endpoints.length})`);
-      return { imported: n, total: proxyPool.endpoints.length };
+      let imported = 0;
+      const beforeUrls = new Set(proxyPool.subscriptionUrls);
+      // capture subscription metadata before refresh/auto-remove (F5)
+      const beforeMeta = new Map(proxyPool.subscriptions.map((s: any) => [s.url, { failCount: s.failCount, lastError: s.lastError, lastRefreshAt: s.lastRefreshAt, status: s.status }]));
+      if (url) {
+        imported = await proxyPool.refreshSubscription(url);
+      } else {
+        if (proxyPool.subscriptions.length === 0) return { error: 'no subscription url saved' };
+        imported = await proxyPool.refreshAll();
+      }
+      const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
+      for (const u of removed) {
+        proxyLog(`subscription auto-removed (refresh failures): ${u}`);
+        const meta = beforeMeta.get(u) ?? {};
+        try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: (meta as any).failCount ?? null, lastError: (meta as any).lastError ?? null, lastRefreshAt: (meta as any).lastRefreshAt ?? null, status: (meta as any).status ?? null })) } catch {}
+      }
+      const updated = url
+        ? Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url).length - imported)
+        : Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription !== null).length - imported);
+      saveProxy();
+      proxyLog(`refreshed ${url ?? 'all'}: imported ${imported} (total ${proxyPool.endpoints.length})`);
+      return { imported, updated, removedSubscriptions: removed, total: proxyPool.endpoints.length };
     } catch (e: any) {
       proxyLog(`refresh failed: ${e?.message ?? e}`);
       return { error: String(e?.message ?? e) };
     }
   });
+  app.post('/proxy/refresh-subscription', async (req: any) => {
+    const body = req.body as any;
+    const url = body?.url;
+    if (!url) return { error: 'url required' };
+    try {
+      const beforeUrls = new Set(proxyPool.subscriptionUrls);
+      const n = await proxyPool.refreshSubscription(url);
+      const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
+      saveProxy();
+      return { url, imported: n, removed: removed.length > 0, removedSubscriptions: removed, total: proxyPool.endpoints.length };
+    } catch (e: any) {
+      return { error: String(e?.message ?? e) };
+    }
+  });
+  app.post('/proxy/settings', async (req: any) => {
+    const body = req.body as any;
+    if (body?.refreshIntervalMs !== undefined) {
+      const v = Number(body.refreshIntervalMs);
+      if (!Number.isFinite(v) || v < 60000 || v > 86400000) return { error: 'invalid refreshIntervalMs' };
+      proxyPool.refreshIntervalMs = v;
+    }
+    if (body?.pingIntervalMs !== undefined) {
+      const v = Number(body.pingIntervalMs);
+      if (!Number.isFinite(v) || v < 10000) return { error: 'invalid pingIntervalMs' };
+      proxyPool.pingIntervalMs = v;
+    }
+    if (body?.maxProxyRetries !== undefined) {
+      const v = Number(body.maxProxyRetries);
+      if (!Number.isFinite(v) || v < 0) return { error: 'invalid maxProxyRetries' };
+      proxyPool.maxProxyRetries = v;
+    }
+    if (body?.thresholds && typeof body.thresholds === 'object') {
+      const t = body.thresholds;
+      if (t.pingDegraded !== undefined) proxyPool.thresholds.pingDegraded = Number(t.pingDegraded);
+      if (t.pingUnhealthy !== undefined) proxyPool.thresholds.pingUnhealthy = Number(t.pingUnhealthy);
+      if (t.pingRemove !== undefined) proxyPool.thresholds.pingRemove = Number(t.pingRemove);
+      if (t.subscriptionFailRemove !== undefined) proxyPool.thresholds.subscriptionFailRemove = Number(t.subscriptionFailRemove);
+    }
+    if (body?.maxParallel !== undefined) {
+      const v = Number(body.maxParallel);
+      if (Number.isFinite(v) && v >= 1) proxyPool.maxParallel = v;
+    }
+    if (body?.maxActive !== undefined) {
+      const v = Number(body.maxActive);
+      if (Number.isFinite(v) && v >= 1) proxyPool.maxActive = v;
+    }
+    saveProxy();
+    proxyLog('proxy settings updated');
+    return { ok: true, settings: {
+      refreshIntervalMs: proxyPool.refreshIntervalMs,
+      pingIntervalMs: proxyPool.pingIntervalMs,
+      maxProxyRetries: proxyPool.maxProxyRetries,
+      thresholds: proxyPool.thresholds,
+      maxParallel: proxyPool.maxParallel,
+      maxActive: proxyPool.maxActive,
+    } };
+  });
+  app.get('/proxy/settings', async () => ({
+    refreshIntervalMs: proxyPool.refreshIntervalMs,
+    pingIntervalMs: proxyPool.pingIntervalMs,
+    maxProxyRetries: proxyPool.maxProxyRetries,
+    thresholds: proxyPool.thresholds,
+    maxParallel: proxyPool.maxParallel,
+    maxActive: proxyPool.maxActive,
+    enabled: proxyPool.enabled,
+  }));
   app.post('/proxy/health', async () => {
     await proxyPool.healthCheck();
+    for (const id of (proxyPool.removedEndpoints ?? [])) {
+      try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'endpoint_removed_ping_failed', id, 'removed', Date.now(), '{}'); } catch {}
+    }
+    if (proxyPool.removedEndpoints) proxyPool.removedEndpoints.length = 0;
     saveProxy();
     const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
     proxyLog(`health check: ${healthy}/${proxyPool.endpoints.length} healthy`);
-    return { endpoints: proxyPool.endpoints };
+    return { endpoints: sortEndpoints() };
   });
   app.post('/proxy/delete-endpoint', async (req: any) => {
     const body = req.body as any;
@@ -218,8 +424,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     }
   });
 
-  app.get('/tasks', async () => {
-    const tasks = storage.db.prepare('SELECT * FROM tasks').all() as any[];
+  app.get('/tasks', async (req: any) => {
+    const excludePendingDelete = req.query?.excludePendingDelete === 'true' || req.query?.excludePendingDelete === '1';
+    const status = req.query?.status;
+    let sql = 'SELECT * FROM tasks';
+    const params: any[] = [];
+    const conds: string[] = [];
+    if (excludePendingDelete) conds.push("status <> 'pending_delete'");
+    if (status) { conds.push('status = ?'); params.push(status); }
+    if (conds.length) sql += ' WHERE ' + conds.join(' AND ');
+    const tasks = storage.db.prepare(sql).all(...params) as any[];
     return tasks.map((t: any) => {
       const total = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as any)?.c ?? 0;
       const done = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(t.id) as any)?.c ?? 0;
@@ -298,7 +512,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     for (const r of rows) {
       // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
       // 保留 source 字段，仅重置 target，避免原文丢失
-      storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND idx=?").run(id, r.idx);
+       storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL, avoid_node=? WHERE task_id=? AND idx=?").run(r.node_id ?? null, id, r.idx);
       // 保留原译文，仅重置重译标记；新译文成功后由 run loop 覆盖
       try { storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
@@ -333,10 +547,42 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         selectedTarget: selected ? selected.target : r.target,
       };
     });
-    // 重译词条管理：仅返回需重译或已有重译版本（>=2）的词条
+    // 重译词条管理：仅返回已有重译版本（>=2）的词条
     if (managed) {
-      entries = entries.filter((e: any) => e.retranslate || (Array.isArray(e.versions) && e.versions.length >= 2));
+      entries = entries.filter((e: any) => Array.isArray(e.versions) && e.versions.length >= 2);
     }
+    return { entries };
+  });
+
+  // 重译词条管理：仅返回 entry_versions 计数 >= 2 的 idx
+  app.get('/tasks/:id/retranslate-entries', async (req: any) => {
+    const { id } = req.params;
+    const includePendingDelete = req.query?.includePendingDelete === 'true' || req.query?.includePendingDelete === '1';
+    try {
+      const task = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+      if (!includePendingDelete && (task?.status === 'pending_delete' || !task)) return { entries: [] };
+    } catch {}
+    const ledgerRows = storage.db.prepare('SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const versions = storage.db.prepare('SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at').all(id) as any[];
+    const byIdx = new Map<number, any[]>();
+    for (const v of versions) {
+      if (!byIdx.has(v.idx)) byIdx.set(v.idx, []);
+      byIdx.get(v.idx)!.push(v);
+    }
+    const entries = ledgerRows
+      .map((r: any) => {
+        const vs = byIdx.get(r.idx) ?? [];
+        return {
+          idx: r.idx,
+          source: r.source,
+          currentTarget: r.target,
+          retranslate: !!r.retranslate,
+          retranslated: !!r.retranslated || vs.length >= 2,
+          versionCount: vs.length,
+          versions: vs,
+        };
+      })
+      .filter((e: any) => e.versionCount >= 2);
     return { entries };
   });
 
@@ -392,12 +638,21 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const fs = await import('node:fs');
       fs.mkdirSync('data/output', { recursive: true });
       fs.writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+      // 登记产物记录，便于产物管理页下载/删除与保留期清理
+      try {
+        const stat = fs.statSync(`data/output/${id}.json`);
+        const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+        const now = Date.now();
+        const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as any;
+        storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(`artifact-${id}`, id, taskRow?.name ?? taskRow?.display_name ?? id, `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
+      } catch {}
     } catch {}
     // 延迟删除：先导出，标记待删除时间点，由后台清理任务实际删除
     const deleteAfter = Date.now() + 5 * 60 * 1000;
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=?, delete_after=? WHERE id=?').run('pending_delete', Date.now(), deleteAfter, id);
     broadcast({ type: 'task-pending-delete', id, deleteAfter });
-    return { ok: true, exported: exported.length, deleteAfter };
+    return { ok: true, pendingDelete: true, exported: exported.length, deleteAfter, message: '任务已标记删除，最终产物可在产物管理页下载/删除' };
   });
 
   for (const action of ['pause', 'resume', 'cancel']) {
@@ -413,9 +668,13 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   const runningTasks = new Set<string>();
   app.post('/tasks', async (req: any) => {
     const body = req.body as any;
-    const id = `task-${Date.now()}`;
-    storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
-      .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now());
+    const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
+    const sourceFileName = body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name;
+    const defaultName = sourceFileName ? `${sourceFileName}-${serialized}` : `task-${serialized}`;
+    const name = body?.name ?? body?.taskName ?? defaultName;
+    const id = body?.id ?? defaultName;
+    storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?,?,?)')
+      .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now(), name, name);
     const rawEntries = Array.isArray(body?.entries) ? body.entries : [];
     // 过滤空/空白词条，避免空词条进入翻译流程
     let entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
@@ -505,8 +764,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const q = createQueueService(storage.db);
       q.enqueueAll(id, pendingEntries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0)) })));
     }
-    broadcast({ type: 'task-created', id });
-    return { id };
+    broadcast({ type: 'task-created', id, name });
+    return { id, name };
   });
 
   app.post('/tasks/:id/run', async (req: any) => {
@@ -551,71 +810,104 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
-        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; text: string }[]) => {
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string }[]) => {
           if (batch.length === 0) return;
           const firstText = batch[0]!.text;
           const item = { idx: batch[0]!.idx, kind: 'plain' as const, text: firstText };
           const failedSources = new Set<string>();
+          let avoidNodeId = batch[0]!.avoidNode ?? null;
+          if (!avoidNodeId) {
+            try {
+              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, batch[0]!.idx);
+              if (hasVer) {
+                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, batch[0]!.idx) as any;
+                avoidNodeId = vr?.node_id ?? null;
+              } else {
+                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, batch[0]!.idx) as any;
+                if (lr?.retranslate) avoidNodeId = lr?.node_id ?? null;
+              }
+            } catch {}
+          }
           let nodeId = batch[0]!.preferredNode || '';
           if (!nodeId) {
-            const picked = sched.pickNode(item, failedSources);
+            const picked = sched.pickNode(item, failedSources, avoidNodeId ?? undefined);
             nodeId = picked?.id ?? 'google-free';
           }
            const combinedText = batch.map(b => b.text).join('\n');
            log.debug({ taskId: id, batchSize: batch.length, nodeId, chars: combinedText.length }, 'translating batch');
            const t0 = Date.now();
-           let results: { ok: boolean; text: string; error?: string }[] = [];
-           let attempts = 0;
-           while (attempts < 3) {
-             attempts++;
-             const node = schedNodes.find(n => n.id === nodeId) as any;
-             const adapter = (adapterMap.get(nodeId) ?? new GoogleFreeNode()) as any;
-             const supportsBatch = !!node?.batch && batch.length > 1;
-             results = [];
-             if (supportsBatch) {
-               const r = await adapter.translate({ text: combinedText, targetLang });
-               const parts = (r.text ?? '').split('\n');
-               if (parts.length === batch.length) {
-                 results = parts.map((p: string) => ({ ok: r.ok && (p ?? '').trim().length > 0, text: p, error: r.error }));
-               } else {
-                 for (const b of batch) {
-                   const rr = await adapter.translate({ text: b.text, targetLang });
-                   results.push({ ok: rr.ok, text: rr.text ?? '', error: rr.error });
-                 }
-               }
-               if (!r.ok && results.every(x => !x.ok)) {
-                 try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {}
-                 sched.recordFailure(nodeId, r.error ?? 'empty');
-                 failedSources.add(nodeId);
-                 const next = sched.pickNode(item, failedSources);
-                 if (next) { nodeId = next.id; continue; }
-                 else break;
-               } else {
-                 try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
-                 sched.recordSuccess(nodeId);
-                 break;
-               }
-             } else {
-               let allFailed = true;
-               for (const b of batch) {
-                 const r = await adapter.translate({ text: b.text, targetLang });
-                 results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
-                 if (r.ok) allFailed = false;
-                 if (!r.ok) { try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1 WHERE id=?').run(nodeId); } catch {} }
-                 else { try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {} }
-               }
-               if (allFailed) {
-                 sched.recordFailure(nodeId, results[0]?.error ?? 'empty');
-                 failedSources.add(nodeId);
-                 const next = sched.pickNode(item, failedSources);
-                 if (next) { nodeId = next.id; continue; }
-                 else break;
-               } else {
-                 sched.recordSuccess(nodeId);
-                 break;
-               }
-             }
-           }
+            let results: { ok: boolean; text: string; error?: string }[] = [];
+            let nodeSwitches = 0;
+            const MAX_SWITCHES = 3;
+            while (true) {
+              const node = schedNodes.find(n => n.id === nodeId) as any;
+              const adapter = (adapterMap.get(nodeId) ?? new GoogleFreeNode()) as any;
+              const supportsBatch = !!node?.batch && batch.length > 1;
+              results = [];
+              let failureType: string | null = null;
+              let lastError: string | null = null;
+              let proxyAttempts = 0;
+              const maxProxyRetries = proxyPool?.maxProxyRetries ?? 2;
+              let batchSuccess = false;
+              while (true) {
+                const proxy = proxyPool?.enabled ? proxyPool.pick() : undefined;
+                const proxyArg = proxy ? { host: proxy.host, port: proxy.port, protocol: proxy.protocol } : undefined;
+                if (supportsBatch) {
+                  const r = await adapter.translate({ text: combinedText, targetLang, proxy: proxyArg });
+                  const parts = (r.text ?? '').split('\n');
+                  if (parts.length === batch.length) {
+                    results = parts.map((p: string) => ({ ok: r.ok && (p ?? '').trim().length > 0, text: p, error: r.error }));
+                  } else {
+                    results = [];
+                    for (const b of batch) {
+                      const rr = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
+                      results.push({ ok: rr.ok, text: rr.text ?? '', error: rr.error });
+                    }
+                  }
+                  const allFailed = results.every(x => !x.ok);
+                  failureType = classifyTranslationFailure({ ok: r.ok, text: r.text ?? '', error: r.error }, undefined, combinedText);
+                  lastError = r.error ?? null;
+                  if (r.ok && !allFailed) { batchSuccess = true; break; }
+                  if (isProxyRetryable(failureType as any) && proxyPool?.enabled && proxyAttempts < maxProxyRetries) { proxyAttempts++; continue; }
+                  break;
+                } else {
+                  let allFailed = true;
+                  results = [];
+                  let firstFail: { ok: boolean; text: string; error?: string; source?: string } | undefined;
+                  for (const b of batch) {
+                    const r = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
+                    results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
+                    if (r.ok) allFailed = false;
+                    if (!r.ok && !firstFail) firstFail = { ok: r.ok, text: r.text ?? '', error: r.error, source: b.text };
+                  }
+                  failureType = firstFail ? classifyTranslationFailure({ ok: false, text: firstFail.text ?? '', error: firstFail.error } as any, undefined, (firstFail as any)?.source) : 'unknown';
+                  lastError = firstFail?.error ?? null;
+                  if (!allFailed) { batchSuccess = true; break; }
+                  if (isProxyRetryable(failureType as any) && proxyPool?.enabled && proxyAttempts < maxProxyRetries) { proxyAttempts++; continue; }
+                  break;
+                }
+              }
+              if (batchSuccess) {
+                try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
+                sched.recordSuccess(nodeId);
+                break;
+              }
+              try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1, last_failure_type=? WHERE id=?').run(failureType ?? 'unknown', nodeId); } catch {}
+              if (failureType === 'rate_limited') {
+                sched.recordFailure(nodeId, lastError ?? 'rate_limited', 30000);
+              } else if (failureType === 'quota_exhausted') {
+                sched.recordFailure(nodeId, lastError ?? 'quota_exhausted', 12 * 60 * 60 * 1000);
+              } else {
+                sched.recordFailure(nodeId, lastError ?? (failureType ?? 'unknown'));
+              }
+              failedSources.add(nodeId);
+              nodeSwitches++;
+              if (nodeSwitches >= MAX_SWITCHES) break;
+              const next = sched.pickNode(item, failedSources, avoidNodeId ?? undefined);
+              if (!next) break;
+              nodeId = next.id;
+            }
+
           log.info({ taskId: id, batchSize: batch.length, nodeId, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
           // 写入台账
           for (let i = 0; i < batch.length; i++) {
@@ -650,7 +942,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                 try { const old = storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) as any; if (old?.target) targetToSave = old.target; } catch {}
               }
               // 若此前存在历史版本，则本次为重译
-              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.error, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0 });
+              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.ok ? rr.error : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', error: rr.error } as any, undefined, b.text)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0 });
                if (rr.ok && (rr.text ?? '').trim().length > 0) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
             // 重译自动采纳：若译文与上一版本完全相同，直接选中并跳过手动选择
             let __identicalAccepted = false;
@@ -695,18 +987,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         // 并发处理：maxParallel 个 worker
         const concurrency = Math.max(1, proxyPool?.maxParallel ?? 3);
         const claimBatch = () => {
-          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as any[];
+          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as any[];
           if (rows.length === 0) return [];
           // 选取第一个节点决定 maxChars
           const firstEntry = byIdx.get(rows[0].idx) ?? { source: '' };
           const firstItem = { idx: rows[0].idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
           const failedSources = new Set<string>();
           let nodeId = rows[0].preferred_node || '';
-          if (!nodeId) { const picked = sched.pickNode(firstItem, failedSources); nodeId = picked?.id ?? 'google-free'; }
+          if (!nodeId) { const picked = sched.pickNode(firstItem, failedSources, rows[0].avoid_node ?? undefined); nodeId = picked?.id ?? 'google-free'; }
           const node = schedNodes.find(n => n.id === nodeId) as any;
           const maxChars = node?.maxChars ?? 5000;
           const target = Math.floor(maxChars * TARGET_RATIO);
-          const batch: { idx: number; sourceHash: string; preferredNode: string | null; text: string }[] = [];
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string }[] = [];
           let chars = 0;
           for (const r of rows) {
             const e = byIdx.get(r.idx) ?? { source: '' };
@@ -714,7 +1006,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             if (batch.length > 0 && chars + text.length > target) break;
             // mark claimed
             storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, r.idx);
-            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? null, text });
+            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? null, avoidNode: r.avoid_node ?? null, text });
             chars += text.length;
             if (chars >= target) break;
             if (batch.length >= 20) break;
@@ -762,7 +1054,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   // 大文件导入：从服务器本地文件创建任务（JSON 数组或纯文本按行切分）
 
-  app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes').all());
+  app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes ORDER BY priority DESC, id ASC').all());
 
   app.post('/nodes/:id/enabled', async (req: any) => {
     const { id } = req.params;
@@ -989,13 +1281,192 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return csv;
   });
 
-  app.get('/logs', async () => {
+  // 产物管理路由
+  app.get('/artifacts', async (req: any) => {
+    const taskId = req.query?.taskId ?? req.query?.task_id;
+    const page = Number(req.query?.page ?? 1) || 1;
+    const pageSize = Number(req.query?.pageSize ?? req.query?.page_size ?? 50) || 50;
+    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+    const now = Date.now();
+    // 从数据库记录 + 文件系统合并
+    const rows = storage.db.prepare('SELECT * FROM artifacts WHERE deleted_at IS NULL').all() as any[];
+    const byFile = new Map<string, any>();
+    for (const r of rows) byFile.set(r.file_name, r);
+    let files: any[] = [];
+    try {
+      const fs = await import('node:fs');
+      if (!fs.existsSync('data/output')) fs.mkdirSync('data/output', { recursive: true });
+      const names = fs.readdirSync('data/output');
+      for (const name of names) {
+        const fp = `data/output/${name}`;
+        let stat: any = null;
+        try { stat = fs.statSync(fp); } catch { continue; }
+        if (!stat.isFile()) continue;
+        const rec = byFile.get(name);
+        const createdAt = rec?.created_at ?? stat.mtimeMs ?? now;
+        const expiresAt = rec?.expires_at ?? (createdAt + retentionDays * 86400000);
+        if (taskId && rec?.task_id !== taskId && name.indexOf(taskId) === -1) {
+          // best-effort filter
+        }
+        const item = {
+          id: rec?.id ?? name,
+          taskId: rec?.task_id ?? null,
+          taskName: rec?.task_name ?? null,
+          fileName: name,
+          sizeBytes: rec?.size_bytes ?? stat.size,
+          targetLang: rec?.target_lang ?? null,
+          createdAt,
+          expiresAt,
+          downloadUrl: `/artifacts/${encodeURIComponent(rec?.id ?? name)}/download`,
+          deletedAt: rec?.deleted_at ?? null,
+        };
+        if (taskId && item.taskId && item.taskId !== taskId) {
+          // filter by taskId when record present
+        } else if (taskId && !item.taskId && !name.startsWith(taskId)) {
+          // skip unknown mapping
+        }
+        files.push(item);
+      }
+    } catch {}
+    // taskId filter
+    if (taskId) {
+      files = files.filter(f => f.taskId === taskId || String(f.fileName).startsWith(String(taskId)));
+    }
+    // pagination
+    const total = files.length;
+    const start = (page - 1) * pageSize;
+    const paged = files.slice(start, start + pageSize);
+    return { items: paged, total, page, pageSize };
+  });
+
+  app.get('/artifacts/:id', async (req: any, reply: any) => {
+    const { id } = req.params;
+    const dec = decodeURIComponent(id);
+    // try db
+    let rec: any = null;
+    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
+    const fileName = rec?.file_name ?? dec;
+    const fp = rec?.file_path ?? `data/output/${fileName}`;
+    const fs = await import('node:fs');
+    if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
+    const stat = fs.statSync(fp);
+    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+    const createdAt = rec?.created_at ?? stat.mtimeMs;
+    return {
+      id: rec?.id ?? fileName,
+      taskId: rec?.task_id ?? null,
+      taskName: rec?.task_name ?? null,
+      fileName,
+      sizeBytes: rec?.size_bytes ?? stat.size,
+      targetLang: rec?.target_lang ?? null,
+      createdAt,
+      expiresAt: rec?.expires_at ?? (createdAt + retentionDays * 86400000),
+      downloadUrl: `/artifacts/${encodeURIComponent(rec?.id ?? fileName)}/download`,
+      deletedAt: rec?.deleted_at ?? null,
+    };
+  });
+
+  app.get('/artifacts/:id/download', async (req: any, reply: any) => {
+    const { id } = req.params;
+    const dec = decodeURIComponent(id);
+    let rec: any = null;
+    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
+    const fileName = rec?.file_name ?? dec;
+    const fp = rec?.file_path ?? `data/output/${fileName}`;
+    const fs = await import('node:fs');
+    if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
+    const buf = fs.readFileSync(fp);
+    reply.header('Content-Type', 'application/octet-stream');
+    reply.header('Content-Disposition', `attachment; filename="${fileName}"`);
+    return buf;
+  });
+
+  app.post('/artifacts', async (req: any) => {
+    const body = req.body as any;
+    const sourceFileName = body?.sourceFileName ?? body?.source_file_name ?? body?.fileName ?? body?.filename ?? 'artifact';
+    const lang = body?.lang ?? body?.suffix ?? 'zh';
+    const fileName = body?.fileName ?? body?.file_name ?? `${sourceFileName}.${lang}`;
+    const filePath = body?.filePath ?? body?.file_path ?? `data/output/${fileName}`;
+    const taskId = body?.taskId ?? body?.task_id ?? null;
+    const taskName = body?.taskName ?? body?.task_name ?? null;
+    const targetLang = body?.targetLang ?? body?.target_lang ?? null;
+    const now = Date.now();
+    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+    let sizeBytes = body?.sizeBytes ?? body?.size_bytes;
+    if (sizeBytes == null) {
+      try { const fs = await import('node:fs'); sizeBytes = fs.statSync(filePath).size; } catch { sizeBytes = 0; }
+    }
+    const id = body?.id ?? `artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(id, taskId, taskName, fileName, filePath, body?.kind ?? 'final', targetLang, sizeBytes ?? 0, sourceFileName, now, now + retentionDays * 86400000, null);
+    return { ok: true, id, fileName, expiresAt: now + retentionDays * 86400000 };
+  });
+
+  app.delete('/artifacts/:id', async (req: any) => {
+    const { id } = req.params;
+    const dec = decodeURIComponent(id);
+    let rec: any = null;
+    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
+    const fileName = rec?.file_name ?? dec;
+    const fp = rec?.file_path ?? `data/output/${fileName}`;
+    const fs = await import('node:fs');
+    try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
+    try { storage.db.prepare('UPDATE artifacts SET deleted_at=? WHERE id=? OR file_name=?').run(Date.now(), dec, dec); } catch {}
+    try { storage.db.prepare('DELETE FROM artifacts WHERE id=? OR file_name=?').run(dec, dec); } catch {}
+    return { ok: true };
+  });
+
+  // 保留期设置
+  app.get('/settings/artifacts', async () => ({ retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) }));
+  app.post('/settings/artifacts', async (req: any) => {
+    const body = req.body as any;
+    const n = Number(body?.retentionDays ?? body?.retention_days);
+    if (Number.isFinite(n) && n > 0) setSetting('artifactRetentionDays', String(Math.floor(n)));
+    return { retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) };
+  });
+  app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
+  app.post('/settings/logs', async (req: any) => {
+    const body = req.body as any;
+    const n = Number(body?.retentionDays ?? body?.retention_days);
+    if (Number.isFinite(n) && n > 0) setSetting('logRetentionDays', String(Math.floor(n)));
+    return { retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) };
+  });
+
+  // 日志：支持 date 查询与分批
+  app.post('/logs/refresh', async () => {
     try {
       const fs = await import('node:fs');
       const content = fs.readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
-      return content.split('\n').slice(-100);
-    } catch { return []; }
+      const lines = content.split('\n');
+      return { ok: true, count: lines.length };
+    } catch { return { ok: true, count: 0 }; }
   });
+
+  app.get('/logs', async (req: any) => {
+    const date = req.query?.date;
+    const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined;
+    const limit = Number(req.query?.limit ?? 100) || 100;
+    const offset = Number(req.query?.offset ?? 0) || 0;
+    try {
+      const fs = await import('node:fs');
+      const content = fs.readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
+      let lines = content.split('\n');
+      if (date) {
+        lines = lines.filter(l => l.includes(String(date)));
+      }
+      const total = lines.length;
+      const page = lines.slice(offset, offset + limit);
+      if (!hasPaging) {
+        return lines.slice(-100);
+      }
+      return { date: date ?? null, lines: page, total, offset, limit };
+    } catch {
+      if (!hasPaging) return [];
+      return { date: date ?? null, lines: [], total: 0, offset, limit };
+    }
+  });
+
+
 
   app.get('/glossary', async () => { try { return storage.db.prepare('SELECT * FROM glossary').all(); } catch { return []; } });
 

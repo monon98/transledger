@@ -40,14 +40,19 @@ export class Scheduler {
   }
 
   /** 筛选符合条目条件的可用节点（启用、成人支持、未失败、未冷却）。 */
-  private eligibleNodes(item: ScheduleItem, failedSources: Set<string>): SchedulableNode[] {
-    return this.nodes.filter((n: SchedulableNode) => {
+  private eligibleNodes(item: ScheduleItem, failedSources: Set<string>, avoidNodeId?: string): SchedulableNode[] {
+    let elig = this.nodes.filter((n: SchedulableNode) => {
       if (!n.enabled) return false;
       if (item.kind === 'adult' && !n.adult) return false;
       if (failedSources.has(n.id)) return false;
       if (this.isCoolingDown(n.id)) return false;
       return true;
     });
+    if (avoidNodeId) {
+      const without = elig.filter(n => n.id !== avoidNodeId);
+      if (without.length > 0) elig = without;
+    }
+    return elig;
   }
 
   /** 设置可用节点列表。 */
@@ -59,8 +64,8 @@ export class Scheduler {
    * @param failedSources 已失败的节点 id 集合。
    * @returns 选中的节点或 null。
    */
-  pickNode(item: ScheduleItem, failedSources: Set<string> = new Set()): SchedulableNode | null {
-    const elig = this.eligibleNodes(item, failedSources);
+  pickNode(item: ScheduleItem, failedSources: Set<string> = new Set(), avoidNodeId?: string): SchedulableNode | null {
+    const elig = this.eligibleNodes(item, failedSources, avoidNodeId);
     if (elig.length === 0) return null;
     return this.sortNodes(elig)[0] ?? null;
   }
@@ -85,9 +90,9 @@ export class Scheduler {
   }
 
   /** 记录节点失败并进入冷却期。 */
-  recordFailure(nodeId: string, reason: string) {
+  recordFailure(nodeId: string, reason: string, cooldownMs?: number) {
     this.failureCounts.set(nodeId, (this.failureCounts.get(nodeId) ?? 0) + 1);
-    this.cooldowns.set(nodeId, Date.now() + this.config.cooldownMs);
+    this.cooldowns.set(nodeId, Date.now() + (cooldownMs ?? this.config.cooldownMs));
   }
 
   /** 记录节点成功，清除失败计数。 */

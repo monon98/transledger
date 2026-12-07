@@ -32,4 +32,29 @@ describe('scheduler', () => {
     const batch = s.assembleBatch(node, items);
     expect(batch.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('avoidNodeId excludes node when alternatives exist', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    s.setNodes([
+      { id: 'a', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 },
+      { id: 'b', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 },
+    ]);
+    const node = s.pickNode({ idx: 0, kind: 'plain', text: 'hi' }, new Set(), 'a');
+    expect(node?.id).toBe('b');
+  });
+
+  it('avoidNodeId allows reuse when no alternatives', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    s.setNodes([{ id: 'a', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 }]);
+    const node = s.pickNode({ idx: 0, kind: 'plain', text: 'hi' }, new Set(), 'a');
+    expect(node?.id).toBe('a');
+  });
+
+  it('recordFailure supports custom cooldown', () => {
+    const s = new Scheduler({ ...DEFAULT_SCHEDULER_CONFIG, cooldownMs: 100000 });
+    s.setNodes([{ id: 'a', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 }]);
+    s.recordFailure('a', 'rate', 30000);
+    // still cooling down within 30s
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' })).toBeNull();
+  });
 });

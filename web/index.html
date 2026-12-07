@@ -94,13 +94,14 @@
         <input id="reviewKeyword" type="text" style="max-width:200px;" placeholder="关键词搜索原文/译文"/>
         <button id="reviewLoadBtn">加载</button>
       </div>
-      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>版本对比</th><th>选择</th></tr></thead><tbody id="reviewBody"></tbody></table>
+      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>状态/失败类型</th><th>选择</th></tr></thead><tbody id="reviewBody"></tbody></table>
       <div id="reviewPager" style="margin-top:6px;"></div>
     </section>
   </div>
   <div id="view-retranslate" class="view">
     <section>
       <h2>重译词条管理（前后对比与版本选择）</h2>
+      <p style="font-size:12px;color:#666;margin:4px 0 8px;">重译时将优先使用与上次不同的节点；节点报错会换代理重试，拒绝翻译/无效结果会切换翻译商。</p>
       <div class="row">
         <label>任务 <select id="rtTaskSelect"></select></label>
         <button id="rtLoadBtn">加载</button>
@@ -126,10 +127,21 @@
       <h2>代理池（多 IP / Clash 订阅）</h2>
       <div class="row">
         <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
-        <label style="margin-left:12px;">并行代理数 <input type="number" id="proxyMaxParallel" min="1" value="3" style="width:50px;"/></label> <label style="margin-left:12px;">备选池大小 <input type="number" id="proxyMaxActive" min="1" value="10" style="width:50px;"/></label>
+        <label style="margin-left:12px;">并行代理数 <input type="number" id="proxyMaxParallel" min="1" value="3" style="width:50px;"/></label>
+        <label style="margin-left:12px;">备选池大小 <input type="number" id="proxyMaxActive" min="1" value="10" style="width:50px;"/></label>
+        <label style="margin-left:12px;">节点报错重试次数 <input type="number" id="proxyMaxProxyRetries" min="0" value="2" style="width:50px;"/></label>
         <button id="proxyHealthBtn">健康检查</button>
         <button id="proxyRefreshBtn">刷新全部订阅</button>
-        <label style="margin-left:12px;"><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新(5min)</label>
+        <label style="margin-left:12px;"><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新</label>
+        <label style="margin-left:8px;">间隔(分钟) <input type="number" id="proxyRefreshIntervalMin" min="1" value="60" style="width:60px;"/></label>
+      </div>
+      <div class="row" style="margin-top:6px;">
+        <label>Ping间隔(ms) <input type="number" id="proxyPingIntervalMs" min="10000" value="120000" style="width:80px;"/></label>
+        <label style="margin-left:12px;">降级阈值 <input type="number" id="pingDegradedThreshold" min="1" value="3" style="width:50px;"/></label>
+        <label style="margin-left:12px;">不健康阈值 <input type="number" id="pingUnhealthyThreshold" min="1" value="5" style="width:50px;"/></label>
+        <label style="margin-left:12px;">移除阈值 <input type="number" id="pingRemoveThreshold" min="1" value="7" style="width:50px;"/></label>
+        <label style="margin-left:12px;">订阅失败移除阈值 <input type="number" id="subscriptionFailRemoveThreshold" min="1" value="3" style="width:50px;"/></label>
+        <button id="proxySaveSettingsBtn" style="margin-left:12px;">保存设置</button>
       </div>
       <span id="proxyStatus" class="badge">-</span>
 
@@ -138,7 +150,7 @@
         <input id="proxyUrl" type="text" style="flex:1;" placeholder="https://.../clash"/>
         <button id="proxyImportUrlBtn">添加订阅</button>
       </div>
-      <table style="margin-top:8px;"><thead><tr><th>URL</th><th>操作</th></tr></thead><tbody id="subsBody"></tbody></table>
+      <table style="margin-top:8px;"><thead><tr><th>URL</th><th>端点数</th><th>激活数</th><th>失败次数</th><th>上次刷新</th><th>状态</th><th>操作</th></tr></thead><tbody id="subsBody"></tbody></table>
       <div id="subsPager" style="margin-top:6px;"></div>
 
       <p style="margin-top:12px;">或粘贴 Clash YAML：</p>
@@ -148,11 +160,11 @@
       </div>
 
       <h3 style="margin-top:16px;">备选池（激活，自动维护）</h3>
-      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>健康</th><th>延迟(ms)</th><th>失败</th><th>操作</th></tr></thead><tbody id="candBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="candBody"></tbody></table>
       <div id="candPager" style="margin-top:6px;"></div>
 
-      <h3 style="margin-top:16px;">全池（所有节点）</h3>
-      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>健康</th><th>延迟(ms)</th><th>失败</th><th>操作</th></tr></thead><tbody id="fullBody"></tbody></table>
+      <h3 style="margin-top:16px;">全池（所有节点，按延迟排序）</h3>
+      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="fullBody"></tbody></table>
       <div id="fullPager" style="margin-top:6px;"></div>
     </section>
   </div>

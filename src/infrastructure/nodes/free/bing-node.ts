@@ -20,12 +20,12 @@ function mapLang(code: string): string {
   return map[lower] || code || 'auto-detect';
 }
 
-async function fetchConfig(): Promise<BingConfig> {
+async function fetchConfig(proxy?: { host: string; port: number; protocol: 'http' | 'socks5' }): Promise<BingConfig> {
   const now = Date.now();
   if (cachedConfig && now - cachedConfig.ts < CONFIG_TTL) return cachedConfig as BingConfig;
   if (configPromise) return configPromise;
   configPromise = (async (): Promise<BingConfig> => {
-    const res = await proxyFetch('https://cn.bing.com/translator', { method: 'GET', headers: { 'User-Agent': USER_AGENT } });
+    const res = await proxyFetch('https://cn.bing.com/translator', { method: 'GET', headers: { 'User-Agent': USER_AGENT } }, proxy);
     const html = await res.text();
     const igMatch = html.match(/IG:"([^"]+)"/);
     const iidMatch = html.match(/data-iid="([^"]+)"/);
@@ -50,7 +50,7 @@ export class BingNode implements TranslationNode {
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     if (!req.text || !req.text.trim()) return { text: '', ok: true };
     try {
-      const cfg = await fetchConfig();
+      const cfg = await fetchConfig(req.proxy);
       const to = mapLang(req.targetLang);
       const finalTo = to === 'auto-detect' ? 'en' : to;
       const url = `https://cn.bing.com/ttranslatev3?isVertical=1&IG=${encodeURIComponent(cfg.IG)}&IID=${encodeURIComponent(cfg.IID)}`;
@@ -70,7 +70,7 @@ export class BingNode implements TranslationNode {
           'Referer': 'https://cn.bing.com/translator',
         },
         body: body.toString(),
-      });
+      }, req.proxy);
       const data = await res.json() as any;
       const text = Array.isArray(data) ? (data[0]?.translations?.[0]?.text ?? '') : (data?.translations?.[0]?.text ?? '');
       return { text, ok: res.ok && text.length > 0 };

@@ -21,12 +21,15 @@
 - [docs/13-test-cases.md](docs/13-test-cases.md) — 测试用例
 - [docs/14-deployment.md](docs/14-deployment.md) — 部署与守护进程
 - [docs/15-decisions.md](docs/15-decisions.md) — 决策与确认记录
+- [docs/16-scheduler.md](docs/16-scheduler.md) — 调度器核心逻辑
 - [docs/17-lessons-from-old.md](docs/17-lessons-from-old.md) — 旧版经验与避坑
 - [docs/18-proxy-pool.md](docs/18-proxy-pool.md) — 代理池
+- [docs/19-deployment.md](docs/19-deployment.md) — 部署与守护进程
 - [docs/19-future-optimizations.md](docs/19-future-optimizations.md) — 未来优化
 - [docs/20-performance.md](docs/20-performance.md) — 性能与压测
 - [docs/21-duckdb.md](docs/21-duckdb.md) — DuckDB 离线分析
 - [docs/22-term-extraction.md](docs/22-term-extraction.md) — 术语抽取流程
+- [docs/23-translation-failure-proxy-subscription.md](docs/23-translation-failure-proxy-subscription.md) — 翻译失败处理与代理池/订阅增强
 
 ## 确认状态
 

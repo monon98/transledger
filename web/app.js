@@ -86,6 +86,17 @@ function statusZh(s) {
   const m = { pending:'待翻译', running:'翻译中', paused:'已暂停', done:'已完成', cancelled:'已取消', failed:'失败', pending_delete:'待删除' };
   return m[s] || s;
 }
+function failureTypeZh(err) {
+  const s = String(err || '');
+  const low = s.toLowerCase();
+  if (s.startsWith('node_error') || low.includes('node_error')) return '节点报错';
+  if (s.startsWith('rejected') || low.includes('rejected')) return '拒绝翻译';
+  if (s.startsWith('rate_limited') || low.includes('rate limit') || low.includes('too many')) return '限流';
+  if (s.startsWith('quota_exhausted') || low.includes('quota')) return '配额耗尽';
+  if (s.startsWith('invalid_result') || low.includes('invalid_result')) return '无效结果';
+  if (s.startsWith('unknown')) return '未知错误';
+  return s.length > 40 ? s.slice(0, 40) + '…' : s;
+}
 async function loadTasks() {
   const tasks = await api('/tasks').catch(() => []);
   const tbody = document.getElementById('tasksBody');
@@ -336,6 +347,11 @@ async function loadLogs() {
   document.getElementById('logTail').textContent = (Array.isArray(l) ? l : []).join('\n');
 }
 
+function epStatus(e) {
+  if (e.healthy && (e.priority ?? 0) >= 60) return '健康';
+  if ((e.priority ?? 0) > 0) return '降级';
+  return '失效';
+}
 async function loadProxy() {
   let p;
   try { p = await api('/proxy'); }
@@ -343,27 +359,58 @@ async function loadProxy() {
   document.getElementById('proxyToggle').checked = !!p.enabled;
   if (p.maxParallel) document.getElementById('proxyMaxParallel').value = p.maxParallel;
   if (p.maxActive) document.getElementById('proxyMaxActive').value = p.maxActive;
+  if (p.maxProxyRetries !== undefined) document.getElementById('proxyMaxProxyRetries').value = p.maxProxyRetries;
+  if (p.refreshIntervalMs) document.getElementById('proxyRefreshIntervalMin').value = Math.round(p.refreshIntervalMs / 60000);
+  if (p.pingIntervalMs) document.getElementById('proxyPingIntervalMs').value = p.pingIntervalMs;
+  if (p.thresholds) {
+    document.getElementById('pingDegradedThreshold').value = p.thresholds.pingDegraded ?? 3;
+    document.getElementById('pingUnhealthyThreshold').value = p.thresholds.pingUnhealthy ?? 5;
+    document.getElementById('pingRemoveThreshold').value = p.thresholds.pingRemove ?? 7;
+    document.getElementById('subscriptionFailRemoveThreshold').value = p.thresholds.subscriptionFailRemove ?? 3;
+  }
+  const endpoints = p.endpoints || [];
+  const subs = p.subscriptions || [];
   // subscriptions table
   const subsBody = document.getElementById('subsBody');
   subsBody.innerHTML = '';
-  const allSubs = p.subscriptions || [];
   const subPg = pageState.subs;
   const subStart = (subPg - 1) * PAGE_SIZE;
-  allSubs.slice(subStart, subStart + PAGE_SIZE).forEach(u => {
+  subs.slice(subStart, subStart + PAGE_SIZE).forEach(u => {
+    const activeCount = endpoints.filter(e => e.active && e.upstreamSubscription === u.url).length;
+    const lastRefresh = u.lastRefreshAt ? new Date(u.lastRefreshAt).toLocaleString() : '-';
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${esc(u)}</td><td><button class="sub-del" data-url="${esc(u)}">删除</button></td>`;
+    tr.innerHTML = `<td style="max-width:260px;word-break:break-all;">${esc(u.url)}</td>
+      <td>${u.endpointCount ?? 0}</td><td>${activeCount}</td><td>${u.failCount ?? 0}</td><td>${lastRefresh}</td><td>${esc(u.status || 'active')}</td>
+      <td>
+        <button class="sub-refresh" data-url="${esc(u.url)}">刷新</button>
+        <button class="sub-del" data-url="${esc(u.url)}">删除</button>
+      </td>`;
     subsBody.appendChild(tr);
   });
-  pager('subsPager', allSubs.length, subPg, (pp) => { pageState.subs = pp; loadProxy(); });
+  pager('subsPager', subs.length, subPg, (pp) => { pageState.subs = pp; loadProxy(); });
+  subsBody.querySelectorAll('.sub-refresh').forEach(b => b.addEventListener('click', async () => {
+    const url = b.dataset.url;
+    try {
+      const r = await api('/proxy/refresh-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+      if (r.error) throw new Error(r.error);
+      showToast('订阅已刷新', 'ok');
+      await loadProxy();
+    } catch (e) { showToast('刷新失败：' + e.message, 'error'); }
+  }));
   subsBody.querySelectorAll('.sub-del').forEach(b => b.addEventListener('click', async () => {
-    await api('/proxy/remove-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: b.dataset.url }) });
-    showToast('已删除订阅', 'ok');
-    loadProxy();
+    const url = b.dataset.url;
+    if (!confirm('删除订阅后代理将保留，仅置为无上游，确认？')) return;
+    try {
+      const r = await api('/proxy/remove-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+      if (r.error) throw new Error(r.error);
+      showToast('已删除订阅，受影响端点 ' + (r.affectedEndpoints ?? 0), 'ok');
+      await loadProxy();
+    } catch (e) { showToast('删除失败：' + e.message, 'error'); }
   }));
 
   const epRow = (e, showToggle) => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.latency >= 0 ? e.latency : '-'}</td><td>${e.failCount}</td>
+    tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${epStatus(e)}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.latency >= 0 ? e.latency : '-'}</td><td>${e.priority ?? 0}</td><td>${e.pingFailCount ?? 0}</td><td style="max-width:180px;word-break:break-all;">${esc(e.upstreamSubscription || '-')}</td>
       <td>
         ${showToggle ? `<button class="act-btn" data-id="${e.id}" data-active="${e.active}">${e.active ? '停用' : '激活'}</button>` : ''}
         <button class="del-btn" data-id="${e.id}">删除</button>
@@ -371,17 +418,16 @@ async function loadProxy() {
     return tr;
   };
 
-  // full pool
+  // full pool (already sorted by backend)
   const fullBody = document.getElementById('fullBody');
   fullBody.innerHTML = '';
-  const allFull = p.endpoints || [];
   const fullPg = pageState.full;
   const fullStart = (fullPg - 1) * PAGE_SIZE;
-  allFull.slice(fullStart, fullStart + PAGE_SIZE).forEach(e => {
+  endpoints.slice(fullStart, fullStart + PAGE_SIZE).forEach(e => {
     const tr = epRow(e, true);
     fullBody.appendChild(tr);
   });
-  pager('fullPager', allFull.length, fullPg, (pp) => { pageState.full = pp; loadProxy(); });
+  pager('fullPager', endpoints.length, fullPg, (pp) => { pageState.full = pp; loadProxy(); });
   fullBody.querySelectorAll('.act-btn').forEach(b => b.addEventListener('click', async () => {
     const active = b.dataset.active !== 'true';
     const r = await api('/proxy/set-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, active }) });
@@ -398,7 +444,7 @@ async function loadProxy() {
   // candidate pool (active)
   const candBody = document.getElementById('candBody');
   candBody.innerHTML = '';
-  const allCand = (p.endpoints || []).filter(e => e.active);
+  const allCand = endpoints.filter(e => e.active);
   const candPg = pageState.cand;
   const candStart = (candPg - 1) * PAGE_SIZE;
   allCand.slice(candStart, candStart + PAGE_SIZE).forEach(e => {
@@ -419,8 +465,8 @@ async function loadProxy() {
     loadProxy();
   }));
 
-  const candCount = (p.endpoints || []).filter(e => e.active).length;
-  document.getElementById('proxyStatus').textContent = `全池 ${ (p.endpoints||[]).length } · 备选(激活) ${candCount}/10` + (p.enabled ? ' · 已启用' : '');
+  const candCount = endpoints.filter(e => e.active).length;
+  document.getElementById('proxyStatus').textContent = `全池 ${endpoints.length} · 备选(激活) ${candCount}` + (p.enabled ? ' · 已启用' : '') + ` · 订阅 ${subs.length}`;
 }
 
 document.getElementById('proxyImportUrlBtn').addEventListener('click', async () => {
@@ -454,12 +500,16 @@ document.getElementById('proxyRefreshBtn').addEventListener('click', async () =>
   }
 });
 let autoRefreshTimer = null;
-document.getElementById('proxyAutoRefresh').addEventListener('change', (e) => {
+function startAutoRefresh() {
   if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
-  if (e.target.checked) {
-    autoRefreshTimer = setInterval(() => { document.getElementById('proxyRefreshBtn').click(); }, 5 * 60 * 1000);
+  if (document.getElementById('proxyAutoRefresh').checked) {
+    const mins = Number(document.getElementById('proxyRefreshIntervalMin').value) || 60;
+    const ms = Math.max(60000, mins * 60 * 1000);
+    autoRefreshTimer = setInterval(() => { document.getElementById('proxyRefreshBtn').click(); }, ms);
   }
-});
+}
+document.getElementById('proxyAutoRefresh').addEventListener('change', startAutoRefresh);
+document.getElementById('proxyRefreshIntervalMin').addEventListener('change', startAutoRefresh);
 
 document.getElementById('proxyToggle').addEventListener('change', async (e) => {
   const status = document.getElementById('proxyStatus');
@@ -497,6 +547,26 @@ document.getElementById('proxyMaxActive').addEventListener('change', async (e) =
     showToast('设置失败：' + err.message, 'error');
     loadProxy();
   }
+});
+document.getElementById('proxySaveSettingsBtn').addEventListener('click', async () => {
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 60) * 60 * 1000);
+  const pingIntervalMs = Number(document.getElementById('proxyPingIntervalMs').value);
+  const maxProxyRetries = Number(document.getElementById('proxyMaxProxyRetries').value);
+  const thresholds = {
+    pingDegraded: Number(document.getElementById('pingDegradedThreshold').value),
+    pingUnhealthy: Number(document.getElementById('pingUnhealthyThreshold').value),
+    pingRemove: Number(document.getElementById('pingRemoveThreshold').value),
+    subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold').value),
+  };
+  const maxParallel = Number(document.getElementById('proxyMaxParallel').value);
+  const maxActive = Number(document.getElementById('proxyMaxActive').value);
+  try {
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxParallel, maxActive }) });
+    if (r.error) throw new Error(r.error);
+    showToast('设置已保存', 'ok');
+    await loadProxy();
+    startAutoRefresh();
+  } catch (e) { showToast('保存失败：' + e.message, 'error'); }
 });
 document.getElementById('proxyImportBtn').addEventListener('click', async () => {
   const yaml = document.getElementById('proxyYaml').value;
@@ -558,10 +628,12 @@ async function loadReview(taskId) {
   filtered.slice(start, start + PAGE_SIZE).forEach(r => {
     const tr = document.createElement('tr');
     const canRetranslate = !!(r.target);
-    const statusText = r.ok && r.target ? '已翻译' : (r.error ? '失败' : (r.target ? '已翻译' : '未翻译'));
+    const baseStatus = r.ok && r.target ? '已翻译' : (r.error ? '失败' : (r.target ? '已翻译' : '未翻译'));
+    const failType = r.error ? failureTypeZh(r.error) : '';
+    const statusText = failType ? `${baseStatus}（${failType}）` : baseStatus;
     const retransLabel = (r.retranslate && !r.retranslated) ? ' [需重译]' : '';
     const redLabel = r.retranslated ? ' [已重译]' : '';
-    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusText}${retransLabel}${redLabel}</td>
+    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${esc(statusText)}${retransLabel}${redLabel}</td>
       <td>
         <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${!r.retranslate?'':'disabled'}>置为重翻译</button>
         <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>

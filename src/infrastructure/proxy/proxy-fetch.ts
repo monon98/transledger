@@ -64,7 +64,16 @@ function releaseProxy(ep: ProxyEndpoint | undefined) {
 }
 
 /** 代理感知 fetch：启用时自动选取健康端点并走代理；每个 IP 串行，多 IP 并行。 */
-export async function proxyFetch(input: any, init?: RequestInit): Promise<Response> {
+export async function proxyFetch(input: any, init?: RequestInit, proxy?: { host: string; port: number; protocol: 'http' | 'socks5' }): Promise<Response> {
+  if (proxy) {
+    const proxyUrl = `${proxy.protocol}://${proxy.host}:${proxy.port}`;
+    const agent = proxy.protocol === 'socks5'
+      ? new SocksProxyAgent(proxyUrl)
+      : new HttpsProxyAgent(proxyUrl);
+    const urlStr = typeof input === 'string' ? input : (input as any)?.url ?? String(input);
+    try { (await import('node:fs')).appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
+    return fetch(input, { ...init, agent } as any);
+  }
   const cfg = loadProxyConfig();
   const endpoints = cfg.endpoints.filter(e => e.healthy);
   if (!cfg.enabled || endpoints.length === 0) {

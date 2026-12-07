@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS queue (
   failed_source TEXT,
   preferred_node TEXT,
   priority INTEGER NOT NULL DEFAULT 0,
+  avoid_node TEXT,
   PRIMARY KEY (task_id, idx)
 );
 CREATE TABLE IF NOT EXISTS ledger (
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   duration_ms INTEGER,
   retranslate INTEGER NOT NULL DEFAULT 0,
   retranslated INTEGER NOT NULL DEFAULT 0,
+  retranslate_reason TEXT,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (task_id, idx)
 );
@@ -57,7 +59,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   config TEXT,
   circuit TEXT NOT NULL DEFAULT 'CLOSED',
   cooldown_until INTEGER NOT NULL DEFAULT 0,
-  failure_count INTEGER NOT NULL DEFAULT 0
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  last_failure_type TEXT
 );
 CREATE TABLE IF NOT EXISTS audit_log (
   id TEXT PRIMARY KEY,
@@ -91,10 +94,19 @@ CREATE TABLE IF NOT EXISTS proxy_endpoints (
   latency INTEGER NOT NULL DEFAULT -1,
   last_check INTEGER NOT NULL DEFAULT 0,
   fail_count INTEGER NOT NULL DEFAULT 0,
-  active INTEGER NOT NULL DEFAULT 0
+  active INTEGER NOT NULL DEFAULT 0,
+  upstream_subscription TEXT,
+  ping_fail_count INTEGER NOT NULL DEFAULT 0,
+  priority INTEGER NOT NULL DEFAULT 100,
+  last_success_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS proxy_subscriptions (
-  url TEXT PRIMARY KEY
+  url TEXT PRIMARY KEY,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  last_refresh_at INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  removed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS proxy_settings (
   key TEXT PRIMARY KEY,
@@ -110,6 +122,29 @@ CREATE TABLE IF NOT EXISTS entry_versions (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_versions_task_idx ON entry_versions(task_id, idx);
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  task_id TEXT,
+  task_name TEXT,
+  file_name TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'final',
+  target_lang TEXT,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  source_file_name TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_expires ON artifacts(expires_at);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_priority ON nodes(priority DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
 `;
 
 /** 存储句柄。 */
@@ -184,6 +219,22 @@ export function createStorage(dbPath: string): Storage {
    // 兼容旧库：队列补齐指定翻译节点
    try { db.exec('ALTER TABLE queue ADD COLUMN preferred_node TEXT'); } catch {}
    try { db.exec('ALTER TABLE queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 0'); } catch {}
+    try { db.exec('ALTER TABLE queue ADD COLUMN avoid_node TEXT'); } catch {}
+    for (const col of ['upstream_subscription TEXT', 'ping_fail_count INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 100', 'last_success_at INTEGER NOT NULL DEFAULT 0']) {
+      try { db.exec(`ALTER TABLE proxy_endpoints ADD COLUMN ${col}`); } catch {}
+    }
+    for (const col of ["fail_count INTEGER NOT NULL DEFAULT 0", "last_refresh_at INTEGER NOT NULL DEFAULT 0", "last_error TEXT", "status TEXT NOT NULL DEFAULT 'active'", "removed_at INTEGER"]) {
+      try { db.exec(`ALTER TABLE proxy_subscriptions ADD COLUMN ${col}`); } catch {}
+    }
+    try { db.exec('ALTER TABLE nodes ADD COLUMN last_failure_type TEXT'); } catch {}
+    try { db.exec('ALTER TABLE tasks ADD COLUMN name TEXT'); } catch {}
+    try { db.exec('ALTER TABLE tasks ADD COLUMN display_name TEXT'); } catch {}
+    try { db.exec('ALTER TABLE ledger ADD COLUMN retranslate_reason TEXT'); } catch {}
+    for (const col of ['task_name TEXT', 'source_file_name TEXT', 'target_lang TEXT', 'deleted_at INTEGER']) {
+      try { db.exec(`ALTER TABLE artifacts ADD COLUMN ${col}`); } catch {}
+    }
+    try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('artifactRetentionDays', '7', Date.now()); } catch {}
+    try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('logRetentionDays', '30', Date.now()); } catch {}
   // 种子：首次启动时写入默认节点，便于节点管理页面与调度器使用
   const count = (db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as any)?.c ?? 0;
   if (count === 0) {

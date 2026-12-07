@@ -50,6 +50,13 @@
 - priority+fallback：主节点失败依次 fallback。
 - load-aware：考虑负载与配额。
 
+## 8. 翻译失败与节点切换（与 04-node-management §4.7 对齐）
+
+- `pickNode(item, failedSources, avoidNodeId?)`：eligibleNodes 过滤 failedSources 与 avoidNodeId；avoidNodeId 仅在重译场景传入（上次节点），所有其他节点不可用时才允许复用。
+- `recordFailure(nodeId, reason, cooldownMs?)` / `recordSuccess(nodeId)`：保持；rate_limited 默认 30s、quota_exhausted 12h 冷却。
+- 节点失败计数与 `last_failure_type` 更新由运行时写入 `nodes` 表。
+- 代理重试仅对 `node_error` 生效（最多 `maxProxyRetries`），其他错误类型直接切换节点。
+
 ## 实现状态（与代码对齐）
 | 能力 | 状态 | 说明 |
 |---|---|---|
@@ -57,17 +64,20 @@
 | 批量组装 80% | ✅ | `assembleBatch` |
 | 冷却期（cooldown） | ✅ | `recordFailure` + `isCoolingDown` |
 | 失败源排除 | ✅ | `eligibleNodes` 过滤 failedSources |
+| avoidNodeId（重译避免上次节点） | ✅ | `pickNode(item, failedSources, avoidNodeId?)` |
+| 翻译失败分类 | ✅ | `failure-classifier.ts`（node_error/rejected/rate_limited/quota_exhausted/invalid_result/unknown） |
+| 代理换代理重试 | ✅ | 仅 node_error，最多 maxProxyRetries |
+| 节点切换上限 | ✅ | 最多 3 个节点，耗尽则条目失败 |
 | 双层令牌桶 | ❌ | 未实现 |
 | 熔断 HALF_OPEN 探测 | ❌ | 仅 cooldown，无半开 |
 | 调试开关/卡点 | ❌ | 未实现 |
 | load-aware 路由 | ❌ | 未实现 |
 | 优先级/失败率排序可配置 | ⚠️ | 排序逻辑固定，无 UI/API 调参 |
-| MyMemory 配额禁用 12h | ❌ | 未实现 |
+| MyMemory 配额禁用 12h | ⚠️ | quota_exhausted 冷却 12h 已实现，节点级禁用未完全 |
 
 ## 限制与约束
 - 调度器无令牌桶/全局并发控制；节点并发由外部/节点自身限制。
 - 熔断仅为 cooldown，无 half-open/recovery probe。
 - 调试卡点未实现。
-
 - 调度器只读 NodeRegistry；配置变更热更新。
 - 排序规则、限流参数、熔断阈值均可通过 UI/API 调整。

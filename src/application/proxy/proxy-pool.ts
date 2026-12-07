@@ -1,68 +1,92 @@
 /**
- * 应用层：代理池，管理代理端点的导入、健康检查、延迟测量、轮询选取、激活池管理与订阅管理。
+ * 应用层：代理池。
  */
 
 import { parse } from 'yaml';
 
-/** 代理端点。 */
 export interface ProxyEndpoint {
   id: string;
   host: string;
   port: number;
   protocol: 'http' | 'socks5';
   healthy: boolean;
-  latency: number;   // ms，-1 表示未测量/失败
+  latency: number;
   lastCheck: number;
+  lastSuccessAt: number;
+  pingFailCount: number;
   failCount: number;
-  active: boolean;  // 是否在备选（激活）池中，最多 maxActive 个
+  priority: number;
+  active: boolean;
+  upstreamSubscription: string | null;
 }
 
-/** 代理池接口。 */
+export interface ProxySubscription {
+  url: string;
+  failCount: number;
+  lastRefreshAt: number;
+  lastError: string | null;
+  status: 'active' | 'failing' | 'removed';
+  removedAt: number | null;
+}
+
+export interface ProxyThresholds {
+  pingDegraded: number;
+  pingUnhealthy: number;
+  pingRemove: number;
+  subscriptionFailRemove: number;
+}
+
 export interface ProxyPool {
   enabled: boolean;
-  maxParallel: number;   // 并行代理节点数上限（每个 IP 串行）
-  maxActive: number;      // 备选池大小上限（动态可配）
+  maxParallel: number;
+  maxActive: number;
+  refreshIntervalMs: number;
+  pingIntervalMs: number;
+  maxProxyRetries: number;
+  thresholds: ProxyThresholds;
   endpoints: ProxyEndpoint[];
-  subscriptions: string[];
-  importFromClashYaml(yamlText: string): number;
+  subscriptions: ProxySubscription[];
+  refreshInProgress: boolean;
+  removedSubscriptions: string[];
+  removedEndpoints: string[];
+  importFromClashYaml(yamlText: string, upstreamSubscription?: string | null): number;
   importFromUrl(url: string): Promise<number>;
-  healthCheck(): Promise<void>;
-  pick(): ProxyEndpoint | undefined;
-  deleteEndpoint(id: string): void;
-  setActive(id: string, active: boolean): boolean; // 返回是否成功（受 maxActive 上限约束）
   addSubscription(url: string): void;
   removeSubscription(url: string): void;
   refreshAll(): Promise<number>;
+  refreshSubscription(url: string): Promise<number>;
+  healthCheck(): Promise<void>;
+  pick(): ProxyEndpoint | undefined;
+  deleteEndpoint(id: string): void;
+  setActive(id: string, active: boolean): boolean;
   activeCount(): number;
+  readonly subscriptionUrls: string[];
+  sortEndpoints(): void;
 }
 
-
-/**
- * 创建代理池。
- * @param enabled 是否启用代理，默认 false。
- * @returns 代理池实例。
- */
-export function createProxyPool(enabled = false, maxParallel = 3, maxActive = 10): ProxyPool {
+export function createProxyPool(
+  enabled = false,
+  maxParallel = 3,
+  maxActive = 10,
+  options?: { refreshIntervalMs?: number; pingIntervalMs?: number; thresholds?: Partial<ProxyThresholds>; maxProxyRetries?: number }
+): ProxyPool {
   const endpoints: ProxyEndpoint[] = [];
-  const subscriptions: string[] = [];
+  const subscriptions: ProxySubscription[] = [];
   let rrIndex = 0;
   let _maxParallel = Math.max(1, maxParallel);
   let _maxActive = Math.max(1, maxActive);
-
-  const importYaml = (yamlText: string): number => {
-    const doc = parse(yamlText) as any;
-    const proxies = doc?.proxies ?? [];
-    let added = 0;
-    for (const p of proxies) {
-      if (!p?.server || !p?.port) continue;
-      const proto = p.type === 'socks5' ? 'socks5' : 'http';
-      const id = p.name ?? `${p.server}:${p.port}`;
-      if (endpoints.some(e => e.id === id && e.host === p.server && e.port === p.port)) continue;
-      endpoints.push({ id, host: p.server, port: p.port, protocol: proto, healthy: true, latency: -1, lastCheck: 0, failCount: 0, active: false });
-      added++;
-    }
-    return added;
+  const thresholds: ProxyThresholds = {
+    pingDegraded: options?.thresholds?.pingDegraded ?? 3,
+    pingUnhealthy: options?.thresholds?.pingUnhealthy ?? 5,
+    pingRemove: options?.thresholds?.pingRemove ?? 7,
+    subscriptionFailRemove: options?.thresholds?.subscriptionFailRemove ?? 3,
   };
+  let refreshIntervalMs = options?.refreshIntervalMs ?? 3600000;
+  let pingIntervalMs = options?.pingIntervalMs ?? 120000;
+  let maxProxyRetries = options?.maxProxyRetries ?? 2;
+  let refreshInProgress = false;
+  const removedSubscriptions: string[] = [];
+  const removedEndpoints: string[] = [];
 
   const fetchText = async (url: string): Promise<string> => {
     const res = await fetch(url);
@@ -70,115 +94,283 @@ export function createProxyPool(enabled = false, maxParallel = 3, maxActive = 10
     return res.text();
   };
 
+  const sortEps = () => {
+    endpoints.sort((a, b) => {
+      if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
+      if (a.priority !== b.priority) return b.priority - a.priority;
+      const la = a.latency < 0 ? 99999 : a.latency;
+      const lb = b.latency < 0 ? 99999 : b.latency;
+      return la - lb;
+    });
+  };
+
   const activeCountFn = () => endpoints.filter(e => e.active).length;
 
-  return {
-    enabled,
-    get maxParallel() { return _maxParallel; },
-    set maxParallel(v: number) { _maxParallel = Math.max(1, Number(v) || 1); },
-    get maxActive() { return _maxActive; },
-    set maxActive(v: number) {
-    _maxActive = Math.max(1, Number(v) || 1);
-    // 立即按新上限裁剪激活池：保留健康/低延迟节点
-    const active = endpoints.filter(e => e.active);
-    if (active.length > _maxActive) {
-      const keep = new Set(active
-        .slice()
-        .sort((a,b) => (b.healthy?1:0)-(a.healthy?1:0) || a.latency - b.latency)
-        .slice(0, _maxActive)
-        .map(e => e.id));
-      for (const e of active) { if (!keep.has(e.id)) e.active = false; }
+  const findSub = (url: string) => subscriptions.find(s => s.url === url);
+
+  const addSubscriptionFn = (url: string) => {
+    if (!findSub(url)) {
+      subscriptions.push({ url, failCount: 0, lastRefreshAt: 0, lastError: null, status: 'active', removedAt: null });
+    } else {
+      const s = findSub(url)!;
+      s.status = 'active';
+      s.removedAt = null;
     }
-  },
-    endpoints,
-    subscriptions,
-    importFromClashYaml(yamlText: string): number {
-      return importYaml(yamlText);
-    },
-    async importFromUrl(url: string): Promise<number> {
-      const text = await fetchText(url);
-      const n = importYaml(text);
-      if (!subscriptions.includes(url)) subscriptions.push(url);
-      return n;
-    },
-    async healthCheck() {
-      // 0. 先按上限裁剪激活池（防止历史数据/手动操作导致超限）
-      const active0 = endpoints.filter(e => e.active);
-      if (active0.length > _maxActive) {
-        const keep = new Set(active0.slice().sort((a,b) => (b.healthy?1:0)-(a.healthy?1:0) || a.latency - b.latency).slice(0,_maxActive).map(e=>e.id));
-        for (const e of active0) { if (!keep.has(e.id)) e.active = false; }
+  };
+
+  const removeSubscriptionFn = (url: string) => {
+    const idx = subscriptions.findIndex(s => s.url === url);
+    if (idx >= 0) subscriptions.splice(idx, 1);
+    for (const e of endpoints) {
+      if (e.upstreamSubscription === url) e.upstreamSubscription = null;
+    }
+  };
+
+  const importYaml = (yamlText: string, upstreamSubscription: string | null = null): number => {
+    const doc = parse(yamlText) as any;
+    const proxies = doc?.proxies ?? [];
+    let added = 0;
+    for (const p of proxies) {
+      if (!p?.server || !p?.port) continue;
+      const proto = p.type === 'socks5' ? 'socks5' : 'http';
+      const host = p.server;
+      const port = Number(p.port);
+      const existing = endpoints.find(e => e.host === host && e.port === port && e.protocol === proto);
+      if (existing) {
+        if (existing.upstreamSubscription === null && upstreamSubscription) existing.upstreamSubscription = upstreamSubscription;
+        // preserve state
+        continue;
       }
-      // 1. 只 ping 备选池（激活节点）
-      await Promise.all(endpoints.filter(e => e.active).map(async (e) => {
+      const id = p.name ?? `${host}:${port}`;
+      endpoints.push({
+        id, host, port, protocol: proto, healthy: true, latency: -1, lastCheck: 0,
+        lastSuccessAt: 0, pingFailCount: 0, failCount: 0, priority: 100, active: false,
+        upstreamSubscription,
+      });
+      added++;
+    }
+    sortEps();
+    return added;
+  };
+
+  const finalPing = async (ep: ProxyEndpoint): Promise<boolean> => {
+    const start = Date.now();
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 10000);
+      await fetch(`http://${ep.host}:${ep.port}`, { signal: ctrl.signal });
+      clearTimeout(t);
+      ep.latency = Date.now() - start;
+      ep.healthy = true;
+      ep.pingFailCount = 0;
+      ep.failCount = 0;
+      ep.priority = 100;
+      ep.lastSuccessAt = Date.now();
+      ep.lastCheck = Date.now();
+      ep.active = true;
+      return true;
+    } catch {
+      const idx = endpoints.indexOf(ep);
+      if (idx >= 0) endpoints.splice(idx, 1);
+      removedEndpoints.push(ep.id);
+      return false;
+    }
+  };
+
+  const healthCheckFn = async () => {
+    // trim active to maxActive
+    const trimActive = () => {
+      const active = endpoints.filter(e => e.active);
+      if (active.length > _maxActive) {
+        const keep = new Set(active.slice().sort((a, b) => (b.healthy ? 1 : 0) - (a.healthy ? 1 : 0) || a.latency - b.latency).slice(0, _maxActive).map(e => e.id));
+        for (const e of active) if (!keep.has(e.id)) e.active = false;
+      }
+    };
+    trimActive();
+
+    // 1. ping active endpoints
+    const activeEps = endpoints.filter(e => e.active);
+    await Promise.all(activeEps.map(async (e) => {
+      const start = Date.now();
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 5000);
+        await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal });
+        clearTimeout(t);
+        e.latency = Date.now() - start;
+        e.healthy = true;
+        e.pingFailCount = 0;
+        e.failCount = 0;
+        e.priority = 100;
+        e.lastSuccessAt = Date.now();
+        e.lastCheck = Date.now();
+      } catch {
+        e.pingFailCount++;
+        e.failCount = e.pingFailCount;
+        e.priority = Math.max(0, e.priority - 20);
+        e.latency = -1;
+        e.lastCheck = Date.now();
+        if (e.pingFailCount >= thresholds.pingDegraded) e.active = false;
+        if (e.pingFailCount >= thresholds.pingUnhealthy) e.healthy = false;
+        if (e.pingFailCount >= thresholds.pingRemove) {
+          await finalPing(e);
+        }
+      }
+    }));
+
+    // 2. refill active pool
+    const testedThisCall = new Set<string>();
+    while (endpoints.filter(e => e.active).length < _maxActive) {
+      const need = _maxActive - endpoints.filter(e => e.active).length;
+      const pool = endpoints
+        .filter(e => !e.active && !testedThisCall.has(e.id))
+        .sort((a, b) => {
+          if (a.priority !== b.priority) return b.priority - a.priority;
+          if (a.pingFailCount !== b.pingFailCount) return a.pingFailCount - b.pingFailCount;
+          const la = a.latency < 0 ? 99999 : a.latency;
+          const lb = b.latency < 0 ? 99999 : b.latency;
+          return la - lb;
+        })
+        .slice(0, need);
+      if (pool.length === 0) break;
+      pool.forEach(e => testedThisCall.add(e.id));
+      await Promise.all(pool.map(async (e) => {
         const start = Date.now();
         try {
           const ctrl = new AbortController();
           const t = setTimeout(() => ctrl.abort(), 5000);
-          const res = await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal });
+          await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal });
           clearTimeout(t);
           e.latency = Date.now() - start;
           e.healthy = true;
+          e.pingFailCount = 0;
           e.failCount = 0;
-        } catch {
-          e.latency = -1;
-          e.healthy = false;
-          e.failCount++;
-        }
-        e.lastCheck = Date.now();
-      }));
-      // 不可用的取消激活
-      for (const e of endpoints) {
-        if (e.active && !e.healthy) e.active = false;
-      }
-      // 移除连续失败 3 次的节点
-      for (let i = endpoints.length - 1; i >= 0; i--) {
-        if (endpoints[i]!.failCount >= 3) endpoints.splice(i, 1);
-      }
-
-      // 2. 全量池只测剩余席位数量的节点（批量），失败再开下一个，直到填满或耗尽
-      const testedThisCall = new Set<string>();
-      while (endpoints.filter(e => e.active).length < _maxActive) {
-        const need = _maxActive - endpoints.filter(e => e.active).length;
-        const pool = endpoints
-          .filter(e => !e.active && e.failCount < 3 && !testedThisCall.has(e.id))
-          .sort((a, b) => {
-            // 优先未失败过的、未测过的
-            if (a.failCount !== b.failCount) return a.failCount - b.failCount;
-            const aUntested = a.latency < 0 ? 0 : 1;
-            const bUntested = b.latency < 0 ? 0 : 1;
-            if (aUntested !== bUntested) return aUntested - bUntested;
-            return (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency);
-          })
-          .slice(0, need);
-        if (pool.length === 0) break;
-        pool.forEach(e => testedThisCall.add(e.id));
-        await Promise.all(pool.map(async (e) => {
-          const start = Date.now();
-          try {
-            const ctrl = new AbortController();
-            const t = setTimeout(() => ctrl.abort(), 5000);
-            const res = await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal });
-            clearTimeout(t);
-            e.latency = Date.now() - start;
-            e.healthy = true;
-            e.failCount = 0;
-            e.active = true; // 健康则激活
-          } catch {
-            e.latency = -1;
-            e.healthy = false;
-            e.failCount++;
-          }
+          e.priority = 100;
+          e.lastSuccessAt = Date.now();
           e.lastCheck = Date.now();
-        }));
+          e.active = true;
+        } catch {
+          e.pingFailCount++;
+          e.failCount = e.pingFailCount;
+          e.priority = Math.max(0, e.priority - 20);
+          e.latency = -1;
+          e.lastCheck = Date.now();
+          if (e.pingFailCount >= thresholds.pingDegraded) e.active = false;
+          if (e.pingFailCount >= thresholds.pingUnhealthy) e.healthy = false;
+          if (e.pingFailCount >= thresholds.pingRemove) {
+            await finalPing(e);
+          }
+        }
+      }));
+    }
+
+    // final trim
+    const activeEnd = endpoints.filter(e => e.active);
+    if (activeEnd.length > _maxActive) {
+      const keep = new Set(activeEnd.slice().sort((a, b) => (b.healthy ? 1 : 0) - (a.healthy ? 1 : 0) || a.latency - b.latency).slice(0, _maxActive).map(e => e.id));
+      for (const e of activeEnd) if (!keep.has(e.id)) e.active = false;
+    }
+    sortEps();
+  };
+
+  const refreshSubscriptionFn = async (url: string): Promise<number> => {
+    const sub = findSub(url);
+    try {
+      const text = await fetchText(url);
+      const { /*imported*/ } = { imported: 0 };
+      const imported = importYaml(text, url);
+      // update sub metadata
+      if (sub) {
+        sub.failCount = 0;
+        sub.lastRefreshAt = Date.now();
+        sub.lastError = null;
+        sub.status = 'active';
+        sub.removedAt = null;
+      } else {
+        addSubscriptionFn(url);
       }
-      // 3. 最终再裁剪一次，保证 active <= maxActive
-      const activeEnd = endpoints.filter(e => e.active);
-      if (activeEnd.length > _maxActive) {
-        const keep2 = new Set(activeEnd.slice().sort((a,b) => (b.healthy?1:0)-(a.healthy?1:0) || a.latency - b.latency).slice(0,_maxActive).map(e=>e.id));
-        for (const e of activeEnd) { if (!keep2.has(e.id)) e.active = false; }
+      // count endpoints
+      return imported;
+    } catch (e: any) {
+      if (sub) {
+        sub.failCount++;
+        sub.lastRefreshAt = Date.now();
+        sub.lastError = String(e?.message ?? e);
+        sub.status = sub.failCount >= thresholds.subscriptionFailRemove ? 'failing' : 'failing';
+        if (sub.failCount >= thresholds.subscriptionFailRemove) {
+          // auto remove
+          removeSubscriptionFn(url);
+          sub.status = 'removed';
+          sub.removedAt = Date.now();
+          removedSubscriptions.push(url);
+        }
+      }
+      return 0;
+    }
+  };
+
+  const refreshAllFn = async (): Promise<number> => {
+    if (refreshInProgress) return 0;
+    refreshInProgress = true;
+    let total = 0;
+    removedSubscriptions.length = 0;
+    try {
+      const urls = subscriptions.map(s => s.url);
+      for (const url of urls) {
+        total += await refreshSubscriptionFn(url);
+      }
+      await healthCheckFn();
+    } finally {
+      refreshInProgress = false;
+    }
+    sortEps();
+    return total;
+  };
+
+  const pool: ProxyPool = {
+    get enabled() { return enabled; },
+    set enabled(v: boolean) { enabled = v; },
+    get maxParallel() { return _maxParallel; },
+    set maxParallel(v: number) { _maxParallel = Math.max(1, Number(v) || 1); },
+    get maxActive() { return _maxActive; },
+    set maxActive(v: number) {
+      _maxActive = Math.max(1, Number(v) || 1);
+      const active = endpoints.filter(e => e.active);
+      if (active.length > _maxActive) {
+        const keep = new Set(active.slice().sort((a, b) => (b.healthy ? 1 : 0) - (a.healthy ? 1 : 0) || a.latency - b.latency).slice(0, _maxActive).map(e => e.id));
+        for (const e of active) if (!keep.has(e.id)) e.active = false;
       }
     },
+    get refreshIntervalMs() { return refreshIntervalMs; },
+    set refreshIntervalMs(v: number) { refreshIntervalMs = Math.max(60000, Number(v) || 3600000); },
+    get pingIntervalMs() { return pingIntervalMs; },
+    set pingIntervalMs(v: number) { pingIntervalMs = Math.max(10000, Number(v) || 120000); },
+    get maxProxyRetries() { return maxProxyRetries; },
+    set maxProxyRetries(v: number) { maxProxyRetries = Math.max(0, Number(v) || 0); },
+    thresholds,
+    endpoints,
+    get subscriptions() { return subscriptions; },
+    set subscriptions(v: any) { /* no-op */ },
+    get refreshInProgress() { return refreshInProgress; },
+    set refreshInProgress(v: boolean) { refreshInProgress = v; },
+    removedSubscriptions,
+    removedEndpoints,
+    importFromClashYaml(yamlText: string, upstreamSubscription: string | null = null): number {
+      return importYaml(yamlText, upstreamSubscription);
+    },
+    async importFromUrl(url: string): Promise<number> {
+      const text = await fetchText(url);
+      const n = importYaml(text, url);
+      addSubscriptionFn(url);
+      return n;
+    },
+    addSubscription(url: string) { addSubscriptionFn(url); },
+    removeSubscription(url: string) { removeSubscriptionFn(url); },
+    async refreshAll(): Promise<number> { return refreshAllFn(); },
+    async refreshSubscription(url: string): Promise<number> { return refreshSubscriptionFn(url); },
+    async healthCheck(): Promise<void> { await healthCheckFn(); },
     pick() {
+      if (!enabled) return undefined;
       let candidates = endpoints.filter(e => e.healthy && e.active);
       if (candidates.length === 0) candidates = endpoints.filter(e => e.healthy);
       if (candidates.length === 0) return undefined;
@@ -200,24 +392,11 @@ export function createProxyPool(enabled = false, maxParallel = 3, maxActive = 10
       e.active = active;
       return true;
     },
-    addSubscription(url: string) {
-      if (!subscriptions.includes(url)) subscriptions.push(url);
-    },
-    removeSubscription(url: string) {
-      const idx = subscriptions.indexOf(url);
-      if (idx >= 0) subscriptions.splice(idx, 1);
-    },
-    async refreshAll(): Promise<number> {
-      let total = 0;
-      for (const url of [...subscriptions]) {
-        try {
-          const text = await fetchText(url);
-          total += importYaml(text);
-        } catch {}
-      }
-      await this.healthCheck();
-      return total;
-    },
     activeCount: activeCountFn,
+    get subscriptionUrls() { return subscriptions.map(s => s.url); },
+    sortEndpoints() { sortEps(); },
   };
+
+  // expose thresholds mutable via pool.thresholds (already object)
+  return pool;
 }

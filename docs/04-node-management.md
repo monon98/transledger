@@ -81,12 +81,12 @@
 
 ## 4.5c 代理池（多 IP）
 
-- 节点可绑定代理池或直连；免费节点优先使用代理池。
-- 代理池导入：Clash 订阅 URL / 手动添加 / 文件导入。
-- 健康检查 + 自动剔除；轮换策略 round-robin/least-latency/least-failures/random。
-- 每代理独立令牌桶（per-IP 限流）；切换时重置计数。
+- 节点可绑定代理池或直连；免费节点优先使用代理池（`TranslateRequest.proxy` 注入，不支持的节点忽略）。
+- 代理池导入：Clash 订阅 URL / 本地 YAML；手动添加与凭据管理未实现。
+- 健康检查 + Ping 降级 + 移除前兜底 ping；全池持久化缓存（SQLite）。
+- 选取策略：按延迟 + round-robin；无轮换策略配置、无 per-IP 令牌桶。
 - 开关：`proxyEnabled`（默认 false），与 localEnabled/paidEnabled/batchEnabled 并列。
-- UI 管理 + 审计记录每次请求使用的代理。
+- UI 管理：订阅表/全池排序/设置面板；审计记录订阅与端点移除（无 per-request 代理审计）。
 
 详见 [18-proxy-pool.md](18-proxy-pool.md)。
 
@@ -98,8 +98,15 @@
 - **Bilibili 等聊天型节点 `adult=false`**（会改写敏感内容），成人内容路由到 capable 节点。
 - **术语/节点映射数据驱动**，不硬编码；adult 关键词排除模糊词。
 
-## 4.6 本地/付费节点
+## 4.7 翻译失败分类与重试/切换
 
-- 本地模型：`LocalLlamaNode`，默认 `enabled=false`；OpenAI-compatible 接口。
-- 付费节点：`PaidApiNode` 抽象 + 子适配器；预算控制；优先级放低，免费节点跑通后再开始。
-- 新免费节点：实现 `TranslationNode` + 注册，无需改调度核心。
+- 错误分类器：`src/application/translation/failure-classifier.ts`，类型 `node_error | rejected | rate_limited | quota_exhausted | invalid_result | unknown`。
+  - 判定优先级：429/rate limit → rate_limited；quota/exhausted → quota_exhausted；网络/超时/5xx/transport → node_error；空/比例异常/拒绝短语 → invalid_result/rejected；其余 → unknown。
+- 重试与切换（`processOne`）：
+  - `node_error` + 代理池启用：换代理重试，最多 `maxProxyRetries`（默认 2）次，每次不同代理；代理耗尽或仍失败 → 标记节点失败、加入 failedSources、切换节点。
+  - `rejected/invalid_result/rate_limited/quota_exhausted/unknown`：不换代理，直接切换节点；rate_limited 冷却 30s，quota_exhausted 冷却 12h。
+  - 单条目最多切换 3 个节点；耗尽则条目失败，`queue.status='failed'`，`ledger.error` 记录类型与消息。
+  - 成功时重置节点 `failure_count=0`。
+- 重译节点避免：调度 `pickNode(item, failedSources, avoidNodeId?)`；avoidNodeId 来自 `ledger.node_id` 或 `entry_versions` 最新 `node_id`（重译场景）；所有其他节点不可用时才复用上次节点。队列 `avoid_node` 列存储并传递。
+- 节点表新增可选 `last_failure_type`（迁移）用于审计/UI。
+- 代理注入：`TranslateRequest.proxy?: {host;port;protocol}`；不支持代理的节点忽略该字段。
