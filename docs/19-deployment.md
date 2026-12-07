@@ -6,7 +6,7 @@
 - `pnpm start` → daemon 默认端口 3000（环境变量 `PORT`）
 
 ## 数据目录
-- `data/translate.db`（SQLite WAL）
+- `data/translate.sqlite`（SQLite WAL；env `DB_PATH`）
 - `data/tasks/*.json`（进程临时，完成后清理）
 - `data/output/*.json`（最终译文）
 - `data/daemon.log`
@@ -15,12 +15,14 @@
 - `PORT` daemon 端口
 - `PROXY_ENABLED=true` 启用代理池
 - `LOG_PATH` 日志路径
-- `DEBUG_MODE=true` 调试断点
+- `AUTH_ENABLED=true` 启用认证（默认关闭）
+- `ADMIN_USER` / `ADMIN_PASS`（默认 admin/admin）
+- `DB_PATH` 数据库路径
 
 ## 代理池
-- Clash 订阅导入：`POST /proxy/subscriptions` {url}
-- 自动刷新：每 30min 重拉；连续 3 次失败移除订阅
-- 端点健康检查：每 5min ping；失败计数 ≥3 标记 unhealthy
+- Clash 订阅导入：`POST /proxy/import-url` {url}；批量刷新：`POST /proxy/refresh`
+- 健康检查：`POST /proxy/health`；自动 ping 每 2 分钟（仅代理启用时）
+- 端点连续失败 3 次被移除；备选池大小 maxActive（默认 10）
 
 ## 监控
 - `GET /health` 健康检查
@@ -33,4 +35,4 @@
 - QBS 默认 1，防止单节点过载
 
 ## 备份
-- 定期备份 `data/translate.db`（WAL 模式下需 checkpoint 或复制时停止写入）
+- 定期备份 `data/translate.sqlite`（WAL 模式下需 checkpoint 或复制时停止写入）

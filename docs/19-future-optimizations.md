@@ -2,16 +2,12 @@
 
 ## 1. 重译与原版本对比（Retranslation Diff）
 
-- **背景**：用户可将词条标记为「需重译」，系统重新翻译后覆盖原译文，但目前无法直观看到重译前后的差异。
-- **目标**：在「检查翻译管理」页或任务详情中，提供「重译对比」视图，展示原译文 vs 重译译文的 diff（逐词条/逐段），支持用户决定是否采纳。
-- **实现建议**：
-  - 重译前将原 target 存入 ledger 的 `previous_target` 字段（或单独 `retranslation_history` 表）。
-  - 重译完成后，在 UI 中按 idx 对比 `previous_target` 与新 `target`，高亮变更。
-  - 支持「采纳 / 回滚」操作。
+- **状态**：部分实现。`entry_versions` 表记录历史译文；`/tasks/:id/versions` 提供版本列表与选择；`retranslate-marked` 重译标记词条。无独立 `retranslate-diff` 端点/UI diff 视图。
+- **剩余**：UI diff 视图、采纳/回滚。
 - **优先级**：中（体验优化）。
 
 ## 2. 术语生成自动翻译（Term Auto-Translate）
 
-- **背景**：术语生成时，若已有术语译文则复用；无译文的术语仍为 null，依赖翻译过程中的术语门控。
-- **目标**：术语生成阶段可选自动调用翻译节点为无译文术语生成译文（可配置开关），减少人工。
+- **状态**：部分实现。`config/default.json` 的 `termAutoTranslate` 开关；开启时对无译文术语直连 Google Translate 生成译文（最多 50 个候选）。
+- **限制**：仅 Google 直连，无代理/重试；开关读取方式脆弱（globalThis/config 文件）。
 - **优先级**：低（可选增强）。

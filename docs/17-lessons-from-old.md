@@ -43,14 +43,14 @@
 ### 术语
 18. **避免多文件重叠术语源**（never_names/keep_in_source/fixed_renderings）；单一数据源。
 19. **避免硬编码术语表**：数据驱动、profile 作用域。
-20. **术语归一化/聚类**：旧版仅设计未实现；新版要么实现要么明确不做，避免悬空设计。
+20. **术语归一化/聚类**：新版已实现（DBSCAN + 归一化 + adaptive minCount），见 `src/domain/glossary/*`、`src/domain/term/*`、`src/application/term/candidate-extractor.ts`。`glossary` 表通过迁移增加 `normalized_key`/`cluster_id`。
 
 ### 成人内容
 21. **避免模糊词导致误判**（come/back/kill/hit）；成人关键词需精确并可配置/可审计。
 22. **Bilibili/index-translate 实为聊天模型**：会改写/拒翻；成人内容必须路由到 capable 节点。
 
 ### 日志与审计
-23. **避免 `appendFileSync` 阻塞事件循环**：异步日志 + 批量 flush。
+23. **日志同步写入技术债**：当前 `logger.ts` 使用 `pino.destination({ sync: true })`，`server.ts`/`routes.ts` 使用 `appendFileSync` 写 `daemon.log`；与"避免 appendFileSync 阻塞"经验冲突。建议改为异步写入 + rotation（未实现）。
 24. **避免无 rotation/无 per-entry 审计**：结构化日志 + 审计表。
 25. **`channel` 字段语义需明确**（glossary vs plain），避免歧义。
 
@@ -60,7 +60,7 @@
 
 ## C. 旧版未实现但设计了的能力（新版决定取舍）
 
-- 多文件单任务、跨任务全局术语、术语聚类/变体：旧版设计但未实现。新版在 M3/M5 按需实现，避免悬空设计。
+- 多文件单任务、跨任务全局术语：旧版设计但未实现。新版术语聚类/变体已实现；跨任务全局术语仍未实现。
 
 ## D. 对应设计文档的更新建议
 

@@ -12,16 +12,16 @@
 
 `registered → enabled → healthy → (degraded | disabled) → removed`
 
-- 健康检查：定时 ping；失败计数超阈值自动降级（熔断）。
-- 熔断：连续失败 N 次 → 暂停 T 秒 → 半开探测 → 恢复/继续保持。
-- UI 可手动触发健康检查、重置熔断。
+- 健康检查：调度器基于失败计数与冷却期（`Scheduler.recordFailure` → cooldownMs）进行降级；NodeRegistry 本身仅内存列表，无独立健康状态/熔断器。节点表 `nodes` 存储 `circuit`/`cooldown_until`/`failure_count` 字段，由调度器/节点服务更新。
+- 熔断：连续失败记录 → 冷却 T ms → 冷却结束后可重试；UI 可手动启用/禁用节点（`/nodes/:id/enabled`），无独立"重置熔断"端点。
+- **限制**：NodeRegistry 仅内存列表（`src/infrastructure/nodes/registry.ts`），进程重启后从 `nodes` 表/默认种子重建；无 per-node 健康 ping 端点（`/nodes` 无 `health-check`）。
 
 ## 4.3 新节点接入（API Verification）
 
 1. 创建适配器：`src/infrastructure/nodes/<type>/<name>-node.ts`，实现 `TranslationNode`。
 2. 注册到 `NodeRegistry`（元数据 + capabilities）。
-3. 在 Scheduler 声明 `PROVIDERS` / `PROVIDER_MAP` / `normalOrder` / `adultOrder`。
-4. HTTP API 自动加载。
+3. 通过 `Scheduler.setNodes(...)` 注入可调度节点列表（`SchedulableNode`），无需声明 `PROVIDERS`/`PROVIDER_MAP`/`normalOrder`/`adultOrder` 常量。
+4. 节点持久化到 `nodes` 表；HTTP API (`/nodes`) 读取数据库。
 
 ### 验证步骤（必须全部通过）
 
@@ -42,15 +42,16 @@
 
 | 节点 | maxChars | 批量 |
 |---|---|---|
-| google-free | 2500 | 30/批 |
+| google-internal | 4000 | 1/批（默认关闭） |
+| google-free | 2000 | 30/批 |
 | bilibili | 450 | 1/批 |
 | mymemory | 90 | 1/批 |
-| alibaba | 500 | 1/批 |
-| lara | 500 | 1/批 |
-| lingvanex | 500 | 1/批 |
+| alibaba | 5000 | 1/批 |
+| lara | 5000 | 1/批 |
+| lingvanex | 5000 | 1/批 |
 | bing | 5000 | 1/批 |
-| local-llama | 4096 | 1/批（默认关闭） |
-| paid-* | 按 provider | 可配置 |
+| local-llama | 2000 | 1/批（默认关闭） |
+> 注：节点适配器默认 `maxChars` 如上；DB seed 值可能不同（google-free 2500、alibaba/lara/lingvanex 500、local-llama 1000），运行时以 `nodes.max_chars` 为准。
 
 ### 测试记录
 

@@ -17,12 +17,10 @@
 - 多词组合：空格分隔专有名词短语。
 - 自动分类 → keep_english / candidate。
 
-## 跨任务提升
+## 跨任务提升（未实现）
 
-- 术语在 ≥2 任务出现 → confirmed。
-- frequency ≥ 阈值 → high_frequency。
-- confirmed + high_frequency → 提升为 global_term，新任务自动加载。
-- 全局术语库：`work/shared/global_terms.json`。
+- 文档描述的 ≥2 任务确认、frequency 阈值、global_term 提升、`work/shared/global_terms.json` **未实现**（代码无 promote/global_terms）。
+- 当前术语按 `(term, task_id)` 存储，`task_id=''` 为默认/全局；无自动提升流程。
 
 ## 术语闸门
 
@@ -30,11 +28,22 @@
 
 ## 避坑对应
 
-- **单一数据源**：术语仅存于 SQLite `terms` 表（按 scope: task/profile/global），导出 JSON 仅作兼容；避免 never_names/keep_in_source/fixed_renderings 多文件重叠。
+- **单一数据源**：术语仅存于 SQLite `glossary` 表（按 scope: task/profile/global），导出 JSON 仅作兼容；避免 never_names/keep_in_source/fixed_renderings 多文件重叠。
 - **数据驱动**：adult/术语映射不硬编码，profile 作用域可配置。
 - **遮罩严格校验**：token 必须完整往返，位置式修复禁止。
-- **术语归一化/聚类**：旧版仅设计未实现；新版 v1 不实现，如需在 M5 决策，避免悬空设计。
+- **术语归一化/聚类**：已实现（`src/application/term/term-normalizer.ts`、`src/domain/term/cluster.ts`、`normalize.ts`；DBSCAN 聚类、归一化、adaptive minCount 在 `candidate-extractor.ts`）。`glossary` 表通过迁移添加 `normalized_key`/`cluster_id` 等字段（见 `storage.ts` 迁移）。
 
-## UI 管理
+
+## 术语翻译（已实现）
+- `POST /glossary/:term/translate`：单术语 Google Translate 直连。
+- `POST /glossary/:term/translate-single`：单术语翻译（指定）。
+- `POST /glossary/translate-all`：批量术语翻译。
+- `POST /glossary/:term/retranslate-affected`：重译受影响词条。
+- 失败时无重试/配额控制；Google 直连可能被限流。
+
+## 限制与约束
+- 跨任务提升/全局术语库未实现。
+- 术语表名 `glossary`（非 `terms`）。
+- 术语翻译直连 Google Translate，无代理/重试；可能失败。
 
 术语可在 Web UI 查看/确认/拒绝/提升，支持批量操作。

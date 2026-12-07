@@ -7,4 +7,8 @@
 - 多任务并行：worker 池按任务分配并发配额。
 - 进度互不影响：各自 checkpoint 与进度推送。
 - **状态机权威**：每个任务的 pipeline 状态持久化于 SQLite，崩溃恢复以 ledger 为准，避免 advisory-only 状态文件。
-- **任务队列按任务 id** 去重/依赖，而非按类型。
+## 实现状态/限制
+- 全局术语库：❌ 未实现（术语仅 task-scoped；glossary.task_id）。
+- NodeRegistry 协调节点配额：⚠️ 内存列表；无 per-task 配额。
+- 崩溃恢复：✅ server runCleanup 将 running→pending；ledger 权威。
+- SSE 推送：✅ `/events`，但无断点续传/重连语义。

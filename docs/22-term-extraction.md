@@ -216,11 +216,13 @@ VALUES (?, ?, ?, ?, 0, ?, ?, ?)
 
 ### 术语闸门（Term Gate）
 
-翻译完成后，对每个条目的译文进行校验：
+翻译完成后，对每个条目的译文进行校验（**已实现**，`checkTermGate` in `src/application/term/term-service.ts`）：
 
 - `keep` 类型术语不得出现在译文中（应保留原文）
 - `fixed` 类型术语必须按固定译文出现
 - 不通过 → 自动修复或标记 QA 失败
+
+当前实现：翻译后调用 `checkTermGate`；若不通过，标记 `retranslate=1`（自动重译）。QA gate (`structureChecks`/`semanticChecks`) 一并执行。
 
 ### 增量场景
 
@@ -244,7 +246,7 @@ VALUES (?, ?, ?, ?, 0, ?, ?, ?)
 
 ### 避坑对应
 
-- **单一数据源**：术语仅存于 SQLite `glossary` 表，按 scope (task/profile/global) 区分
+- **单一数据源**：术语仅存于 SQLite `glossary` 表，按 task_id 区分（无 profile/global scope）
 - **数据驱动**：adult/术语映射不硬编码，profile 作用域可配置
 - **术语归一化/聚类**：v1 已实现，聚类配置可调
 - **遮罩严格校验**：token 必须完整往返，位置式修复禁止

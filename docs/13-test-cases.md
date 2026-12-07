@@ -35,20 +35,34 @@
 - 增量：二次运行仅翻译新增。
 - 大规模：10⁵ 条目内存与 IO 指标。
 
-## 性能测试
+
+## 限制与约束
+- 无 E2E/API 测试目录与用例；节点验证为手工报告（`tests/results/verification-*.md`）。
+- `promoteTerm`/跨任务提升未实现，对应测试不适用。
 
 - SQLite 写入吞吐（批大小 vs fsync）。
 - 内存峰值（worker 池）。
 - 10⁴/10⁵/10⁶ 条目端到端耗时。
 
-## 测试目录
+## 测试目录（实际）
 
 ```
 tests/
-├── unit/domain/
-├── integration/application/
-├── nodes/
-├── api/
-├── e2e/
-└── perf/
+├── unit/
+│   ├── audit/ (duckdb)
+│   ├── incremental/ (matcher, scenario)
+│   ├── node/ (verification-report, verifier)
+│   ├── proxy/ (proxy-pool)
+│   ├── quality/ (qa-gate)
+│   ├── scenario/
+│   ├── scheduler/
+│   ├── term/ (cluster-enhanced, term-gate, term-normalize)
+│   └── text/ (special)
+├── integration/
+│   ├── checkpoint/ (recovery)
+│   ├── storage/
+│   └── task/
+└── perf/ (basic, bench)
 ```
+
+> 旧文档中的 `unit/domain`、`integration/application`、`nodes/`、`api/`、`e2e/` 目录不存在；节点验证报告在 `tests/results/verification-*.md`。

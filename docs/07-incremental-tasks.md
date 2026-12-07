@@ -18,7 +18,7 @@ IncrementalMatcher
    ├── 计算 S_new 每条 source hash
    ├── 匹配：
    │     hash 相同 → reused（复用译文，迁移）
-   │     id 相同 hash 不同 → changed（重新翻译，保留旧译文为参考）
+   │     hash 相同但无 target → changed（重新翻译，不保留旧译文）
    │     仅新源 → toTranslate
    │     仅旧输出 → removed（记录，不删输出，标记 orphan）
    └── 迁移 reused 译文到新任务 ledger
@@ -33,16 +33,49 @@ IncrementalMatcher
 
 ## 增量匹配策略
 
-- `hash`（默认）：source text SHA-256。
-- `fuzzy`：相似度 ≥ 阈值视为相同。
-- `id-only`：仅按 id。
+- `hash`（已实现）：source text SHA-256；`matchIncremental` 仅按 hash 匹配。
+- `fuzzy`（未实现/规划）：相似度 ≥ 阈值视为相同。
+- `id-only`（未实现/规划）：仅按 id。
 
-## 任务完成与清理
+### 匹配语义（以代码为准）
+- hash 相同且旧条目有 target → `reused`（复用译文）。
+- hash 相同但旧条目无 target → `changed`（重新翻译，**不保留**旧 target 引用）。
+- 仅新源 → `toTranslate`。
+- 仅旧输出 → `removed`（记录，不删输出，标记 orphan）。
+
+### 限制
+- 增量匹配仅 hash，不支持 ID/模糊匹配。
+- `changed` 不保留旧目标引用（旧文档描述有误）。
+- 增量预览端点 `incremental/preview` **未实现**；当前无对应路由。
+
+## 重新翻译链路（已实现）
+- `entry_versions` 表记录历史译文版本（`task_id, idx, target, node_id, selected, created_at`）。
+- 路由：
+  - `POST /tasks/:id/retry-failed`：重置失败队列条目为 pending，失败台账 target 清空，保存旧译文为版本。
+  - `POST /tasks/:id/retranslate-marked`：对 `ledger.retranslate=1` 的词条重新翻译（保留 source）。
+  - `GET /tasks/:id/versions`（可选 `?managed=1`）：列出词条版本与当前译文。
+  - `POST /tasks/:id/versions/:versionId/select`：选择版本替换当前译文并清理其余版本。
+  - `POST /tasks/:id/versions/:idx/clear-selection`：清除版本选择。
+  - `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译。
+- `retranslate-marked` 仅处理已标记词条；未标记不会重译。
+
+## 崩溃恢复与延迟删除（server.ts runCleanup）
+- 启动时执行 `runCleanup`：
+  - 将状态为 `running` 的任务重置为 `pending`（崩溃恢复）。
+  - 清理孤儿文件：`data/tasks/`、`data/output/` 中无对应 DB 记录的 `.json`。
+  - 延迟删除：状态 `pending_delete` 且 `delete_after <= now` 的任务，删除 DB 记录与文件（含 `data/work/:id`）。
+- 定时每 5 分钟执行一次。
+- 删除任务：若 pending 且无已翻译词条 → 立即删除；否则导出 `data/output/:id.json`，标记 `pending_delete`，5 分钟后物理删除。
+
+## 限制与约束
+- 增量匹配仅 hash；无模糊/ID 匹配。
+- 重新翻译依赖 `entry_versions` 与 `retranslate` 标记，版本管理在 UI/手动调用。
+- 崩溃恢复仅重置 running→pending，不恢复中途批次；需重新运行任务。
 
 - 任务完成后可清理过程文件（queue/checkpoint/中间文件）。
 - 清理前 **必须生成已翻译文本**（最终输出文件）。
 - 删除任务时 **强制用户导出一份已翻译文件**（UI 弹窗确认 + 导出按钮），未导出不可删除。
 
-## 增量预览
+## 增量预览（未实现）
 
-UI 提供 `incremental/preview`：展示 toTranslate/reused/changed/removed 计数与样例。
+UI 设计提供 `incremental/preview`：展示 toTranslate/reused/changed/removed 计数与样例，但当前无对应路由，属于规划。

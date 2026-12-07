@@ -2,17 +2,24 @@
 
 ## 技术栈
 
-| 层 | 技术 |
-|---|---|
-| 语言 | TypeScript (Node.js 20+) |
-| Web 框架 | Fastify (API) + React/Vite (SPA) |
-| 存储 | better-sqlite3 (WAL) + FS |
-| 队列 | SQLite-backed queue |
-| 事件 | EventEmitter (in-proc) / 可插 Redis |
-| 日志 | pino (JSON) |
-| 测试 | vitest + supertest |
-| 部署 | PM2 / systemd / Docker |
-| 进程守护 | watchdog (Node) |
+| 层 | 技术 | 说明/限制 |
+|---|---|---|
+| 语言 | TypeScript (Node.js) | 运行时要求 **Node >=22.5**（使用 `node:sqlite`，`DatabaseSync`）；`package.json` 的 `engines.node` 仍写 `>=20`，属于声明不一致，以 `node:sqlite` 为准 |
+| Web 框架 | Fastify (API) | HTTP/WebSocket；无 `/api` 前缀（路由直接 `/tasks` 等） |
+| Web 前端 | 原生 HTML/JS (`web/index.html`, `web/app.js`) | **非** React/Vite；无 React/Vite 构建链；静态资源由 `/web/*` 提供 |
+| 存储 | `node:sqlite` (WAL) + 文件系统 | 非 better-sqlite3；数据库默认路径 `data/translate.sqlite` |
+| 队列 | SQLite-backed queue (`queue` 表) |  |
+| 事件 | EventEmitter (in-proc) / WebSocket 广播 | 无 Redis 适配 |
+| 日志 | pino (JSON) | `logger.ts` 使用 `pino.destination({ sync: true })`，同步写入；可能阻塞事件循环（技术债） |
+| 测试 | vitest | 无 supertest 依赖；测试目录 `tests/unit/*` |
+| 部署 | PM2 / systemd / Docker / watchdog (Node) |  |
+| 进程守护 | watchdog (Node) |  |
+
+### 限制与约束
+- 运行时必须 Node >=22.5（`node:sqlite`）；低于该版本无法启动。
+- Web 为原生 HTML/JS，无 React/Vite 构建链；不要假设存在 `src/frontend` 或 SPA 构建。
+- 存储引擎为 `node:sqlite`，不是 better-sqlite3；迁移/工具链需按 `DatabaseSync` API。
+- 日志为同步写入（`sync: true` + `appendFileSync` daemon.log），高并发下可能阻塞事件循环。
 
 ## 实施路线
 
@@ -26,7 +33,7 @@
 
 ## 确认记录（已确认）
 
-1. ✅ TypeScript + Fastify + React
+1. ✅ TypeScript + Fastify + 原生 HTML/JS Web UI（非 React/Vite）
 2. ✅ SQLite (WAL) 主存储，保留 JSONL 导出
 3. ✅ 本地模型默认关闭
 4. ✅ 付费节点优先级放低（免费节点跑通后再开始）

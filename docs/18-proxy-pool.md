@@ -1,6 +1,32 @@
 # 18 · 代理池与多 IP 调用
 
-## 背景
+## 实现状态（与代码对齐）
+
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| Clash 订阅 URL 导入 | ✅ 已实现 | `POST /proxy/import-url`，多订阅聚合去重 |
+| 本地 YAML 导入 | ✅ 已实现 | `POST /proxy/import` {yaml} |
+| 订阅刷新 | ✅ 已实现 | `POST /proxy/refresh` → `refreshAll()` |
+| 健康检查 | ✅ 已实现 | `POST /proxy/health`，5s 超时 ping |
+| 备选池 (maxActive) | ✅ 已实现 | 动态激活/裁剪，maxActive 可配（默认 10） |
+| 并行上限 maxParallel | ✅ 已实现 | 默认 3 |
+| 端点删除 | ✅ 已实现 | `POST /proxy/delete-endpoint` |
+| 激活切换 | ✅ 已实现 | `POST /proxy/set-active` |
+| 自动 ping | ✅ 已实现 | 每 2 分钟（仅代理启用时） |
+| 连续失败移除 | ✅ 已实现 | failCount ≥3 移除端点 |
+| 手动添加端点 | ❌ 未实现 | 无 host/port/credentials 输入端点 |
+| 凭据/认证 | ❌ 未实现 | 不支持 username/password；不加密存储 |
+| per-IP 令牌桶 | ❌ 未实现 | 无 per-IP 限流 |
+| 轮换策略配置 | ❌ 未实现 | 仅 pick() 按延迟 round-robin，无策略选择 |
+| 订阅定时刷新 | ❌ 未实现 | 无定时全量刷新；仅手动 refresh |
+| 审计记录代理使用 | ❌ 未实现 | 无 per-request 代理审计 |
+| UI 管理 | ⚠️ 部分 | API 存在，前端 `web/app.js` 需核对 |
+
+## 限制与约束
+- 代理池仅支持 Clash YAML 订阅与基础端点管理；无凭据、无 per-IP 限流、无轮换策略配置。
+- 健康检查使用 HTTP GET `http://host:port`，可能被代理服务器拒绝但不代表不可用。
+- 端点连续失败 3 次直接移除，无恢复探测/半开。
+- `maxActive` 默认 10，`maxParallel` 默认 3。
 
 免费节点（如 Google）按 IP 限流，单 IP 并发 ≤4。通过代理池轮换出口 IP，可提升总吞吐并降低封禁风险。支持 Clash 订阅链接导入代理列表。
 

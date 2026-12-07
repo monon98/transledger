@@ -1,10 +1,10 @@
 # 模块：Scheduler
 
-**职责**：节点路由与限流。
+**职责**：节点路由与限流（部分实现）。
 
-- `content-aware`：按 EntryKind 与 capabilities 选择。
-- `priority + fallback`：主节点失败依次 fallback。
-- `load-aware`：考虑负载与配额。
-- 限流：令牌桶/滑动窗口/信号量，节点级+全局级双层，可运行时调参。
-
-**测试**：integration/application/scheduler。
+- `content-aware`：按 EntryKind 与 capabilities 选择（adult 支持）。
+- `priority + fallback`：pickNode + failedSources 排除；无显式 fallback 链。
+- `load-aware`：❌ 未实现。
+- 限流：cooldown + failureCounts；**无令牌桶/滑动窗口**。
+- 熔断：cooldown only；无 HALF_OPEN。
+- 测试：`tests/unit/scheduler/scheduler.test.ts`。

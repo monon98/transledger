@@ -41,4 +41,11 @@
 - 配置驱动行为，无硬编码节点名。
 - 预留扩展点：本地/付费/新免费节点、新存储、新匹配器、新术语抽取器。
 
-详见 [02-architecture.md](02-architecture.md)。
+## 实现现状（与代码对齐）
+- 本地模型/付费节点：❌ 未实现（免费节点：google-free、google-internal、bing、bilibili、alibaba、lara、lingvanex、mymemory；local-llama/paid-api 默认关闭）。
+- 前端：原生 HTML/JS（`web/index.html` + `web/app.js`），非 React/Vite。
+- 存储：`node:sqlite`（同步 API），Node ≥22.5。
+- 术语聚类/规范化：✅ 已实现（DBSCAN + normalize）。
+- 跨任务术语共享：❌ 未实现（仅单任务 glossary）。
+- 增量匹配：基于 source hash 的 matcher（`src/application/incremental/matcher.ts`）。
+- 重译：✅ 已实现（entry_versions + retranslate 端点）。

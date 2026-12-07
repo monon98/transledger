@@ -50,7 +50,24 @@
 - priority+fallback：主节点失败依次 fallback。
 - load-aware：考虑负载与配额。
 
-## 8. 与节点管理关系
+## 实现状态（与代码对齐）
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| 节点排序（批处理/大字符/低失败率） | ✅ | `sortNodes` |
+| 批量组装 80% | ✅ | `assembleBatch` |
+| 冷却期（cooldown） | ✅ | `recordFailure` + `isCoolingDown` |
+| 失败源排除 | ✅ | `eligibleNodes` 过滤 failedSources |
+| 双层令牌桶 | ❌ | 未实现 |
+| 熔断 HALF_OPEN 探测 | ❌ | 仅 cooldown，无半开 |
+| 调试开关/卡点 | ❌ | 未实现 |
+| load-aware 路由 | ❌ | 未实现 |
+| 优先级/失败率排序可配置 | ⚠️ | 排序逻辑固定，无 UI/API 调参 |
+| MyMemory 配额禁用 12h | ❌ | 未实现 |
+
+## 限制与约束
+- 调度器无令牌桶/全局并发控制；节点并发由外部/节点自身限制。
+- 熔断仅为 cooldown，无 half-open/recovery probe。
+- 调试卡点未实现。
 
 - 调度器只读 NodeRegistry；配置变更热更新。
 - 排序规则、限流参数、熔断阈值均可通过 UI/API 调整。

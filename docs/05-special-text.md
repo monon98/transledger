@@ -16,17 +16,17 @@
 
 ## 非正常字符处理
 
-- 编码检测：UTF-8 解码；失败尝试 GBK/Shift-JIS 并记录；BOM 剥离。
-- 控制字符：剥离 `\x00-\x08, \x0B, \x0C, \x0E-\x1F`（保留 `\t\n\r`）。
+- 编码检测：仅 UTF-8 解码 + NFC 归一化；**未实现** GBK/Shift-JIS/BOM 编码检测与解码。BOM 剥离通过零宽字符正则间接处理（U+FEFF）。
+- 控制字符：移除所有 C0/C1 控制字符（U+0000-U+001F、U+007F-U+009F），**包括** tab/newline/CR（与旧文档"保留 \t \n \r"矛盾，以代码为准）。 `\x00-\x08, \x0B, \x0C, \x0E-\x1F`（保留 `\t\n\r`）。
 - 零宽字符：剥离 ZWSP/ZWNJ/ZWJ/BOM。
-- 异常 Unicode：NFC 归一化；记录不可解码字节到审计日志。
-- 超长无分隔：强制按 maxChars 切分。
+- 异常 Unicode：NFC 归一化；未记录不可解码字节到审计日志。
+- 超长无分隔：由调度器 assembleBatch 按 maxChars 80% 切分，非 normalizeText。
 - 空/空白文本：跳过，标记 skipped。
 
 ## 成人内容
 
 - 分类器：**可配置关键词列表**（包含常见成人词条），低成本。
-- 关键词来源：可选集成 GitHub 现有库（如 `obscenity`、`google-profanity-words`、`dsojevic/profanity-list`）作为基础词表，叠加自定义 adult 关键词；关键词可配置、可热更新。
+- 关键词来源：**未集成** GitHub 现有库；关键词由配置/术语流程提供，可配置、可热更新；建议排除模糊词。
 - **关键词精度**：排除模糊词（come/back/kill/hit 等），避免误判；关键词表数据驱动、可审计；Bilibili 等聊天型节点 `adult=false`（会改写敏感内容），成人内容路由到 capable 节点。
 - 路由：adult=true 节点优先；无可用节点时标记 `blocked_adult` 并跳过（不静默失败）。
 - 审计：记录分类结果与路由决策。
@@ -35,7 +35,12 @@
 
 - 翻译后比对占位符集合；缺失/多余 → QA 失败 → 自动修复或重翻。
 - **遮罩严格校验**：Keep-English token（`XNAME{n}X`）必须完整往返；位置式修复禁止；标记不匹配 → QA 失败 → 重翻。
-- **Passthrough 启发式**：仅术语表确认的词保留原文，不把任意大写词当作专有名词。
+
+## 限制与约束
+- 编码检测仅 UTF-8 + NFC；不支持 GBK/Shift-JIS/BOM 解码。
+- `normalizeText` 移除所有控制字符，包括 `\t`/`\n`/`\r`，会改变多行文本格式。
+- 成人内容分类为简单子串匹配，无外部关键词库集成；关键词需人工配置与审计。
+- 占位符/遮罩校验与 UTF-8 损坏防御在文档中有描述，具体实现见 `src/domain/translation/mask.ts` 与 `validate.ts`。
 - **UTF-8 损坏防御**：批量拼接可能切分多字节字符；保留解码校验 + per-entry fallback 三层防御。
 
 

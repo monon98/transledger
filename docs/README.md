@@ -25,7 +25,9 @@
 | [16-scheduler.md](16-scheduler.md) | 调度器核心逻辑 |
 | [17-lessons-from-old.md](17-lessons-from-old.md) | 旧版代码审视：经验与避坑点 |
 | [18-proxy-pool.md](18-proxy-pool.md) | 代理池与多 IP 调用 |
-| [04-modules/](04-modules/) | 模块职责明细 |
+| [20-performance.md](20-performance.md) | 性能与压测 |
+| [21-duckdb.md](21-duckdb.md) | DuckDB/Parquet 离线分析 |
+| [22-term-extraction.md](22-term-extraction.md) | 术语抽取流程与逻辑架构 |
 
 ## 模块明细
 

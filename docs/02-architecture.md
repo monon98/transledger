@@ -5,7 +5,7 @@
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │  L5  Presentation / Control Plane                            │
-│  Web UI (SPA)  ·  REST/WS API  ·  CLI  ·  Scheduler (cron)    │
+│  Web UI (native HTML/JS)  ·  REST/WS API  ·  CLI  ·  Scheduler (cron)    │
 ├──────────────────────────────────────────────────────────────┤
 │  L4  Application / Orchestration                              │
 │  TaskService · PipelineOrchestrator · IncrementalMatcher       │
@@ -47,7 +47,7 @@
 ```mermaid
 flowchart TB
   subgraph L5[Presentation / Control Plane]
-    WEB[Web UI SPA]
+    WEB[Web UI native HTML/JS]
     API[REST/WS API]
     CLI[CLI]
     CRON[Scheduler]
@@ -136,7 +136,12 @@ flowchart TB
   Fallback --> Result
 ```
 
-详见 [04-modules/](04-modules/)。
+- Web UI：原生 HTML/JS（`web/index.html` + `web/app.js`），非 SPA 框架。
+- QualityGate / AutoRepair：❌ 未实现（翻译流程图中 H/J 为设计目标）。
+- 术语抽取器：N-gram + DBSCAN 聚类；无 LLM 抽取。
+- EventBus：in-process（无 Redis）。
+- NodeRegistry：内存列表，持久化在 nodes 表但无健康检查/熔断。
+- Matcher：内容哈希（exact），无模糊匹配。
 
 ## 实现约定（避坑）
 
