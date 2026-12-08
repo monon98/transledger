@@ -39,7 +39,7 @@
           <li><b>术语管理</b>：跳转到术语管理，按该任务过滤。</li>
           <li><b>检查翻译管理</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
           <li><b>进度列</b>：直接显示 已完成/总数。</li>
-          <li><b>Profile 列</b>：任务所属配置档案（默认 default），一般无需关注。</li>
+          <li><b>Profile</b>：默认隐藏（内部字段），避免干扰。</li>
           <li><b>下载</b>：将已翻译词条导出为 JSON 文件下载。</li>
         </ul>
       </details>
@@ -61,7 +61,7 @@
           <b>基于已翻译文本继续翻译：</b>在「基于任务」中选择一个已有任务，系统将复用该任务的已翻译词条，仅翻译增量部分。
         </p>
       </div>
-      <table><thead><tr><th>ID</th><th>Profile</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
       <div id="tasksPager" style="margin-top:6px;"></div>
     </section>
   </div>
@@ -144,14 +144,21 @@
         <summary>日志操作说明</summary>
         <ul style="line-height:1.7;margin:6px 0 0 18px;">
           <li><b>手动刷新</b>：点击“手动刷新”更新日志，不自动轮询。</li>
-          <li><b>按日查询</b>：选择日期后点击“按日查询”，仅显示该日日志。</li>
-          <li><b>保留期</b>：默认 30 天，可在产物管理页或设置中配置。</li>
+          <li><b>日期筛选</b>：默认当天，可切换日期自动查询。</li>
+          <li><b>分页大小</b>：可选择 20/50/100。</li>
+          <li><b>保留期</b>：默认 30 天，可在本页配置。</li>
         </ul>
       </details>
       <div class="row">
         <label>日期 <input type="date" id="logDate"/></label>
         <button id="logRefreshBtn">手动刷新</button>
-        <button id="logLoadBtn">按日查询</button>
+        <label style="margin-left:12px;">分页大小
+          <select id="logPageSize">
+            <option value="20">20</option>
+            <option value="50" selected>50</option>
+            <option value="100">100</option>
+          </select>
+        </label>
         <label style="margin-left:12px;">日志保留期(天) <input type="number" id="logRetentionDays" min="1" value="30" style="width:60px;"/></label>
         <button id="logRetentionSaveBtn">保存日志保留期</button>
       </div>
@@ -181,11 +188,7 @@
         <button id="proxySaveSettingsBtn" style="margin-left:12px;">保存</button>
       </div>
 
-      <div class="row" style="margin-top:8px;">
-        <a href="#proxy-nav-subs">订阅链接池</a>
-        <a href="#proxy-nav-cand">备选池</a>
-        <a href="#proxy-nav-full">全池</a>
-      </div>
+
 
       <details open id="proxy-nav-subs" style="margin-top:12px;">
         <summary><h3 style="display:inline;margin:0;">订阅链接池</h3></summary>
@@ -197,7 +200,8 @@
       <div class="row" style="margin-top:6px;">
         <label><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新订阅链接池</label>
         <label style="margin-left:8px;">间隔(分钟) <input type="number" id="proxyRefreshIntervalMin" min="1" value="60" style="width:60px;"/></label>
-        <span style="margin-left:8px;font-size:12px;color:#666;">说明：自动刷新仅针对订阅链接池，按间隔重新拉取订阅并更新全池/备选池。</span>
+        <button id="proxyAutoRefreshSaveBtn" style="margin-left:8px;">保存自动刷新</button>
+        <span style="margin-left:8px;font-size:12px;color:#666;">说明：自动刷新仅针对订阅链接池，按间隔重新拉取订阅并更新全池/备选池；与代理启用开关独立。</span>
       </div>
       <table style="margin-top:8px;"><thead><tr><th>URL</th><th>端点数</th><th>激活数</th><th>失败次数</th><th>上次刷新</th><th>状态</th><th>操作</th></tr></thead><tbody id="subsBody"></tbody></table>
       <div id="subsPager" style="margin-top:6px;"></div>

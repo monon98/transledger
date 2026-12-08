@@ -3,9 +3,11 @@ const routes = ['tasks','terms','review','retranslate','artifacts','nodes','prox
 let termScopeFilter = 'all';
 const PAGE_SIZE = 10;
 const pageState = { tasks:1, terms:1, review:1, retranslate:1, nodes:1, subs:1, cand:1, full:1, artifacts:1, logs:1 };
+let logsPageSize = 50;
 let proxyEditing = false;
-function pager(id, total, page, onChange) {
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+function pager(id, total, page, onChange, size) {
+  const ps = size || PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(total / ps));
   const el = document.getElementById(id);
   if (!el) return;
   el.innerHTML = '第 ' + page + '/' + pages + ' 页 ' +
@@ -14,6 +16,18 @@ function pager(id, total, page, onChange) {
   el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     onChange(b.dataset.p === 'next' ? page + 1 : page - 1);
   }));
+}
+function formatBytes(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v < 0) return '-';
+  if (v < 1024) return v + ' B';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+  return (v / (1024 * 1024)).toFixed(2) + ' MB';
+}
+function todayStr() {
+  const d = new Date();
+  const pad = (x) => String(x).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
 
 function currentRoute() {
@@ -120,13 +134,20 @@ async function loadTasks() {
   const tasks = await api('/tasks').catch(() => []);
   const tbody = document.getElementById('tasksBody');
   tbody.innerHTML = '';
+  const allTasksRaw = Array.isArray(tasks) ? tasks : [];
+  const seen = new Set();
+  const allTasks = allTasksRaw.filter(t => {
+    const id = String(t?.id ?? '');
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
   const baseSel = document.getElementById('newTaskBase');
   if (baseSel) {
     const cur = baseSel.value;
-    baseSel.innerHTML = '<option value="">无</option>' + (Array.isArray(tasks) ? tasks : []).map(t => `<option value="${t.id}">任务 ${t.id}</option>`).join('');
+    baseSel.innerHTML = '<option value="">无</option>' + allTasks.map(t => `<option value="${t.id}">任务 ${t.id}</option>`).join('');
     if (cur) baseSel.value = cur;
   }
-  const allTasks = Array.isArray(tasks) ? tasks : [];
   const pg = pageState.tasks;
   const start = (pg - 1) * PAGE_SIZE;
   const pageTasks = allTasks.slice(start, start + PAGE_SIZE);
@@ -134,7 +155,7 @@ async function loadTasks() {
     const tr = document.createElement('tr');
     const running = t.status === 'running';
     tr.innerHTML = `
-      <td>${esc(t.name || t.id)}</td><td>${t.id}</td><td>${t.profile}</td><td>${statusZh(t.status)}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>${esc(t.name || t.id)}</td><td>${statusZh(t.status)}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
         <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
         <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
@@ -352,15 +373,17 @@ async function loadAudit() {
 }
 
 async function loadLogs() {
-  const date = document.getElementById('logDate')?.value || '';
+  const dateInput = document.getElementById('logDate');
+  if (dateInput && !dateInput.value) dateInput.value = todayStr();
+  const date = dateInput?.value || '';
   const page = pageState.logs;
-  const pageSize = PAGE_SIZE;
+  const pageSize = logsPageSize;
   const offset = (page - 1) * pageSize;
   const url = '/logs?limit=' + pageSize + '&offset=' + offset + (date ? '&date=' + encodeURIComponent(date) : '');
   const data = await api(url).catch(() => ({ lines: [], total: 0 }));
   const lines = Array.isArray(data.lines) ? data.lines : (Array.isArray(data) ? data : []);
   document.getElementById('logTail').textContent = lines.join('\n');
-  pager('logsPager', (data.total ?? lines.length), page, (p) => { pageState.logs = p; loadLogs(); });
+  pager('logsPager', (data.total ?? lines.length), page, (p) => { pageState.logs = p; loadLogs(); }, pageSize);
 }
 
 function epStatus(e) {
@@ -482,8 +505,15 @@ async function loadProxy() {
     loadProxy();
   }));
 
-  const configIds = ['proxyToggle','proxyMaxParallel','proxyMaxActive','proxyMaxProxyRetries','proxyRefreshIntervalMin','proxyPingIntervalMs','pingDegradedThreshold','pingUnhealthyThreshold','pingRemoveThreshold','subscriptionFailRemoveThreshold','proxyAutoRefresh'];
+  // proxyToggle / autoRefresh / refreshInterval are independent controls (not gated by edit mode)
+  const configIds = ['proxyMaxParallel','proxyMaxActive','proxyMaxProxyRetries','proxyPingIntervalMs','pingDegradedThreshold','pingUnhealthyThreshold','pingRemoveThreshold','subscriptionFailRemoveThreshold'];
   configIds.forEach(id => { const el = document.getElementById(id); if (el) el.disabled = !proxyEditing; });
+  const autoEl = document.getElementById('proxyAutoRefresh');
+  const autoMin = document.getElementById('proxyRefreshIntervalMin');
+  if (autoEl) autoEl.disabled = false;
+  if (autoMin) autoMin.disabled = false;
+  const toggleEl = document.getElementById('proxyToggle');
+  if (toggleEl) toggleEl.disabled = false;
   const candCount = endpoints.filter(e => e.active).length;
   document.getElementById('proxyStatus').textContent = `全池 ${endpoints.length} · 备选(激活) ${candCount}` + (p.enabled ? ' · 已启用' : '') + ` · 订阅 ${subs.length}`;
 }
@@ -521,14 +551,27 @@ document.getElementById('proxyRefreshBtn').addEventListener('click', async () =>
 let autoRefreshTimer = null;
 function startAutoRefresh() {
   if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
-  if (document.getElementById('proxyAutoRefresh').checked) {
+  const autoEl = document.getElementById('proxyAutoRefresh');
+  if (autoEl && autoEl.checked) {
     const mins = Number(document.getElementById('proxyRefreshIntervalMin').value) || 60;
     const ms = Math.max(60000, mins * 60 * 1000);
-    autoRefreshTimer = setInterval(() => { document.getElementById('proxyRefreshBtn').click(); }, ms);
+    autoRefreshTimer = setInterval(() => { const b = document.getElementById('proxyRefreshBtn'); if (b) b.click(); }, ms);
   }
 }
-document.getElementById('proxyAutoRefresh').addEventListener('change', startAutoRefresh);
-document.getElementById('proxyRefreshIntervalMin').addEventListener('change', startAutoRefresh);
+const _autoRefresh = document.getElementById('proxyAutoRefresh');
+if (_autoRefresh) _autoRefresh.addEventListener('change', startAutoRefresh);
+const _autoRefreshMin = document.getElementById('proxyRefreshIntervalMin');
+if (_autoRefreshMin) _autoRefreshMin.addEventListener('change', startAutoRefresh);
+const _autoRefreshSave = document.getElementById('proxyAutoRefreshSaveBtn');
+if (_autoRefreshSave) _autoRefreshSave.addEventListener('click', async () => {
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 60) * 60 * 1000);
+  try {
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs }) });
+    if (r.error) throw new Error(r.error);
+    showToast('自动刷新设置已保存', 'ok');
+  } catch (e) { showToast('保存失败：' + e.message, 'error'); }
+  startAutoRefresh();
+});
 
 document.getElementById('proxyToggle').addEventListener('change', async (e) => {
   const status = document.getElementById('proxyStatus');
@@ -675,9 +718,14 @@ async function loadRetranslate(taskId) {
   });
   if (cur) sel.value = cur;
   const tid = sel.value;
-  // 服务端过滤：仅返回需重译或已有重译版本（>=2）的词条
-  const data = tid ? await api('/tasks/' + encodeURIComponent(tid) + '/versions?managed=1').catch(() => ({ entries: [] })) : { entries: [] };
-  const entries = (Array.isArray(data.entries) ? data.entries : []).filter(e => Array.isArray(e.versions) && e.versions.length >= 2);
+  // F1: 展示“需重译或已有重译版本”的词条（含已重译）
+  const data = tid ? await api('/tasks/' + encodeURIComponent(tid) + '/versions').catch(() => ({ entries: [] })) : { entries: [] };
+  const entries = (Array.isArray(data.entries) ? data.entries : []).filter(e => {
+    const hasVersions = Array.isArray(e.versions) && e.versions.length >= 2;
+    const needs = !!e.retranslate && !e.retranslated;
+    const done = !!e.retranslated;
+    return hasVersions || needs || done;
+  });
   const tbody = document.getElementById('rtBody');
   tbody.innerHTML = '';
   const pg = pageState.retranslate;
@@ -698,9 +746,11 @@ async function loadRetranslate(taskId) {
            <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#fef2f2;padding:4px;border-radius:4px;">${firstVer.target || '-'}</div>
            <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#f0fdf4;padding:4px;border-radius:4px;">${latestVer.target || '-'}</div>
          </div></details>` : '';
+    const st = reviewStatusOf({ ok: !!e.currentTarget, target: e.currentTarget, retranslate: e.retranslate, retranslated: e.retranslated, failed: false, error: null });
+    const statusLabel = reviewStatusZh(st);
     const rtBadge = (e.retranslate && !e.retranslated) ? ' <span style="color:#dc2626;font-size:11px;">[需重译]</span>' : '';
     const redBadge = e.retranslated ? ' <span style="color:#16a34a;font-size:11px;">[已重译]</span>' : '';
-    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')}${rtBadge}${redBadge}</td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
+    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')}${rtBadge}${redBadge} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
       <td>
         <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;" ${e.retranslate ? 'disabled' : ''}>需重译</button>
         <span style="font-size:11px;color:#999;" title="选择版本后自动替换当前译文并删除其他版本">选择即应用</span>
@@ -759,9 +809,11 @@ async function loadArtifacts() {
   tbody.innerHTML = '';
   items.forEach(a => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${esc(a.id)}</td><td>${esc(a.taskId || '-')}</td><td>${esc(a.fileName)}</td><td>${a.sizeBytes ?? 0}</td><td>${a.createdAt ? new Date(a.createdAt).toLocaleString() : '-'}</td><td>${a.expiresAt ? new Date(a.expiresAt).toLocaleString() : '-'}</td>
+    const sizeText = formatBytes(a.sizeBytes);
+    const downloadHref = a.downloadUrl || ('/artifacts/' + encodeURIComponent(a.id) + '/download');
+    tr.innerHTML = `<td>${esc(a.id)}</td><td>${esc(a.taskId || '-')}</td><td>${esc(a.fileName)}</td><td>${esc(sizeText)}</td><td>${a.createdAt ? new Date(a.createdAt).toLocaleString() : '-'}</td><td>${a.expiresAt ? new Date(a.expiresAt).toLocaleString() : '-'}</td>
       <td>
-        <a href="${a.downloadUrl}" target="_blank">下载</a>
+        <a href="${downloadHref}" download="${esc(a.fileName || 'artifact')}">下载</a>
         <button data-action="delete-artifact" data-id="${esc(a.id)}">删除</button>
       </td>`;
     tbody.appendChild(tr);
@@ -924,6 +976,14 @@ if (_logRefresh) _logRefresh.addEventListener('click', async () => {
 });
 const _logLoad = document.getElementById('logLoadBtn');
 if (_logLoad) _logLoad.addEventListener('click', () => { pageState.logs = 1; loadLogs(); });
+const _logDate = document.getElementById('logDate');
+if (_logDate) _logDate.addEventListener('change', () => { pageState.logs = 1; loadLogs(); });
+const _logPageSize = document.getElementById('logPageSize');
+if (_logPageSize) _logPageSize.addEventListener('change', () => {
+  logsPageSize = Number(_logPageSize.value) || 50;
+  pageState.logs = 1;
+  loadLogs();
+});
 
 // WebSocket 实时推送：接收 progress 消息并刷新视图
 try {

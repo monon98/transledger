@@ -574,9 +574,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         selectedTarget: selected ? selected.target : r.target,
       };
     });
-    // 重译词条管理：仅返回已有重译版本（>=2）的词条
+    // 重译词条管理：展示已有重译版本（>=2）或已完成/标记需重译的词条，避免重译完成后消失
     if (managed) {
-      entries = entries.filter((e: any) => Array.isArray(e.versions) && e.versions.length >= 2);
+      entries = entries.filter((e: any) => (Array.isArray(e.versions) && e.versions.length >= 2) || e.retranslated || e.retranslate);
     }
     return { entries };
   });
@@ -609,7 +609,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           versions: vs,
         };
       })
-      .filter((e: any) => e.versionCount >= 2);
+      .filter((e: any) => e.versionCount >= 2 || e.retranslated || e.retranslate);
     return { entries };
   });
 
@@ -739,6 +739,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
             .run(c.term, c.kind, __et, id, 0, c.count, Date.now(), c.normalizedKey);
         }
+        // 任务术语派生：从全局术语库派生术语到当前任务，不强制全局与词条关联
+        try {
+          const globalTerms = storage.db.prepare("SELECT term, kind, target, normalized_key FROM glossary WHERE (task_id IS NULL OR task_id='')").all() as any[];
+          for (const gt of globalTerms) {
+            storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
+              .run(gt.term, gt.kind, gt.target, id, 0, 1, Date.now(), gt.normalized_key);
+          }
+        } catch {}
         log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
       } catch (e: any) {
         log.warn({ taskId: id, error: String(e?.message ?? e) }, 'term extraction failed');
@@ -949,10 +957,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             if (!isRetranslation) {
               try {
                 const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
-                const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
-                const { checkTermGate } = await import('../../application/term/term-service.js');
-                const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
-                if (!gate.ok) { retranslate = true; retranslateReason = 'term'; }
+                if (rows.length > 0) {
+                  const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
+                  const { checkTermGate } = await import('../../application/term/term-service.js');
+                  const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
+                  if (!gate.ok) { retranslate = true; retranslateReason = 'term'; }
+                }
               } catch {}
               try {
                 const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
@@ -1383,7 +1393,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const fs = await import('node:fs');
     if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
     const buf = fs.readFileSync(fp);
-    reply.header('Content-Type', 'application/octet-stream');
+     const ext = String(fileName).toLowerCase().split('.').pop() || '';
+     const contentType = ext === 'json' ? 'application/json; charset=utf-8' : ext === 'txt' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
+     reply.header('Content-Type', contentType);
     reply.header('Content-Disposition', `attachment; filename="${fileName}"`);
     return buf;
   });
