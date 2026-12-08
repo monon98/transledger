@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS proxy_endpoints (
   last_success_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS proxy_subscriptions (
+  id TEXT,
   url TEXT PRIMARY KEY,
   fail_count INTEGER NOT NULL DEFAULT 0,
   last_refresh_at INTEGER NOT NULL DEFAULT 0,
@@ -226,6 +227,7 @@ export function createStorage(dbPath: string): Storage {
     for (const col of ["fail_count INTEGER NOT NULL DEFAULT 0", "last_refresh_at INTEGER NOT NULL DEFAULT 0", "last_error TEXT", "status TEXT NOT NULL DEFAULT 'active'", "removed_at INTEGER"]) {
       try { db.exec(`ALTER TABLE proxy_subscriptions ADD COLUMN ${col}`); } catch {}
     }
+    try { db.exec('ALTER TABLE proxy_subscriptions ADD COLUMN id TEXT'); } catch {}
     try { db.exec('ALTER TABLE nodes ADD COLUMN last_failure_type TEXT'); } catch {}
     try { db.exec('ALTER TABLE tasks ADD COLUMN name TEXT'); } catch {}
     try { db.exec('ALTER TABLE tasks ADD COLUMN display_name TEXT'); } catch {}

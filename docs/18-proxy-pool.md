@@ -6,9 +6,9 @@
 |---|---|---|
 | Clash 订阅 URL 导入 | ✅ 已实现 | `POST /proxy/import-url`，多订阅聚合，按 `(host,port,protocol)` 去重 |
 | 本地 YAML 导入 | ✅ 已实现 | `POST /proxy/import` `{yaml, subscriptionUrl?}` |
-| 订阅刷新（全部/单个） | ✅ 已实现 | `POST /proxy/refresh`（无 body 全部 / `{url}` 单个）、`POST /proxy/refresh-subscription` |
+| 订阅刷新（全部/单个） | ✅ 已实现 | `POST /proxy/refresh`（无 body 全部 / `{url}` 单个）、`POST /proxy/refresh-subscription`；订阅以生成 ID 匹配 |
 | 订阅定时刷新 | ✅ 已实现 | 后端 `setInterval` 按 `refreshIntervalMs`，仅代理启用时；前端可配置自动刷新 |
-| 订阅元数据与计数 | ✅ 已实现 | `failCount/lastRefreshAt/lastError/status/removedAt`；计数派生 `upstreamSubscription===url` |
+| 订阅元数据与计数 | ✅ 已实现 | `failCount/lastRefreshAt/lastError/status/removedAt`；订阅使用生成 ID 匹配，计数派生 `upstreamSubscription===id`（旧数据按 URL 迁移） |
 | 删除订阅保留代理 | ✅ 已实现 | `POST /proxy/remove-subscription`；端点 `upstreamSubscription` 置 `null`，不删端点 |
 | 刷新去重保留状态 | ✅ 已实现 | 已存在端点保留 `healthy/latency/pingFailCount/priority/active`，仅空上游时回填 |
 | 订阅刷新失败自动移除+日志 | ✅ 已实现 | `failCount ≥ subscriptionFailRemove`（默认 3）移除订阅、端点置无上游、审计 + daemon.log |
@@ -63,10 +63,10 @@
 - 内存 `endpoints/subscriptions/settings` 为运行时缓存；所有变更写穿落库（`saveProxy()`）。
 - 启动从 DB 恢复端点（含新字段）、订阅（含元数据）、设置；缺失列通过 ALTER 补齐；兼容旧 `proxy.json` 一次性迁移。
 - 全池：`endpoints` 数组即全池；`active=true` 子集为候选池；不丢失任何端点。
-- 计数：订阅计数由 `endpoints.filter(e => e.upstreamSubscription === url)` 派生。
+- 计数：订阅计数由 `endpoints.filter(e => e.upstreamSubscription === id)` 派生（兼容旧 URL 数据）。
 
 ### 4. Ping 降级与移除
-- 候选池 ping：对 `active=true` 端点 ping（5s 超时）。
+- 候选池 ping：对 `active=true` 端点 ping（5s 超时）；健康检查按备选池延迟排序，不足时从全池补充。
   - 成功：`healthy=true`、`latency=ms`、`pingFailCount=0`、`priority=100`、`lastSuccessAt=now`。
   - 失败：`pingFailCount++`、`priority=max(0,priority-20)`、`latency=-1`；≥degraded 移出候选池；≥unhealthy 标记不健康；≥remove 执行兜底 ping。
 - 候选池补齐：`active` 数 < `maxActive` 时按 `priority desc, pingFailCount asc, latency asc` 选取非 active 端点 ping 测试；成功激活并重置；失败按上述降级，可能移除。

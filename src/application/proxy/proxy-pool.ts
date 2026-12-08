@@ -3,6 +3,7 @@
  */
 
 import { parse } from 'yaml';
+import { randomUUID } from 'node:crypto';
 
 export interface ProxyEndpoint {
   id: string;
@@ -21,6 +22,7 @@ export interface ProxyEndpoint {
 }
 
 export interface ProxySubscription {
+  id: string;
   url: string;
   failCount: number;
   lastRefreshAt: number;
@@ -51,8 +53,8 @@ export interface ProxyPool {
   removedEndpoints: string[];
   importFromClashYaml(yamlText: string, upstreamSubscription?: string | null): number;
   importFromUrl(url: string): Promise<number>;
-  addSubscription(url: string): void;
-  removeSubscription(url: string): void;
+  addSubscription(url: string, id?: string): void;
+  removeSubscription(id: string): void;
   refreshAll(): Promise<number>;
   refreshSubscription(url: string): Promise<number>;
   healthCheck(): Promise<void>;
@@ -107,22 +109,26 @@ export function createProxyPool(
   const activeCountFn = () => endpoints.filter(e => e.active).length;
 
   const findSub = (url: string) => subscriptions.find(s => s.url === url);
+  const findSubById = (id: string) => subscriptions.find(s => s.id === id);
 
-  const addSubscriptionFn = (url: string) => {
+  const addSubscriptionFn = (url: string, id?: string) => {
     if (!findSub(url)) {
-      subscriptions.push({ url, failCount: 0, lastRefreshAt: 0, lastError: null, status: 'active', removedAt: null });
+      subscriptions.push({ id: id ?? randomUUID(), url, failCount: 0, lastRefreshAt: 0, lastError: null, status: 'active', removedAt: null });
     } else {
       const s = findSub(url)!;
       s.status = 'active';
       s.removedAt = null;
+      if (id) s.id = id;
     }
   };
 
-  const removeSubscriptionFn = (url: string) => {
-    const idx = subscriptions.findIndex(s => s.url === url);
+  const removeSubscriptionFn = (idOrUrl: string) => {
+    const idx = subscriptions.findIndex(s => s.id === idOrUrl || s.url === idOrUrl);
+    const sub = idx >= 0 ? subscriptions[idx] : null;
+    const sid = sub ? sub.id : idOrUrl;
     if (idx >= 0) subscriptions.splice(idx, 1);
     for (const e of endpoints) {
-      if (e.upstreamSubscription === url) e.upstreamSubscription = null;
+      if (e.upstreamSubscription === sid || e.upstreamSubscription === idOrUrl) e.upstreamSubscription = null;
     }
   };
 
@@ -225,11 +231,11 @@ export function createProxyPool(
       const pool = endpoints
         .filter(e => !e.active && !testedThisCall.has(e.id))
         .sort((a, b) => {
-          if (a.priority !== b.priority) return b.priority - a.priority;
-          if (a.pingFailCount !== b.pingFailCount) return a.pingFailCount - b.pingFailCount;
           const la = a.latency < 0 ? 99999 : a.latency;
           const lb = b.latency < 0 ? 99999 : b.latency;
-          return la - lb;
+          if (la !== lb) return la - lb;
+          if (a.priority !== b.priority) return b.priority - a.priority;
+          return a.pingFailCount - b.pingFailCount;
         })
         .slice(0, need);
       if (pool.length === 0) break;
@@ -360,12 +366,13 @@ export function createProxyPool(
     },
     async importFromUrl(url: string): Promise<number> {
       const text = await fetchText(url);
-      const n = importYaml(text, url);
       addSubscriptionFn(url);
+      const sub = subscriptions.find(s => s.url === url);
+      const n = importYaml(text, sub?.id ?? url);
       return n;
     },
-    addSubscription(url: string) { addSubscriptionFn(url); },
-    removeSubscription(url: string) { removeSubscriptionFn(url); },
+    addSubscription(url: string, id?: string) { addSubscriptionFn(url, id); },
+    removeSubscription(id: string) { removeSubscriptionFn(id); },
     async refreshAll(): Promise<number> { return refreshAllFn(); },
     async refreshSubscription(url: string): Promise<number> { return refreshSubscriptionFn(url); },
     async healthCheck(): Promise<void> { await healthCheckFn(); },

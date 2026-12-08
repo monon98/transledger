@@ -102,14 +102,21 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     proxyPool.maxActive = proxyPool.maxActive;
     const subs = storage.db.prepare('SELECT * FROM proxy_subscriptions').all() as any[];
     for (const s of subs) {
-      proxyPool.addSubscription(s.url);
+      proxyPool.addSubscription(s.url, s.id ?? undefined);
       const sub = proxyPool.subscriptions.find(x => x.url === s.url);
       if (sub) {
+        if (s.id) sub.id = s.id;
         sub.failCount = s.fail_count ?? 0;
         sub.lastRefreshAt = s.last_refresh_at ?? 0;
         sub.lastError = s.last_error ?? null;
         sub.status = s.status ?? 'active';
         sub.removedAt = s.removed_at ?? null;
+      }
+    }
+    for (const e of proxyPool.endpoints) {
+      if (e.upstreamSubscription) {
+        const sub = proxyPool.subscriptions.find(x => x.url === e.upstreamSubscription || x.id === e.upstreamSubscription);
+        if (sub) e.upstreamSubscription = sub.id;
       }
     }
     // 一次性迁移：旧 proxy.json → 数据库
@@ -133,8 +140,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       db.exec('DELETE FROM proxy_endpoints; DELETE FROM proxy_subscriptions; DELETE FROM proxy_settings;');
       const insEp = db.prepare('INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active,upstream_subscription,ping_fail_count,priority,last_success_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
       for (const e of proxyPool.endpoints) insEp.run(e.id, e.host, e.port, e.protocol, e.healthy ? 1 : 0, e.latency, e.lastCheck, e.failCount, e.active ? 1 : 0, e.upstreamSubscription, e.pingFailCount, e.priority, e.lastSuccessAt);
-      const insSub = db.prepare('INSERT INTO proxy_subscriptions (url,fail_count,last_refresh_at,last_error,status,removed_at) VALUES (?,?,?,?,?,?)');
-      for (const s of proxyPool.subscriptions) insSub.run(s.url, s.failCount, s.lastRefreshAt, s.lastError, s.status, s.removedAt);
+      const insSub = db.prepare('INSERT INTO proxy_subscriptions (id,url,fail_count,last_refresh_at,last_error,status,removed_at) VALUES (?,?,?,?,?,?,?)');
+      for (const s of proxyPool.subscriptions) insSub.run(s.id, s.url, s.failCount, s.lastRefreshAt, s.lastError, s.status, s.removedAt);
       const settings: [string,string][] = [
         ['enabled', proxyPool.enabled ? '1' : '0'],
         ['max_parallel', String(proxyPool.maxParallel)],
@@ -205,8 +212,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return n;
   };
   const sortSubs = (subs: any[]) => subs.map((s: any) => ({
+    id: s.id,
     url: s.url,
-    endpointCount: proxyPool.endpoints.filter(e => e.upstreamSubscription === s.url).length,
+    endpointCount: proxyPool.endpoints.filter(e => e.upstreamSubscription === s.id).length,
     failCount: s.failCount,
     lastRefreshAt: s.lastRefreshAt,
     lastError: s.lastError,
@@ -260,11 +268,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.post('/proxy/import', async (req: any) => {
     const body = req.body as any;
     const subUrl = body?.subscriptionUrl ?? null;
-    const n = proxyPool.importFromClashYaml(body?.yaml ?? '', subUrl);
     if (subUrl) proxyPool.addSubscription(subUrl);
+    const sub = subUrl ? proxyPool.subscriptions.find((s: any) => s.url === subUrl) : null;
+    const n = proxyPool.importFromClashYaml(body?.yaml ?? '', sub?.id ?? subUrl);
     saveProxy();
     proxyLog(`imported ${n} endpoints from YAML (total ${proxyPool.endpoints.length})`);
-    return { imported: n, total: proxyPool.endpoints.length, subscription: subUrl ? { url: subUrl, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === subUrl).length } : null };
+    return { imported: n, total: proxyPool.endpoints.length, subscription: subUrl ? { id: sub?.id ?? null, url: subUrl, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === (sub?.id ?? subUrl)).length } : null };
   });
   app.post('/proxy/import-url', async (req: any) => {
     const body = req.body as any;
@@ -274,7 +283,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const n = await fetchSubscription(url);
       proxyLog(`imported ${n} endpoints from URL ${url} (total ${proxyPool.endpoints.length})`);
       const sub = proxyPool.subscriptions.find((s: any) => s.url === url);
-      return { imported: n, updated: Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url).length - n), total: proxyPool.endpoints.length, subscription: sub ? { url: sub.url, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url).length, failCount: sub.failCount, lastRefreshAt: sub.lastRefreshAt, lastError: sub.lastError, status: sub.status } : null };
+      const sid = sub?.id ?? url;
+      return { imported: n, updated: Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === sid).length - n), total: proxyPool.endpoints.length, subscription: sub ? { id: sub.id, url: sub.url, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === sid).length, failCount: sub.failCount, lastRefreshAt: sub.lastRefreshAt, lastError: sub.lastError, status: sub.status } : null };
     } catch (e: any) {
       proxyLog(`import-url failed: ${e?.message ?? e}`);
       return { error: String(e?.message ?? e) };
@@ -284,10 +294,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const body = req.body as any;
     const url = body?.url;
     if (!url) return { error: 'url required' };
-    const affectedEndpointsList = proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url);
+    const __sub = proxyPool.subscriptions.find((s: any) => s.url === url || s.id === url);
+    const __sid = __sub?.id ?? url;
+    const affectedEndpointsList = proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === __sid);
     const affected = affectedEndpointsList.length;
     const removeEndpoints = !!body?.removeEndpoints;
-    proxyPool.removeSubscription(url);
+    proxyPool.removeSubscription(__sid);
     if (removeEndpoints) {
       for (const e of affectedEndpointsList) proxyPool.deleteEndpoint(e.id);
     }
@@ -316,8 +328,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const meta = beforeMeta.get(u) ?? {};
         try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: (meta as any).failCount ?? null, lastError: (meta as any).lastError ?? null, lastRefreshAt: (meta as any).lastRefreshAt ?? null, status: (meta as any).status ?? null })) } catch {}
       }
+      const __sub = url ? proxyPool.subscriptions.find((s: any) => s.url === url || s.id === url) : null;
+      const __sid = __sub?.id ?? url;
       const updated = url
-        ? Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === url).length - imported)
+        ? Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === __sid).length - imported)
         : Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription !== null).length - imported);
       saveProxy();
       proxyLog(`refreshed ${url ?? 'all'}: imported ${imported} (total ${proxyPool.endpoints.length})`);

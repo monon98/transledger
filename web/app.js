@@ -101,6 +101,21 @@ function failureTypeZh(err) {
   if (s.startsWith('unknown')) return '未知错误';
   return s.length > 40 ? s.slice(0, 40) + '…' : s;
 }
+function reviewStatusOf(r) {
+  const failed = !!r.failed || (!!r.error && String(r.error).trim() !== '');
+  const retranslated = !!r.retranslated;
+  const needsRetranslate = !!r.retranslate && !retranslated;
+  const completed = !!r.ok && !!r.target && !failed;
+  if (failed) return 'failed';
+  if (retranslated) return 'retranslated';
+  if (needsRetranslate) return 'needs_retranslate';
+  if (completed) return 'completed';
+  return 'untranslated';
+}
+function reviewStatusZh(status) {
+  const m = { untranslated:'未翻译', needs_retranslate:'需重译', retranslated:'已重译', failed:'翻译失败', completed:'翻译完成' };
+  return m[status] || status;
+}
 async function loadTasks() {
   const tasks = await api('/tasks').catch(() => []);
   const tbody = document.getElementById('tasksBody');
@@ -377,32 +392,33 @@ async function loadProxy() {
   const subPg = pageState.subs;
   const subStart = (subPg - 1) * PAGE_SIZE;
   subs.slice(subStart, subStart + PAGE_SIZE).forEach(u => {
-    const activeCount = endpoints.filter(e => e.active && e.upstreamSubscription === u.url).length;
+    const subId = u.id || u.url;
+    const activeCount = endpoints.filter(e => e.active && (e.upstreamSubscription === subId || e.upstreamSubscription === u.url)).length;
     const lastRefresh = u.lastRefreshAt ? new Date(u.lastRefreshAt).toLocaleString() : '-';
     const tr = document.createElement('tr');
     tr.innerHTML = `<td style="max-width:260px;word-break:break-all;">${esc(u.url)}</td>
       <td>${u.endpointCount ?? 0}</td><td>${activeCount}</td><td>${u.failCount ?? 0}</td><td>${lastRefresh}</td><td>${esc(u.status || 'active')}</td>
       <td>
-        <button class="sub-refresh" data-url="${esc(u.url)}">刷新</button>
-        <button class="sub-del" data-url="${esc(u.url)}">删除</button>
+        <button class="sub-refresh" data-id="${esc(subId)}" data-url="${esc(u.url)}">刷新</button>
+        <button class="sub-del" data-id="${esc(subId)}" data-url="${esc(u.url)}">删除</button>
       </td>`;
     subsBody.appendChild(tr);
   });
   pager('subsPager', subs.length, subPg, (pp) => { pageState.subs = pp; loadProxy(); });
   subsBody.querySelectorAll('.sub-refresh').forEach(b => b.addEventListener('click', async () => {
-    const url = b.dataset.url;
+    const key = b.dataset.id || b.dataset.url;
     try {
-      const r = await api('/proxy/refresh-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+      const r = await api('/proxy/refresh-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: key, url: key }) });
       if (r.error) throw new Error(r.error);
       showToast('订阅已刷新', 'ok');
       await loadProxy();
     } catch (e) { showToast('刷新失败：' + e.message, 'error'); }
   }));
   subsBody.querySelectorAll('.sub-del').forEach(b => b.addEventListener('click', async () => {
-    const url = b.dataset.url;
+    const key = b.dataset.id || b.dataset.url;
     if (!confirm('删除订阅后代理将保留，仅置为无上游，确认？')) return;
     try {
-      const r = await api('/proxy/remove-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+      const r = await api('/proxy/remove-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: key, url: key }) });
       if (r.error) throw new Error(r.error);
       showToast('已删除订阅，受影响端点 ' + (r.affectedEndpoints ?? 0), 'ok');
       await loadProxy();
@@ -598,10 +614,9 @@ async function loadReview(taskId) {
   tbody.innerHTML = '';
   const kw = (document.getElementById('reviewKeyword').value || '').trim().toLowerCase();
   const filtered = (Array.isArray(rows) ? rows : []).filter(r => {
-    if (statusFilter === 'done') return !!r.ok && r.target;
-    if (statusFilter === 'pending') return !r.ok || !r.target;
-    if (statusFilter === 'retranslate') return !!r.retranslate;
-    return true;
+    const st = reviewStatusOf(r);
+    if (statusFilter === 'all') return true;
+    return st === statusFilter;
   }).filter(r => {
     if (!kw) return true;
     const hay = ((r.source || '') + ' ' + (r.target || '')).toLowerCase();
@@ -611,13 +626,10 @@ async function loadReview(taskId) {
   const start = (pg - 1) * PAGE_SIZE;
   filtered.slice(start, start + PAGE_SIZE).forEach(r => {
     const tr = document.createElement('tr');
-    const canRetranslate = !!(r.target);
-    const baseStatus = r.ok && r.target ? '已翻译' : (r.error ? '失败' : (r.target ? '已翻译' : '未翻译'));
+    const st = reviewStatusOf(r);
     const failType = r.error ? failureTypeZh(r.error) : '';
-    const statusText = failType ? `${baseStatus}（${failType}）` : baseStatus;
-    const retransLabel = (r.retranslate && !r.retranslated) ? ' [需重译]' : '';
-    const redLabel = r.retranslated ? ' [已重译]' : '';
-    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${esc(statusText)}${retransLabel}${redLabel}</td>
+    const statusText = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
+    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${esc(statusText)}</td>
       <td>
         <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${!r.retranslate?'':'disabled'}>置为重翻译</button>
         <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
