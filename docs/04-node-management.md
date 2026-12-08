@@ -8,7 +8,12 @@
 - 代码：新增节点类型需实现 `TranslationNode` 端口并注册（见 4.3）。
 - 配置持久化到 SQLite `nodes` 表；运行时热更新（无需重启）。
 
-## 4.2 节点生命周期
+## 4.8 节点排序与优先级（v2）
+
+- `GET /nodes` 默认按 `priority DESC, id ASC` 返回；节点列表、节点选择器、任务调度候选展示均按该顺序。
+- 节点 `priority` 可编辑；保存后列表即时重排。
+- 禁用节点仍按 priority 排序，但在 UI 中置灰，不参与调度。
+- 建议索引：`CREATE INDEX IF NOT EXISTS idx_nodes_priority ON nodes(priority DESC, id ASC);`
 
 `registered → enabled → healthy → (degraded | disabled) → removed`
 

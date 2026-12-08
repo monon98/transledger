@@ -9,23 +9,24 @@
 - `POST /auth/login` {username,password} → `{token}`（认证开启时）
 
 ## 任务
-- `GET /tasks`：任务列表
-- `POST /tasks`：创建任务（body: profile, entries, skipTermAnalysis 等）
+- `GET /tasks`：任务列表（支持 `?excludePendingDelete=true`）
+- `POST /tasks`：创建任务（body: profile, entries, skipTermAnalysis, name?, fileName? 等；name 未提供时默认 `{fileName}-{serializedTime}`）
 - `GET /tasks/:id/export`：导出任务
 - `GET /tasks/:id/progress`：进度
 - `POST /tasks/:id/run`：运行任务
 - `POST /tasks/:id/pause|resume|cancel`：状态控制
-- `DELETE /tasks/:id`：删除（pending 且无译文立即删除；否则导出并 pending_delete）
+- `DELETE /tasks/:id`：删除（pending 且无译文立即删除；否则标记 `pending_delete`，5 分钟后物理删除；不再自动导出，返回 `{ ok, pendingDelete, message }`）
 - `POST /tasks/:id/retry-failed`：重试失败条目（重置 failed→pending，保存旧译文版本）
 - `POST /tasks/:id/retranslate-marked`：重译已标记（retranslate=1）条目
 - `GET /tasks/:id/versions`（可选 `?managed=1`）：词条版本列表
 - `POST /tasks/:id/versions/:versionId/select`：选择版本替换当前译文
 - `POST /tasks/:id/versions/:idx/clear-selection`：清除版本选择
+- `GET /tasks/:id/retranslate-entries`：仅返回 `entry_versions` 计数 >= 2 的 idx（字段含 `versionCount`）；支持 `?includePendingDelete=false`（默认 false）
 
 ## 节点
-- `GET /nodes`：节点列表（直接读 `nodes` 表）
+- `GET /nodes`：节点列表（按 `priority DESC, id ASC` 排序）
 - `POST /nodes/:id/enabled` {enabled}：启停
-- `POST /nodes/:id`：更新节点配置
+- `POST /nodes/:id`：更新节点配置（含 priority）
 
 > 无 `/nodes/:id/health-check`、`/nodes/:id/stats` 端点；健康/熔断由调度器冷却期维护。
 
@@ -56,6 +57,21 @@
 - `POST /proxy/pick`：选取代理 → `{endpoint}`
 
 > 翻译失败类型不新增路由，通过 `ledger.error` 前缀（如 `node_error: timeout`）暴露。
+
+## 最终产物管理（v2）
+- `GET /artifacts?taskId=&limit=&offset=`：产物列表
+- `GET /artifacts/:id`：产物详情
+- `GET /artifacts/:id/download`：下载文件（Content-Disposition 使用 `file_name`）
+- `DELETE /artifacts/:id`：删除文件与记录
+- `POST /artifacts`：创建产物记录（内部/任务完成时调用），body `{ taskId, taskName, fileName?, sourceFileName, targetLang, filePath, sizeBytes }`；`fileName` 未提供时默认 `{sourceFileName}.{lang}`（默认 `zh`）
+- `GET /settings/artifacts` / `POST /settings/artifacts`：`{ retentionDays }`（默认 7）
+
+## 日志（v2）
+- `GET /logs?date=YYYY-MM-DD&limit=&offset=`：按日过滤；无 date 返回最近分批（按日期分组）
+- `POST /logs/refresh`：手动刷新
+
+## 设置（v2）
+- `GET /settings/logs` / `POST /settings/logs`：`{ retentionDays }`（默认 30）
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询

@@ -1,8 +1,9 @@
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
-const routes = ['tasks','terms','review','retranslate','nodes','proxy','logs','audit'];
+const routes = ['tasks','terms','review','retranslate','artifacts','nodes','proxy','logs','audit'];
 let termScopeFilter = 'all';
 const PAGE_SIZE = 10;
-const pageState = { tasks:1, terms:1, review:1, retranslate:1, nodes:1, subs:1, cand:1, full:1 };
+const pageState = { tasks:1, terms:1, review:1, retranslate:1, nodes:1, subs:1, cand:1, full:1, artifacts:1, logs:1 };
+let proxyEditing = false;
 function pager(id, total, page, onChange) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const el = document.getElementById(id);
@@ -29,6 +30,8 @@ function renderRoute() {
     a.classList.toggle('active', a.dataset.route === r);
   });
   if (r === 'retranslate') loadRetranslate();
+  if (r === 'artifacts') loadArtifacts();
+  if (r === 'logs') loadLogs();
 }
 
 window.addEventListener('hashchange', renderRoute);
@@ -57,6 +60,7 @@ async function loadNodes() {
   const tbody = document.getElementById('nodesBody');
   tbody.innerHTML = '';
   const allNodes = Array.isArray(nodes) ? nodes : [];
+   allNodes.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
   const pg = pageState.nodes;
   const start = (pg - 1) * PAGE_SIZE;
   allNodes.slice(start, start + PAGE_SIZE).forEach(n => {
@@ -115,11 +119,11 @@ async function loadTasks() {
     const tr = document.createElement('tr');
     const running = t.status === 'running';
     tr.innerHTML = `
-      <td>${t.id}</td><td>${t.profile}</td><td>${statusZh(t.status)}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>${esc(t.name || t.id)}</td><td>${t.id}</td><td>${t.profile}</td><td>${statusZh(t.status)}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
         <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
         <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
-        <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>下载并删除</button>
+        <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>删除</button>
          <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
          <button data-action="retry-failed" data-id="${t.id}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
          <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
@@ -174,18 +178,8 @@ async function loadTasks() {
            loadAll();
            return;
          }
-       if (action === 'delete' && !confirm('删除任务将先导出已翻译文件，确认？')) return;
-      if (action === 'delete') {
-        try {
-          const ex = await api('/tasks/' + id + '/export');
-          // 触发浏览器下载
-          const blob = new Blob([JSON.stringify(ex, null, 2)], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a'); a.href = url; a.download = id + '.json'; a.click(); URL.revokeObjectURL(url);
-          showToast('已导出 ' + (Array.isArray(ex) ? ex.length : 0) + ' 条', 'ok');
-        } catch (e) { showToast('导出失败：' + e.message, 'error'); return; }
-      }
-      const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
+       if (action === 'delete' && !confirm('确认删除任务？')) return;
+       const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
       const method = action === 'delete' ? 'DELETE' : 'POST';
       await api(path, { method }).catch(()=>{});
       const labels = { pause:'已暂停', resume:'已恢复', cancel:'已取消', run:'已开始翻译', delete:'已删除' };
@@ -212,7 +206,7 @@ async function loadGlossary() {
   // populate options (keep current selection)
   const cur = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : (sel.value || 'global');
   const opts = ['<option value="global">全局</option>'];
-  (Array.isArray(tasks) ? tasks : []).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
+  (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
   sel.innerHTML = opts.join('');
   if (!cur || cur === 'all') termScopeFilter = 'global';
   if (termScopeFilter) sel.value = termScopeFilter;
@@ -343,8 +337,15 @@ async function loadAudit() {
 }
 
 async function loadLogs() {
-  const l = await api('/logs').catch(() => []);
-  document.getElementById('logTail').textContent = (Array.isArray(l) ? l : []).join('\n');
+  const date = document.getElementById('logDate')?.value || '';
+  const page = pageState.logs;
+  const pageSize = PAGE_SIZE;
+  const offset = (page - 1) * pageSize;
+  const url = '/logs?limit=' + pageSize + '&offset=' + offset + (date ? '&date=' + encodeURIComponent(date) : '');
+  const data = await api(url).catch(() => ({ lines: [], total: 0 }));
+  const lines = Array.isArray(data.lines) ? data.lines : (Array.isArray(data) ? data : []);
+  document.getElementById('logTail').textContent = lines.join('\n');
+  pager('logsPager', (data.total ?? lines.length), page, (p) => { pageState.logs = p; loadLogs(); });
 }
 
 function epStatus(e) {
@@ -465,6 +466,8 @@ async function loadProxy() {
     loadProxy();
   }));
 
+  const configIds = ['proxyToggle','proxyMaxParallel','proxyMaxActive','proxyMaxProxyRetries','proxyRefreshIntervalMin','proxyPingIntervalMs','pingDegradedThreshold','pingUnhealthyThreshold','pingRemoveThreshold','subscriptionFailRemoveThreshold','proxyAutoRefresh'];
+  configIds.forEach(id => { const el = document.getElementById(id); if (el) el.disabled = !proxyEditing; });
   const candCount = endpoints.filter(e => e.active).length;
   document.getElementById('proxyStatus').textContent = `全池 ${endpoints.length} · 备选(激活) ${candCount}` + (p.enabled ? ' · 已启用' : '') + ` · 订阅 ${subs.length}`;
 }
@@ -548,26 +551,7 @@ document.getElementById('proxyMaxActive').addEventListener('change', async (e) =
     loadProxy();
   }
 });
-document.getElementById('proxySaveSettingsBtn').addEventListener('click', async () => {
-  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 60) * 60 * 1000);
-  const pingIntervalMs = Number(document.getElementById('proxyPingIntervalMs').value);
-  const maxProxyRetries = Number(document.getElementById('proxyMaxProxyRetries').value);
-  const thresholds = {
-    pingDegraded: Number(document.getElementById('pingDegradedThreshold').value),
-    pingUnhealthy: Number(document.getElementById('pingUnhealthyThreshold').value),
-    pingRemove: Number(document.getElementById('pingRemoveThreshold').value),
-    subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold').value),
-  };
-  const maxParallel = Number(document.getElementById('proxyMaxParallel').value);
-  const maxActive = Number(document.getElementById('proxyMaxActive').value);
-  try {
-    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxParallel, maxActive }) });
-    if (r.error) throw new Error(r.error);
-    showToast('设置已保存', 'ok');
-    await loadProxy();
-    startAutoRefresh();
-  } catch (e) { showToast('保存失败：' + e.message, 'error'); }
-});
+
 document.getElementById('proxyImportBtn').addEventListener('click', async () => {
   const yaml = document.getElementById('proxyYaml').value;
   const status = document.getElementById('proxyStatus');
@@ -600,7 +584,7 @@ async function loadReview(taskId) {
   const tasks = await api('/tasks').catch(() => []);
   const cur = taskId || sel.value;
   sel.innerHTML = '';
-  (Array.isArray(tasks) ? tasks : []).forEach(t => {
+  (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => {
     const opt = document.createElement('option');
     opt.value = t.id;
     opt.textContent = t.id + ' (' + t.status + ')';
@@ -671,7 +655,7 @@ async function loadRetranslate(taskId) {
   const tasks = await api('/tasks').catch(() => []);
   const cur = taskId || sel.value;
   sel.innerHTML = '';
-  (Array.isArray(tasks) ? tasks : []).forEach(t => {
+  (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => {
     const opt = document.createElement('option');
     opt.value = t.id;
     opt.textContent = t.id + ' (' + t.status + ')';
@@ -681,7 +665,7 @@ async function loadRetranslate(taskId) {
   const tid = sel.value;
   // 服务端过滤：仅返回需重译或已有重译版本（>=2）的词条
   const data = tid ? await api('/tasks/' + encodeURIComponent(tid) + '/versions?managed=1').catch(() => ({ entries: [] })) : { entries: [] };
-  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const entries = (Array.isArray(data.entries) ? data.entries : []).filter(e => Array.isArray(e.versions) && e.versions.length >= 2);
   const tbody = document.getElementById('rtBody');
   tbody.innerHTML = '';
   const pg = pageState.retranslate;
@@ -742,8 +726,47 @@ document.getElementById('rtLoadBtn').addEventListener('click', () => loadRetrans
 // init task select on first show
 // add rtTaskSelect change handler
 document.getElementById('rtTaskSelect').addEventListener('change', () => loadRetranslate());
+async function loadArtifacts() {
+  try {
+    const r = await api('/settings/artifacts');
+    const el = document.getElementById('artifactRetentionDays');
+    if (el && r && r.retentionDays != null) el.value = r.retentionDays;
+  } catch {}
+  try {
+    const r2 = await api('/settings/logs');
+    const el2 = document.getElementById('logRetentionDays');
+    if (el2 && r2 && r2.retentionDays != null) el2.value = r2.retentionDays;
+  } catch {}
+  const page = pageState.artifacts;
+  const pageSize = PAGE_SIZE;
+  const offset = (page - 1) * pageSize;
+  const data = await api('/artifacts?limit=' + pageSize + '&offset=' + offset).catch(() => ({ items: [], total: 0 }));
+  const items = Array.isArray(data.items) ? data.items : [];
+  const tbody = document.getElementById('artifactsBody');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+  items.forEach(a => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${esc(a.id)}</td><td>${esc(a.taskId || '-')}</td><td>${esc(a.fileName)}</td><td>${a.sizeBytes ?? 0}</td><td>${a.createdAt ? new Date(a.createdAt).toLocaleString() : '-'}</td><td>${a.expiresAt ? new Date(a.expiresAt).toLocaleString() : '-'}</td>
+      <td>
+        <a href="${a.downloadUrl}" target="_blank">下载</a>
+        <button data-action="delete-artifact" data-id="${esc(a.id)}">删除</button>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+  pager('artifactsPager', (data.total ?? items.length), page, (pp) => { pageState.artifacts = pp; loadArtifacts(); });
+  tbody.querySelectorAll('button[data-action=delete-artifact]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('确认删除该产物？')) return;
+      await api('/artifacts/' + encodeURIComponent(btn.dataset.id), { method: 'DELETE' }).catch(() => {});
+      showToast('已删除', 'ok');
+      loadArtifacts();
+    });
+  });
+}
+
 async function loadAll() {
-  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadProxy(), loadReview(), loadRetranslate()]);
+  await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
 }
 
 document.getElementById('createTaskBtn').addEventListener('click', async () => {
@@ -819,7 +842,8 @@ document.getElementById('importFileBtn').addEventListener('click', async () => {
   if (entries.length === 0) { alert('未解析到有效词条'); return; }
   const skipTerm = document.getElementById('customSkipTerm').checked || entries.every(e => !!e.target);
   const base = document.getElementById('newTaskBase').value;
-  const body = { profile: 'default', entries, skipTermAnalysis: skipTerm };
+  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
+   const body = { profile: 'default', entries, skipTermAnalysis: skipTerm, fileName: file.name, name: file.name + '-' + serialized };
   if (base) body.baseTaskId = base;
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(()=>null);
   if (res && res.id) {
@@ -834,6 +858,60 @@ document.getElementById('importFileBtn').addEventListener('click', async () => {
 });
 
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
+
+document.getElementById('proxyEditBtn').addEventListener('click', () => {
+  proxyEditing = !proxyEditing;
+  const btn = document.getElementById('proxyEditBtn');
+  if (btn) btn.textContent = proxyEditing ? '取消编辑' : '编辑';
+  loadProxy();
+});
+
+const _proxySaveBtn = document.getElementById('proxySaveSettingsBtn');
+if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 60) * 60 * 1000);
+  const pingIntervalMs = Number(document.getElementById('proxyPingIntervalMs').value);
+  const maxProxyRetries = Number(document.getElementById('proxyMaxProxyRetries').value);
+  const thresholds = {
+    pingDegraded: Number(document.getElementById('pingDegradedThreshold').value),
+    pingUnhealthy: Number(document.getElementById('pingUnhealthyThreshold').value),
+    pingRemove: Number(document.getElementById('pingRemoveThreshold').value),
+    subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold').value),
+  };
+  const maxParallel = Number(document.getElementById('proxyMaxParallel').value);
+  const maxActive = Number(document.getElementById('proxyMaxActive').value);
+  try {
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxParallel, maxActive }) });
+    if (r.error) throw new Error(r.error);
+    showToast('设置已保存', 'ok');
+  } catch (e) { showToast('保存失败：' + e.message, 'error'); }
+  proxyEditing = false;
+  const eb = document.getElementById('proxyEditBtn');
+  if (eb) eb.textContent = '编辑';
+  await loadProxy();
+  startAutoRefresh();
+});
+
+const _artSave = document.getElementById('artifactRetentionSaveBtn');
+if (_artSave) _artSave.addEventListener('click', async () => {
+  const n = Number(document.getElementById('artifactRetentionDays').value);
+  await api('/settings/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
+  showToast('产物保留期已保存', 'ok');
+  loadArtifacts();
+});
+const _logSave = document.getElementById('logRetentionSaveBtn');
+if (_logSave) _logSave.addEventListener('click', async () => {
+  const n = Number(document.getElementById('logRetentionDays').value);
+  await api('/settings/logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
+  showToast('日志保留期已保存', 'ok');
+});
+const _logRefresh = document.getElementById('logRefreshBtn');
+if (_logRefresh) _logRefresh.addEventListener('click', async () => {
+  await api('/logs/refresh', { method: 'POST' }).catch(() => {});
+  pageState.logs = 1;
+  loadLogs();
+});
+const _logLoad = document.getElementById('logLoadBtn');
+if (_logLoad) _logLoad.addEventListener('click', () => { pageState.logs = 1; loadLogs(); });
 
 // WebSocket 实时推送：接收 progress 消息并刷新视图
 try {

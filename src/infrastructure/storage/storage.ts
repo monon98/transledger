@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_nodes_priority ON nodes(priority DESC, id ASC);
-CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(ts);
 `;
 
 /** 存储句柄。 */

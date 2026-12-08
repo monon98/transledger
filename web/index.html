@@ -13,6 +13,7 @@
   <a href="#/terms" data-route="terms">术语管理</a>
   <a href="#/review" data-route="review">检查翻译管理</a>
   <a href="#/retranslate" data-route="retranslate">重译词条管理</a>
+  <a href="#/artifacts" data-route="artifacts">最终产物管理</a>
   <a href="#/nodes" data-route="nodes">翻译节点</a>
   <a href="#/proxy" data-route="proxy">代理节点</a>
   <a href="#/logs" data-route="logs">日志记录</a>
@@ -33,7 +34,7 @@
         <ul style="line-height:1.7;margin:6px 0 0 18px;">
           <li><b>暂停</b>：挂起正在运行的任务，保留进度与队列，可稍后恢复。</li>
           <li><b>恢复</b>：继续已暂停的任务，从断点处继续翻译。</li>
-          <li><b>下载并删除</b>：先将已翻译词条导出并下载，任务标记为待删除，5 分钟后后台自动清理数据。</li>
+          <li><b>删除</b>：任务标记为待删除，5 分钟后后台自动清理数据；最终产物可在“最终产物管理”页下载/删除，不再自动导出弹窗。</li>
           <li><b>开始翻译</b>：术语确认完成后手动启动翻译，仅可点击一次。</li>
           <li><b>术语管理</b>：跳转到术语管理，按该任务过滤。</li>
           <li><b>检查翻译管理</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
@@ -110,6 +111,28 @@
       <div id="rtPager" style="margin-top:6px;"></div>
     </section>
   </div>
+  <div id="view-artifacts" class="view">
+    <section>
+      <h2>最终产物管理</h2>
+      <details style="margin-bottom:8px;max-width:820px;">
+        <summary>产物操作说明</summary>
+        <ul style="line-height:1.7;margin:6px 0 0 18px;">
+          <li><b>下载</b>：点击产物行的“下载”获取文件（文件名使用产物名）。</li>
+          <li><b>删除</b>：删除产物文件与记录。</li>
+          <li><b>保留期</b>：默认 7 天，可配置；到期自动清理。</li>
+          <li><b>任务删除</b>：任务删除后不再自动导出，最终产物在本页管理。</li>
+        </ul>
+      </details>
+      <div class="row">
+        <label>产物保留期(天) <input type="number" id="artifactRetentionDays" min="1" value="7" style="width:60px;"/></label>
+        <button id="artifactRetentionSaveBtn">保存保留期</button>
+        <label style="margin-left:12px;">日志保留期(天) <input type="number" id="logRetentionDays" min="1" value="30" style="width:60px;"/></label>
+        <button id="logRetentionSaveBtn">保存日志保留期</button>
+      </div>
+      <table style="margin-top:8px;"><thead><tr><th>ID</th><th>任务</th><th>文件名</th><th>大小</th><th>创建时间</th><th>过期时间</th><th>操作</th></tr></thead><tbody id="artifactsBody"></tbody></table>
+      <div id="artifactsPager" style="margin-top:6px;"></div>
+    </section>
+  </div>
   <div id="view-audit" class="view">
     <section>
       <h2>审计日志</h2>
@@ -119,7 +142,21 @@
   <div id="view-logs" class="view">
     <section>
       <h2>日志 Tail</h2>
+      <details style="margin-bottom:8px;max-width:820px;">
+        <summary>日志操作说明</summary>
+        <ul style="line-height:1.7;margin:6px 0 0 18px;">
+          <li><b>手动刷新</b>：点击“手动刷新”更新日志，不自动轮询。</li>
+          <li><b>按日查询</b>：选择日期后点击“按日查询”，仅显示该日日志。</li>
+          <li><b>保留期</b>：默认 30 天，可在产物管理页或设置中配置。</li>
+        </ul>
+      </details>
+      <div class="row">
+        <label>日期 <input type="date" id="logDate"/></label>
+        <button id="logRefreshBtn">手动刷新</button>
+        <button id="logLoadBtn">按日查询</button>
+      </div>
       <pre id="logTail"></pre>
+      <div id="logsPager" style="margin-top:6px;"></div>
     </section>
   </div>
   <div id="view-proxy" class="view">
@@ -141,11 +178,19 @@
         <label style="margin-left:12px;">不健康阈值 <input type="number" id="pingUnhealthyThreshold" min="1" value="5" style="width:50px;"/></label>
         <label style="margin-left:12px;">移除阈值 <input type="number" id="pingRemoveThreshold" min="1" value="7" style="width:50px;"/></label>
         <label style="margin-left:12px;">订阅失败移除阈值 <input type="number" id="subscriptionFailRemoveThreshold" min="1" value="3" style="width:50px;"/></label>
-        <button id="proxySaveSettingsBtn" style="margin-left:12px;">保存设置</button>
+        <button id="proxyEditBtn" style="margin-left:12px;">编辑</button>
+        <button id="proxySaveSettingsBtn" style="margin-left:12px;">保存</button>
       </div>
       <span id="proxyStatus" class="badge">-</span>
 
-      <h3 style="margin-top:12px;">订阅链接池</h3>
+      <div class="row" style="margin-top:8px;">
+        <a href="#proxy-nav-subs">订阅链接池</a>
+        <a href="#proxy-nav-cand">备选池</a>
+        <a href="#proxy-nav-full">全池</a>
+      </div>
+
+      <details open id="proxy-nav-subs" style="margin-top:12px;">
+        <summary><h3 style="display:inline;margin:0;">订阅链接池</h3></summary>
       <div class="row">
         <input id="proxyUrl" type="text" style="flex:1;" placeholder="https://.../clash"/>
         <button id="proxyImportUrlBtn">添加订阅</button>
@@ -158,14 +203,19 @@
       <div class="row" style="margin-top:8px;">
         <button id="proxyImportBtn">导入 YAML</button>
       </div>
+      </details>
 
-      <h3 style="margin-top:16px;">备选池（激活，自动维护）</h3>
+      <details open id="proxy-nav-cand" style="margin-top:12px;">
+        <summary><h3 style="display:inline;margin:0;">备选池（激活，自动维护）</h3></summary>
       <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="candBody"></tbody></table>
       <div id="candPager" style="margin-top:6px;"></div>
+      </details>
 
-      <h3 style="margin-top:16px;">全池（所有节点，按延迟排序）</h3>
+      <details open id="proxy-nav-full" style="margin-top:12px;">
+        <summary><h3 style="display:inline;margin:0;">全池（所有节点，按延迟排序）</h3></summary>
       <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="fullBody"></tbody></table>
       <div id="fullPager" style="margin-top:6px;"></div>
+      </details>
     </section>
   </div>
 </main>

@@ -122,6 +122,58 @@ export async function buildServer(dbPath: string) {
         }
       }
     } catch {}
+
+    // 产物保留期清理：删除过期/已删除登记的产物文件与记录
+    try {
+      const fsMod = await import('node:fs');
+      const pathMod = await import('node:path');
+      const now = Date.now();
+      const base = pathMod.resolve(process.cwd(), 'data/output');
+      const safeArtifactPath = (input: any): string | null => {
+        if (input == null) return null;
+        let s = String(input);
+        s = s.replace(/^\.?[\\\/]/, '');
+        if (/^data[\\\/]output[\\\/]/i.test(s)) s = s.replace(/^data[\\\/]output[\\\/]/i, '');
+        const r = pathMod.isAbsolute(s) ? pathMod.resolve(s) : pathMod.resolve(base, s);
+        if (r === base || r.startsWith(base + pathMod.sep)) return r;
+        return null;
+      };
+      const rows = storage.db.prepare('SELECT id, file_path, file_name FROM artifacts WHERE expires_at <= ? OR deleted_at IS NOT NULL').all(now) as any[];
+      for (const r of rows) {
+        const fp = safeArtifactPath(r.file_path ?? r.file_name);
+        if (fp) { try { if (fsMod.existsSync(fp)) fsMod.unlinkSync(fp); } catch {} }
+        try { storage.db.prepare('DELETE FROM artifacts WHERE id=?').run(r.id); } catch {}
+      }
+    } catch {}
+
+    // 审计日志保留期清理（默认30天，可配置）
+    try {
+      const getSetting = (key: string): string | null => {
+        try { const r = storage.db.prepare('SELECT value FROM app_settings WHERE key=?').get(key) as any; if (r?.value != null) return String(r.value); } catch {}
+        return null;
+      };
+      const v = getSetting('logRetentionDays');
+      const n = v != null ? Number(v) : 30;
+      const days = Number.isFinite(n) && n > 0 ? n : 30;
+      const cutoff = Date.now() - days * 86400000;
+      try { storage.db.prepare('DELETE FROM audit_log WHERE ts < ?').run(cutoff); } catch {}
+    } catch {}
+
+    // 可选日志轮转：超过 10MB 时轮转 daemon.log
+    try {
+      const fsMod = await import('node:fs');
+      const pathMod = await import('node:path');
+      const logPath = process.env.LOG_PATH ?? 'data/daemon.log';
+      if (fsMod.existsSync(logPath)) {
+        const st = fsMod.statSync(logPath);
+        if (st.size > 10 * 1024 * 1024) {
+          const rotated = `${logPath}.1`;
+          try { if (fsMod.existsSync(rotated)) fsMod.unlinkSync(rotated); } catch {}
+          fsMod.renameSync(logPath, rotated);
+        }
+      }
+    } catch {}
+
   };
 
   // 启动时立即执行一次清理（恢复异常退出后的状态）

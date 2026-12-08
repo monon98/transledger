@@ -221,7 +221,7 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 1. `httpStatus === 429` 或消息含 `too many requests` / `rate limit` → `rate_limited`。
 2. 消息含 `quota` / `exhausted` / `limit exceeded` → `quota_exhausted`。
 3. 网络/超时/5xx/空 transport（`ECONNRESET`、`ETIMEDOUT`、`fetch failed`、status >=500）→ `node_error`。
-4. 结果文本为空/空白，或长度比例 < 0.1 / > 10 → `invalid_result`（视为拒绝/无效）。
+4. 结果文本为空/空白，或 CJK 归一化长度比例 < 0.15 / > 8 → `invalid_result`（视为拒绝/无效）。
 5. 结果文本含拒绝短语（`I cannot`、`I'm sorry`、`I am unable`、`cannot translate`、`refuse`）→ `rejected`。
 6. 其他 → `unknown`。
 
@@ -249,6 +249,16 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 - 代理池 `pick()` 按延迟排序 + round-robin；无可用代理返回 `undefined`，此时回退直连。
 
 ---
+
+## 7.4 自动需重译条件改进（v2）
+
+- 术语门禁仅 fixed/keep 参与；candidate 不参与。
+- whole-word 匹配（CJK 安全边界），避免子串误判；长术语优先于其子术语（最长匹配）。
+- fixed 仅在 `translation != term` 且未被 keep 覆盖时生效。
+- QA 门禁长度比例按 CJK 归一化长度计算，阈值 `0.15 ~ 8`。
+- 候选术语提取对重复 token 序列（同一词重复 ≥3）、重复短语、超长短语（>6 词）进行过滤/折叠；去重基于规范化 key；含停用词短语提高阈值。
+- 自动标记仅首次翻译（`isRetranslation === false`）；重译轮次不自动标记。
+- 门禁失败记录 `retranslate_reason`（`term`/`qa`/`term+qa`/`none`）到 ledger。
 
 ## 8. 重译节点选择
 
@@ -298,8 +308,10 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 ## 10. UI 变更
 
-### 10.1 代理页（proxy）
+### 10.1 代理页（proxy）（v2）
 
+- 代理池设置默认只读展示；点击“编辑”进入编辑态；“保存”统一提交；支持取消恢复；未保存修改离开时提示。
+- 代理池页增加导航（订阅/端点/设置/健康）与各区块折叠；折叠状态本地持久化。
 - **订阅表**：列 URL、端点计数、失败次数、上次刷新、状态、操作（刷新/删除）。删除前确认“代理将保留，仅置无上游”。
 - **全池表**：按延迟排序；列 ID、host、port、协议、状态、延迟、优先级、ping 失败次数、上游订阅、操作。
 - **候选池表**：按延迟排序；显示激活状态。

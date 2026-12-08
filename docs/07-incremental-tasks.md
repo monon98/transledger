@@ -65,16 +65,26 @@ IncrementalMatcher
   - 清理孤儿文件：`data/tasks/`、`data/output/` 中无对应 DB 记录的 `.json`。
   - 延迟删除：状态 `pending_delete` 且 `delete_after <= now` 的任务，删除 DB 记录与文件（含 `data/work/:id`）。
 - 定时每 5 分钟执行一次。
-- 删除任务：若 pending 且无已翻译词条 → 立即删除；否则导出 `data/output/:id.json`，标记 `pending_delete`，5 分钟后物理删除。
+- 删除任务：若 pending 且无已翻译词条 → 立即删除；否则标记 `pending_delete`，5 分钟后物理删除。任务删除不再自动导出/弹窗下载，仅提示“任务已标记删除，最终产物可在产物管理页下载/删除”；最终产物保留至保留期（默认 7 天），可在产物管理页下载/删除。
+- 删除中的任务（`pending_delete`）在术语管理、检查翻译管理、重译词条管理中不可见；任务管理页仍可见并显示状态。
 
-## 限制与约束
+## 任务命名与产物命名（v2）
+
+- 任务名默认：`{上传文件名}` + 序列化时间（ISO8601 去非法字符，如 `report.txt-20261207T083000`）；用户可覆盖。
+- 产物名默认：`{原始文件名}.{语言后缀}`，语言后缀默认 `zh`（如 `report.txt.zh`）；用户可覆盖。
+
+## 重译词条管理（v2）
+
+- 重译管理页仅展示 `entry_versions` 计数 >= 2 的 idx；首次翻译标记需重译但未产生第二版本的词条不出现。
+- `GET /tasks/:id/retranslate-entries` 返回条件：`COUNT(entry_versions) >= 2`，字段含 `versionCount`；支持 `?includePendingDelete=false`（默认 false）。
+- 自动标记需重译时记录 `retranslate_reason`（`term`/`qa`/`term+qa`/`none`），写入 ledger，便于分析。
 - 增量匹配仅 hash；无模糊/ID 匹配。
 - 重新翻译依赖 `entry_versions` 与 `retranslate` 标记，版本管理在 UI/手动调用。
 - 崩溃恢复仅重置 running→pending，不恢复中途批次；需重新运行任务。
 
 - 任务完成后可清理过程文件（queue/checkpoint/中间文件）。
 - 清理前 **必须生成已翻译文本**（最终输出文件）。
-- 删除任务时 **强制用户导出一份已翻译文件**（UI 弹窗确认 + 导出按钮），未导出不可删除。
+- 任务删除不再强制用户导出已翻译文件；最终产物统一在产物管理页管理（下载/删除/保留期）。
 
 ## 增量预览（未实现）
 

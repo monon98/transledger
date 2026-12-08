@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import { childLogger } from '../../infrastructure/logging/logger.js';
 const log = childLogger('daemon');
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve, sep, isAbsolute } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import { classifyTranslationFailure, isProxyRetryable, isProviderSwitch } from '../../application/translation/failure-classifier.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
@@ -51,6 +51,19 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const v = getSetting(key);
     const n = v != null ? Number(v) : NaN;
     return Number.isFinite(n) && n > 0 ? n : def;
+  };
+
+  const sanitizeName = (value: any): string => String(value ?? '').replace(/[\\/\x00-\x1f\x7f]/g, '').trim();
+  const safeOutputPath = (input: any): string | null => {
+    const base = resolve(process.cwd(), 'data/output');
+    if (input == null) return null;
+    let s = String(input);
+    s = s.replace(/^\.?[\\/]/, '');
+    if (/^data[\\/]output[\\/]/i.test(s)) s = s.replace(/^data[\\/]output[\\/]/i, '');
+    const r = isAbsolute(s) ? resolve(s) : resolve(base, s);
+    if (r === base) return r;
+    if (r.startsWith(base + sep)) return r;
+    return null;
   };
 
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
@@ -442,7 +455,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.get('/tasks/:id/export', async (req: any, reply: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const rows = storage.db.prepare('SELECT idx, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
     // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target
     const resolveTarget = (idx: number, fallback: string) => {
@@ -467,7 +480,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.get('/tasks/:id/progress', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     let stage = 'none', data: any = null;
     try { const r = storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) as any; if (r) { stage = r.stage; try { data = JSON.parse(r.data); } catch {} } } catch {}
     let done = 0, total = 0;
@@ -482,7 +495,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.post('/tasks/:id/retry-failed', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (!cur) return { ok: false, error: 'not found' };
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
@@ -502,7 +515,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.post('/tasks/:id/retranslate-marked', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (!cur) return { ok: false, error: 'not found' };
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
@@ -523,7 +536,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   // 版本管理：列出任务各词条的翻译版本（前后对比）
   app.get('/tasks/:id/versions', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const managed = req.query?.managed === '1' || req.query?.managed === 'true';
     const ledgerRows = storage.db.prepare('SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
     const versions = storage.db.prepare('SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at').all(id) as any[];
@@ -556,7 +569,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   // 重译词条管理：仅返回 entry_versions 计数 >= 2 的 idx
   app.get('/tasks/:id/retranslate-entries', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const includePendingDelete = req.query?.includePendingDelete === 'true' || req.query?.includePendingDelete === '1';
     try {
       const task = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
@@ -609,7 +622,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.delete('/tasks/:id', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (cur?.status === 'pending_delete') return { ok: false, error: 'already pending delete' };
     // 未开始翻译（pending 且无已翻译词条）：直接删除，不导出、不延迟
@@ -657,7 +670,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   for (const action of ['pause', 'resume', 'cancel']) {
     app.post(`/tasks/:id/${action}`, async (req: any) => {
-      const { id } = req.params;
+      const id = sanitizeName(req.params?.id);
       const status = action === 'pause' ? 'paused' : action === 'cancel' ? 'cancelled' : 'running';
       storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(status, Date.now(), id);
       broadcast({ type: `task-${action}`, id });
@@ -669,10 +682,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.post('/tasks', async (req: any) => {
     const body = req.body as any;
     const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
-    const sourceFileName = body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name;
+    const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');
     const defaultName = sourceFileName ? `${sourceFileName}-${serialized}` : `task-${serialized}`;
-    const name = body?.name ?? body?.taskName ?? defaultName;
-    const id = body?.id ?? defaultName;
+    const name = sanitizeName(body?.name ?? body?.taskName ?? defaultName) || defaultName;
+    const id = sanitizeName(body?.id ?? defaultName) || defaultName;
     storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?,?,?)')
       .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now(), name, name);
     const rawEntries = Array.isArray(body?.entries) ? body.entries : [];
@@ -769,7 +782,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
 
   app.post('/tasks/:id/run', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const body = req.body as any;
     const targetLang = body?.targetLang ?? 'zh-CN';
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
@@ -917,6 +930,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             let isRetranslation = false;
             try { const v = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, b.idx); if (v) isRetranslation = true; } catch {}
             let retranslate = false;
+             let retranslateReason = 'none';
             // 仅首次翻译自动标记需重译；重译轮次不再自动标记，避免死循环
             if (!isRetranslation) {
               try {
@@ -924,12 +938,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                 const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
                 const { checkTermGate } = await import('../../application/term/term-service.js');
                 const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
-                if (!gate.ok) retranslate = true;
+                if (!gate.ok) { retranslate = true; retranslateReason = 'term'; }
               } catch {}
               try {
                 const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
                 const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
-                if (checks.some(c => !c.passed)) retranslate = true;
+                if (checks.some(c => !c.passed)) { retranslate = true; retranslateReason = retranslateReason === 'none' ? 'qa' : 'term+qa'; }
               } catch {}
             }
             if (rr.ok) storage.db.prepare("UPDATE queue SET status='done' WHERE task_id=? AND idx=?").run(id, b.idx);
@@ -942,7 +956,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                 try { const old = storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) as any; if (old?.target) targetToSave = old.target; } catch {}
               }
               // 若此前存在历史版本，则本次为重译
-              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.ok ? rr.error : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', error: rr.error } as any, undefined, b.text)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0 });
+              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.ok ? rr.error : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', error: rr.error } as any, undefined, b.text)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0, retranslateReason });
                if (rr.ok && (rr.text ?? '').trim().length > 0) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
             // 重译自动采纳：若译文与上一版本完全相同，直接选中并跳过手动选择
             let __identicalAccepted = false;
@@ -1057,14 +1071,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes ORDER BY priority DESC, id ASC').all());
 
   app.post('/nodes/:id/enabled', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const body = req.body as any;
     storage.db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(body?.enabled ? 1 : 0, id);
     return { ok: true };
   });
 
   app.post('/nodes/:id', async (req: any) => {
-    const { id } = req.params;
+    const id = sanitizeName(req.params?.id);
     const body = req.body as any;
     const fields: string[] = [];
     const vals: any[] = [];
@@ -1283,96 +1297,75 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   // 产物管理路由
   app.get('/artifacts', async (req: any) => {
-    const taskId = req.query?.taskId ?? req.query?.task_id;
+    const taskId = sanitizeName(req.query?.taskId ?? req.query?.task_id);
     const page = Number(req.query?.page ?? 1) || 1;
-    const pageSize = Number(req.query?.pageSize ?? req.query?.page_size ?? 50) || 50;
-    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+    const pageSize = Number(req.query?.pageSize ?? req.query?.page_size ?? req.query?.limit ?? 50) || 50;
+    const limit = Number(req.query?.limit ?? pageSize) || pageSize;
+    const offset = Number(req.query?.offset ?? ((page - 1) * pageSize)) || 0;
     const now = Date.now();
-    // 从数据库记录 + 文件系统合并
-    const rows = storage.db.prepare('SELECT * FROM artifacts WHERE deleted_at IS NULL').all() as any[];
-    const byFile = new Map<string, any>();
-    for (const r of rows) byFile.set(r.file_name, r);
-    let files: any[] = [];
-    try {
-      const fs = await import('node:fs');
-      if (!fs.existsSync('data/output')) fs.mkdirSync('data/output', { recursive: true });
-      const names = fs.readdirSync('data/output');
-      for (const name of names) {
-        const fp = `data/output/${name}`;
-        let stat: any = null;
-        try { stat = fs.statSync(fp); } catch { continue; }
-        if (!stat.isFile()) continue;
-        const rec = byFile.get(name);
-        const createdAt = rec?.created_at ?? stat.mtimeMs ?? now;
-        const expiresAt = rec?.expires_at ?? (createdAt + retentionDays * 86400000);
-        if (taskId && rec?.task_id !== taskId && name.indexOf(taskId) === -1) {
-          // best-effort filter
-        }
-        const item = {
-          id: rec?.id ?? name,
-          taskId: rec?.task_id ?? null,
-          taskName: rec?.task_name ?? null,
-          fileName: name,
-          sizeBytes: rec?.size_bytes ?? stat.size,
-          targetLang: rec?.target_lang ?? null,
-          createdAt,
-          expiresAt,
-          downloadUrl: `/artifacts/${encodeURIComponent(rec?.id ?? name)}/download`,
-          deletedAt: rec?.deleted_at ?? null,
-        };
-        if (taskId && item.taskId && item.taskId !== taskId) {
-          // filter by taskId when record present
-        } else if (taskId && !item.taskId && !name.startsWith(taskId)) {
-          // skip unknown mapping
-        }
-        files.push(item);
-      }
-    } catch {}
-    // taskId filter
+    // 仅展示 DB 已登记且未删除、未过期的产物
+    const rows = storage.db.prepare('SELECT * FROM artifacts WHERE deleted_at IS NULL AND expires_at > ?').all(now) as any[];
+    let files: any[] = rows.map((rec: any) => {
+      if (taskId && rec.task_id && sanitizeName(rec.task_id) !== taskId) return null;
+      const fp = safeOutputPath(rec.file_path ?? rec.file_name);
+      return {
+        id: sanitizeName(rec.id),
+        taskId: rec.task_id ?? null,
+        taskName: rec.task_name ?? null,
+        fileName: sanitizeName(rec.file_name),
+        sizeBytes: rec.size_bytes ?? 0,
+        targetLang: rec.target_lang ?? null,
+        createdAt: rec.created_at,
+        expiresAt: rec.expires_at,
+        downloadUrl: `/artifacts/${encodeURIComponent(sanitizeName(rec.id))}/download`,
+        deletedAt: rec.deleted_at ?? null,
+        _path: fp,
+      };
+    }).filter(Boolean) as any[];
     if (taskId) {
-      files = files.filter(f => f.taskId === taskId || String(f.fileName).startsWith(String(taskId)));
+      files = files.filter(f => f.taskId === taskId || String(f.fileName).startsWith(taskId));
     }
-    // pagination
     const total = files.length;
-    const start = (page - 1) * pageSize;
-    const paged = files.slice(start, start + pageSize);
+    const paged = files.slice(offset, offset + limit).map(({ _path, ...rest }: any) => rest);
     return { items: paged, total, page, pageSize };
   });
 
   app.get('/artifacts/:id', async (req: any, reply: any) => {
-    const { id } = req.params;
-    const dec = decodeURIComponent(id);
-    // try db
+    const dec = sanitizeName(decodeURIComponent(req.params.id));
     let rec: any = null;
     try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
-    const fileName = rec?.file_name ?? dec;
-    const fp = rec?.file_path ?? `data/output/${fileName}`;
+    if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
+    const fileName = sanitizeName(rec.file_name ?? dec);
+    const fp = safeOutputPath(rec.file_path ?? fileName);
+    if (!fp) { reply.code(400); return { error: 'invalid path' }; }
     const fs = await import('node:fs');
     if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
     const stat = fs.statSync(fp);
     const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
-    const createdAt = rec?.created_at ?? stat.mtimeMs;
+    const createdAt = rec.created_at ?? stat.mtimeMs;
+    if (rec.expires_at && rec.expires_at <= Date.now()) { reply.code(410); return { error: 'expired' }; }
     return {
-      id: rec?.id ?? fileName,
-      taskId: rec?.task_id ?? null,
-      taskName: rec?.task_name ?? null,
+      id: sanitizeName(rec.id ?? fileName),
+      taskId: rec.task_id ?? null,
+      taskName: rec.task_name ?? null,
       fileName,
-      sizeBytes: rec?.size_bytes ?? stat.size,
-      targetLang: rec?.target_lang ?? null,
+      sizeBytes: rec.size_bytes ?? stat.size,
+      targetLang: rec.target_lang ?? null,
       createdAt,
-      expiresAt: rec?.expires_at ?? (createdAt + retentionDays * 86400000),
-      downloadUrl: `/artifacts/${encodeURIComponent(rec?.id ?? fileName)}/download`,
-      deletedAt: rec?.deleted_at ?? null,
+      expiresAt: rec.expires_at ?? (createdAt + retentionDays * 86400000),
+      downloadUrl: `/artifacts/${encodeURIComponent(sanitizeName(rec.id ?? fileName))}/download`,
+      deletedAt: rec.deleted_at ?? null,
     };
   });
 
   app.get('/artifacts/:id/download', async (req: any, reply: any) => {
-    const { id } = req.params;
-    const dec = decodeURIComponent(id);
+    const dec = sanitizeName(decodeURIComponent(req.params.id));
     let rec: any = null;
     try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
-    const fileName = rec?.file_name ?? dec;
-    const fp = rec?.file_path ?? `data/output/${fileName}`;
+    if (!rec || rec.deleted_at || (rec.expires_at && rec.expires_at <= Date.now())) { reply.code(404); return { error: 'not found' }; }
+    const fileName = sanitizeName(rec.file_name ?? dec);
+    const fp = safeOutputPath(rec.file_path ?? fileName);
+    if (!fp) { reply.code(400); return { error: 'invalid path' }; }
     const fs = await import('node:fs');
     if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
     const buf = fs.readFileSync(fp);
@@ -1381,12 +1374,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return buf;
   });
 
-  app.post('/artifacts', async (req: any) => {
+  app.post('/artifacts', async (req: any, reply: any) => {
     const body = req.body as any;
-    const sourceFileName = body?.sourceFileName ?? body?.source_file_name ?? body?.fileName ?? body?.filename ?? 'artifact';
-    const lang = body?.lang ?? body?.suffix ?? 'zh';
-    const fileName = body?.fileName ?? body?.file_name ?? `${sourceFileName}.${lang}`;
-    const filePath = body?.filePath ?? body?.file_path ?? `data/output/${fileName}`;
+    const sourceFileName = sanitizeName(body?.sourceFileName ?? body?.source_file_name ?? body?.fileName ?? body?.filename ?? 'artifact');
+    const lang = sanitizeName(body?.lang ?? body?.suffix ?? 'zh') || 'zh';
+    const fileName = sanitizeName(body?.fileName ?? body?.file_name ?? `${sourceFileName}.${lang}`);
+    const requestedPath = body?.filePath ?? body?.file_path ?? `data/output/${fileName}`;
+    const filePath = safeOutputPath(requestedPath) ?? `data/output/${fileName}`;
+    if (!safeOutputPath(filePath)) { reply.code(400); return { error: 'invalid path' }; }
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const taskName = body?.taskName ?? body?.task_name ?? null;
     const targetLang = body?.targetLang ?? body?.target_lang ?? null;
@@ -1396,21 +1391,22 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (sizeBytes == null) {
       try { const fs = await import('node:fs'); sizeBytes = fs.statSync(filePath).size; } catch { sizeBytes = 0; }
     }
-    const id = body?.id ?? `artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const id = sanitizeName(body?.id ?? `artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(id, taskId, taskName, fileName, filePath, body?.kind ?? 'final', targetLang, sizeBytes ?? 0, sourceFileName, now, now + retentionDays * 86400000, null);
     return { ok: true, id, fileName, expiresAt: now + retentionDays * 86400000 };
   });
 
   app.delete('/artifacts/:id', async (req: any) => {
-    const { id } = req.params;
-    const dec = decodeURIComponent(id);
+    const dec = sanitizeName(decodeURIComponent(req.params.id));
     let rec: any = null;
     try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
-    const fileName = rec?.file_name ?? dec;
-    const fp = rec?.file_path ?? `data/output/${fileName}`;
-    const fs = await import('node:fs');
-    try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
+    const fileName = rec ? sanitizeName(rec.file_name ?? dec) : dec;
+    const fp = rec ? safeOutputPath(rec.file_path ?? fileName) : safeOutputPath(fileName);
+    if (fp) {
+      const fs = await import('node:fs');
+      try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
+    }
     try { storage.db.prepare('UPDATE artifacts SET deleted_at=? WHERE id=? OR file_name=?').run(Date.now(), dec, dec); } catch {}
     try { storage.db.prepare('DELETE FROM artifacts WHERE id=? OR file_name=?').run(dec, dec); } catch {}
     return { ok: true };

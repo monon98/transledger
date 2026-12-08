@@ -18,6 +18,13 @@
 - UI 提供日志 tail 与过滤。
 
 
+## 日志与审计（v2）
+
+- 日志页手动刷新（不自动轮询），按日期分组展示，支持展开/折叠。
+- 按日查询：`GET /logs?date=YYYY-MM-DD`（或 `limit/offset` 分页）；无 date 返回最近分批。
+- 手动刷新：`POST /logs/refresh`。
+- 默认保留 30 天可配置（`logRetentionDays`）；`GET/POST /settings/logs`；到期自动清理审计记录与过旧日志。
+- `/logs` 默认返回最近 100 条；带分页/日期时返回 `{ date, lines, total, offset, limit }`。
 ## 限制与约束
 - 日志同步写入，可能阻塞事件循环。
 - `/audit` 仅返回最近 100 条；`/audit/export` 导出入口存在。

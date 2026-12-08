@@ -41,6 +41,21 @@
 - `POST /glossary/:term/retranslate-affected`：重译受影响词条。
 - 失败时无重试/配额控制；Google 直连可能被限流。
 
+## 术语管理过滤（v2）
+
+- 术语管理、检查翻译管理、重译词条管理不展示已删除或删除中的任务（`status='pending_delete'` 或记录不存在）。
+- 任务管理页仍可见并显示状态。
+
+## 自动需重译条件改进（v2）
+
+- 术语门禁仅 fixed/keep 术语参与；candidate 不参与。
+- whole-word 匹配（CJK 安全边界），避免子串误判；长术语优先于其子术语（最长匹配）。
+- fixed 仅在 `translation != term` 且未被 keep 覆盖时生效。
+- QA 门禁长度比例按 CJK 归一化长度计算，阈值 `0.15 ~ 8`。
+- 候选术语提取对重复 token 序列（同一词重复 ≥3）、重复短语、超长短语（>6 词）进行过滤/折叠；去重基于规范化 key；含停用词短语提高阈值。
+- 自动标记仅首次翻译（`isRetranslation === false`）；重译轮次不自动标记。
+- 门禁失败记录 `retranslate_reason`（`term`/`qa`/`term+qa`/`none`）到 ledger。
+
 ## 限制与约束
 - 跨任务提升/全局术语库未实现。
 - 术语表名 `glossary`（非 `terms`）。
