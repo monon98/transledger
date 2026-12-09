@@ -736,7 +736,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       broadcast({ type: 'task-deleted', id });
       return { ok: true, deleted: true, immediate: true };
     }
-    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const rows = storage.db.prepare('SELECT idx, COALESCE(source, (SELECT b.source FROM ledger b WHERE b.source_hash = ledger.source_hash AND b.source IS NOT NULL LIMIT 1)) AS source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
     const resolveTargetDel = (idx: number, fallback: string) => {
       try {
         const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
@@ -1081,7 +1081,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const pendingEntries = pendingWork.filter((e) => !e.target && !noTranslationIdx.has(e.idx));
       type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string; ok: number; retranslate?: number; retranslated?: number };
       const rows: LedgerRow[] = [];
-      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: null, target: r.target ?? null, channel: 'reused', ok: 1, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 });
+      const workByIdx = new Map(work.map((e) => [e.idx, e]));
+      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: workByIdx.get(r.idx)?.source ?? null, target: r.target ?? null, channel: 'reused', ok: 1, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 });
       for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, channel: 'imported', ok: 1 });
       for (const e of noTranslationWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), channel: 'no-translation', ok: 1 });
       for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, channel: 'pending', ok: 0 });
@@ -1477,7 +1478,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         } else {
         // 完成后生成最终输出文件
         try {
-          const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+          const rows = storage.db.prepare('SELECT idx, COALESCE(source, (SELECT b.source FROM ledger b WHERE b.source_hash = ledger.source_hash AND b.source IS NOT NULL LIMIT 1)) AS source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
           mkdirSync('data/output', { recursive: true });
           writeFileSync(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
         } catch {}
@@ -1742,8 +1743,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.get('/ledger', async (req: any) => {
     const taskId = req.query?.taskId ?? req.query?.task_id;
     try {
-      if (taskId) return storage.db.prepare('SELECT * FROM ledger WHERE task_id=? ORDER BY idx').all(taskId);
-      return storage.db.prepare('SELECT * FROM ledger ORDER BY task_id, idx LIMIT 500').all();
+      const cols = "task_id, idx, source_hash, COALESCE(source, (SELECT b.source FROM ledger b WHERE b.source_hash = ledger.source_hash AND b.source IS NOT NULL LIMIT 1)) AS source, target, channel, node_id, attempts, ok, error, duration_ms, created_at, retranslate, retranslated";
+      if (taskId) return storage.db.prepare(`SELECT ${cols} FROM ledger WHERE task_id=? ORDER BY idx`).all(taskId);
+      return storage.db.prepare(`SELECT ${cols} FROM ledger ORDER BY task_id, idx LIMIT 500`).all();
     } catch { return []; }
   });
   app.post('/ledger/:taskId/:idx/retranslate', async (req: any) => {
@@ -1981,8 +1983,30 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       else if (scope !== 'all' && scope !== '') { where.push('task_id=?'); params.push(scope); }
       if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
       const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      // 全部范围按术语去重：同一术语在多个任务各有一行时只展示一行（全局行优先，其次频次最高任务行，count 求和）；
+      // 同时过滤已删除任务残留的孤儿术语行（task_id 指向不存在任务）
+      if (scope === 'all' || scope === '') {
+        const orphanCond = "(task_id IS NULL OR task_id='' OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = glossary.task_id))";
+        const effWhere = whereSql ? `${whereSql} AND ${orphanCond}` : ` WHERE ${orphanCond}`;
+        const allRows = storage.db.prepare(`SELECT * FROM glossary${effWhere}`).all(...params) as any[];
+        const byTerm = new Map<string, any>();
+        for (const r of allRows) {
+          const cur = byTerm.get(r.term);
+          if (!cur) { byTerm.set(r.term, { ...r }); continue; }
+          const sumCount = (cur.count ?? 1) + (r.count ?? 1);
+          const curGlobal = !cur.task_id;
+          const rGlobal = !r.task_id;
+          if (rGlobal && !curGlobal) Object.assign(cur, r);
+          else if (!curGlobal && !rGlobal && (r.count ?? 1) > (cur.count ?? 1)) cur.task_id = r.task_id;
+          if (!cur.target && r.target) cur.target = r.target;
+          cur.count = sumCount;
+        }
+        const deduped = [...byTerm.values()].sort((a, b) => ((b.count ?? 1) - (a.count ?? 1)) || String(a.term).localeCompare(String(b.term)));
+        const total = deduped.length;
+        return { rows: deduped.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+      }
       const total = (storage.db.prepare(`SELECT COUNT(*) c FROM glossary${whereSql}`).get(...params) as any)?.c ?? 0;
-      const rows = storage.db.prepare(`SELECT * FROM glossary${whereSql} ORDER BY COALESCE(count,1) DESC, term ASC LIMIT ? OFFSET ?`).all(...params, pageSize, (page - 1) * pageSize);
+      const rows = storage.db.prepare(`SELECT * FROM glossary${whereSql} ORDER BY COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`).all(...params, pageSize, (page - 1) * pageSize);
       return { rows, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
     } catch { return { rows: [], total: 0, page: 1, pageSize: 10, totalPages: 1 }; }
   });

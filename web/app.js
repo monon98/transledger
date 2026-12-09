@@ -1239,7 +1239,7 @@ async function startImportFlow(file, existingPayload) {
     if (base) payload.baseTaskId = base;
     importJob.payload = payload;
     importJob.skipTerm = effectiveSkipTerm;
-    importJob.autoRun = effectiveSkipTerm; // 兼容旧行为：跳过术语分析/全已译时导入后自动开始翻译（但必须等导入完成）
+    importJob.autoRun = effectiveSkipTerm && !base; // 跳过术语/全已译时导入后自动开始翻译；基于已有任务创建不自动开始，等用户手动点开始翻译
     setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交任务（' + entries.length + ' 条）…', termStatus: termStatusHtml('started', false, false) });
     const res = await submitImportPayload(payload, payload.fileName);
     importJob.taskId = res.id;

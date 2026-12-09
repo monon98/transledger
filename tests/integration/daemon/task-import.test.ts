@@ -453,6 +453,9 @@ describe('async task import (POST /tasks)', () => {
     // 增量复用仍生效：相同 source_hash 的条目复用基任务译文
     const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
     expect(reused).toBe(3);
+    // 复用行须带原文（检查翻译/导出按原文展示，否则原文为空）
+    const reusedRow0 = db.prepare("SELECT source FROM ledger WHERE task_id=? AND idx=0").get(id);
+    expect(reusedRow0.source).toBe('base entry 0 Zephyr');
     // 重译标记透传：retranslate/retranslated 与基任务一致，无标记条目保持 0
     const r0 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=0').get(id);
     expect(r0.retranslate).toBe(1);
@@ -650,6 +653,29 @@ describe('async task import (POST /tasks)', () => {
     const res = await handler({ params: { id } }, fakeReply());
     expect(Array.isArray(res)).toBe(false);
     expect(res).toEqual({ 'Hello World': '你好世界', 'Good Morning': '早上好' });
+  });
+
+  it('glossary scope=all dedupes by term and hides orphan rows of deleted tasks', async () => {
+    const db = storage.db as any;
+    const mkTask = async (prefix: string) => {
+      const tid = `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+      trackFile(tid);
+      await callPost({ id: tid, entries: [{ idx: 0, source: `entry ${tid}` }], skipTermAnalysis: true });
+      await ctx.whenImportSettled(tid);
+      return tid;
+    };
+    const taskA = await mkTask('imp-dedup-a');
+    const taskB = await mkTask('imp-dedup-b');
+    const ins = db.prepare('INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,0,?,978307200000,?)');
+    ins.run('DupTerm', 'candidate', '', taskA, 5, 'dupterm');
+    ins.run('DupTerm', 'candidate', '', taskB, 7, 'dupterm');
+    ins.run('OrphanTerm', 'candidate', '', 'ghost-task-nonexistent', 3, 'orphanterm');
+    const handler = handlers.get('GET /glossary');
+    const res = await handler({ query: { scope: 'all', kind: 'all', page: '1', pageSize: '200' } }, fakeReply());
+    const dupRows = (res.rows as any[]).filter((r) => r.term === 'DupTerm');
+    expect(dupRows.length).toBe(1);
+    expect(dupRows[0].count).toBe(12);
+    expect((res.rows as any[]).some((r) => r.term === 'OrphanTerm')).toBe(false);
   });
 
   it('import and term extraction write key-behavior logs to daemon.log', async () => {
