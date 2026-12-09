@@ -312,17 +312,16 @@ describe('async task import (POST /tasks)', () => {
     expect(progress.done).toBe(7);
     expect(progress.total).toBe(10);
 
-    // 导出语义一致：纯数字条目以 target=原文导出，未完成条目不导出
+    // 导出语义一致：{原文: 译文} 映射，纯数字条目译文=原文导出，未完成条目不导出
     const exportHandler = handlers.get('GET /tasks/:id/export');
     const exported = await exportHandler({ params: { id } }, fakeReply());
-    const exportedByIdx = new Map(exported.map((r: any) => [r.idx, r]));
+    expect(Array.isArray(exported)).toBe(false);
     for (let i = 0; i < numericSources.length; i++) {
-      expect(exportedByIdx.get(i)?.target).toBe(numericSources[i]);
-      expect(exportedByIdx.get(i)?.channel).toBe('no-translation');
+      expect(exported[numericSources[i]]).toBe(numericSources[i]);
     }
-    expect(exportedByIdx.has(7)).toBe(false);
-    expect(exportedByIdx.has(8)).toBe(false);
-    expect(exportedByIdx.has(9)).toBe(false);
+    expect(exported[entries[7].source]).toBeUndefined();
+    expect(exported[entries[8].source]).toBeUndefined();
+    expect(exported[entries[9].source]).toBeUndefined();
     try { unlinkSync(join(process.cwd(), 'data', 'output', `${id}.json`)); } catch {}
   });
 
@@ -636,6 +635,21 @@ describe('async task import (POST /tasks)', () => {
     expect(row.ok).toBe(1);
     expect(row.retranslate).toBe(0);
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=? AND idx=0').get(id).c).toBe(0);
+  });
+
+  it('export returns {source: target} map format', async () => {
+    const id = `imp-export-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [{ idx: 0, source: 'Hello World' }, { idx: 1, source: 'Good Morning' }, { idx: 2, source: 'Untranslated Line' }];
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    db.prepare("UPDATE ledger SET target='你好世界', ok=1 WHERE task_id=? AND idx=0").run(id);
+    db.prepare("UPDATE ledger SET target='早上好', ok=1 WHERE task_id=? AND idx=1").run(id);
+    const handler = handlers.get('GET /tasks/:id/export');
+    const res = await handler({ params: { id } }, fakeReply());
+    expect(Array.isArray(res)).toBe(false);
+    expect(res).toEqual({ 'Hello World': '你好世界', 'Good Morning': '早上好' });
   });
 
   it('import and term extraction write key-behavior logs to daemon.log', async () => {

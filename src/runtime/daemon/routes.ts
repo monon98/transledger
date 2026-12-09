@@ -529,9 +529,19 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     });
   });
 
+  // 导出格式：{原文: 译文} 映射对象（按 idx 顺序构建，同原文后写覆盖先写；无原文的行跳过）
+  const buildExportMap = (rows: any[]): Record<string, string> => {
+    const map: Record<string, string> = {};
+    for (const r of rows) {
+      if (!r.source || !r.target || !r.ok) continue;
+      map[String(r.source)] = r.target;
+    }
+    return map;
+  };
+
   app.get('/tasks/:id/export', async (req: any, reply: any) => {
     const id = sanitizeName(req.params?.id);
-    const rows = storage.db.prepare('SELECT idx, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
     // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target
     const resolveTarget = (idx: number, fallback: string) => {
       try {
@@ -542,7 +552,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       } catch {}
       return fallback;
     };
-    const exported = rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTarget(r.idx, r.target) }));
+    const exported = buildExportMap(rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTarget(r.idx, r.target) })));
     try {
       mkdirSync('data/output', { recursive: true });
       writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
@@ -726,7 +736,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       broadcast({ type: 'task-deleted', id });
       return { ok: true, deleted: true, immediate: true };
     }
-    const rows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(id) as any[];
+    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
     const resolveTargetDel = (idx: number, fallback: string) => {
       try {
         const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
@@ -736,7 +746,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       } catch {}
       return fallback;
     };
-    const exported = rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTargetDel(r.idx, r.target) }));
+    const exported = buildExportMap(rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTargetDel(r.idx, r.target) })));
     try {
       const fs = await import('node:fs');
       fs.mkdirSync('data/output', { recursive: true });
@@ -1467,9 +1477,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         } else {
         // 完成后生成最终输出文件
         try {
-          const rows = storage.db.prepare('SELECT idx, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+          const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
           mkdirSync('data/output', { recursive: true });
-          writeFileSync(`data/output/${id}.json`, JSON.stringify(rows.filter((r: any) => r.target && r.ok), null, 2));
+          writeFileSync(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
         } catch {}
         // 完成后清理进程临时文件
         try {
