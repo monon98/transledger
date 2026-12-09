@@ -1303,6 +1303,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                   if (parts.length === batch.length) {
                     results = parts.map((p: string) => ({ ok: r.ok && (p ?? '').trim().length > 0, text: p, error: r.error }));
                   } else {
+                    log.warn({ taskId: id, nodeId, batchSize: batch.length, partsLength: parts.length }, 'batch line count mismatch, falling back to sequential per-item translation');
                     results = [];
                     for (const b of batch) {
                       const rr = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
@@ -1454,7 +1455,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             if (batch.length > 0 && chars + text.length > target) break;
             // mark claimed
             storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, r.idx);
-            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? null, avoidNode: r.avoid_node ?? null, text });
+            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? nodeId, avoidNode: r.avoid_node ?? null, text });
             chars += text.length;
             if (chars >= target) break;
             if (batch.length >= 20) break;
