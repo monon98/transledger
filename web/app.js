@@ -263,7 +263,7 @@ async function loadTasks() {
            const blob = new Blob([JSON.stringify(ex, null, 2)], { type: 'application/json' });
            const url = URL.createObjectURL(blob);
            const a = document.createElement('a'); a.href = url; a.download = id + '.json'; a.click(); URL.revokeObjectURL(url);
-           showToast('已导出 ' + (Array.isArray(ex) ? ex.length : 0) + ' 条', 'ok');
+           showToast('已导出 ' + (Array.isArray(ex) ? ex.length : Object.keys(ex).length) + ' 条', 'ok');
          }
          return;
        }
