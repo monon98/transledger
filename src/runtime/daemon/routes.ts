@@ -787,6 +787,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   const taskStopFlags = new Map<string, 'paused' | 'cancelled'>();
   // 运行态统计（供进度/任务列表展示使用条数与在用节点，及备选封顶提示）
   const runStats = new Map<string, { inFlight: number; cap: number; totalSlots: number; byNode: Record<string, number> }>();
+  // 全局条数（同时在飞批次数，默认5）：所有翻译节点公用，不是每节点单独配置
+  const getEntryConcurrency = (): number => {
+    try {
+      const r = storage.db.prepare("SELECT value FROM app_settings WHERE key='entryConcurrency'").get() as any;
+      const v = Math.floor(Number(r?.value));
+      return Number.isFinite(v) && v >= 1 ? Math.min(200, v) : 5;
+    } catch { return 5; }
+  };
 
   // ── 异步导入（POST /tasks 快速返回后在后台执行）────────────────────────────
   // 重活（术语提取、逐条入库、写文件、入队）全部移出响应路径；分批事务写入，
@@ -1257,7 +1265,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
-        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string }[]) => {
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol?: string } | null; usedProxy?: string | null }[]) => {
           if (batch.length === 0) return;
           const firstText = batch[0]!.text;
           const item = { idx: batch[0]!.idx, kind: 'plain' as const, text: firstText };
@@ -1286,7 +1294,11 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             let results: { ok: boolean; text: string; error?: string }[] = [];
             let nodeSwitches = 0;
             let usedProxy: string | null = null;
-            const MAX_SWITCHES = 3;
+            const MAX_SWITCHES = Math.max(3, schedNodes.length);
+            let entrySuccess = false;
+            const failedAttempts: Array<{ nodeId: string; failureType: string; lastError: string | null }> = [];
+            const fixedProxyArg = batch[0]!.proxyArg ?? undefined;
+            const fixedUsedProxy = batch[0]!.usedProxy ?? null;
             while (true) {
               const node = schedNodes.find(n => n.id === nodeId) as any;
               const adapter = (adapterMap.get(nodeId) ?? new GoogleFreeNode()) as any;
@@ -1298,9 +1310,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               const maxProxyRetries = proxyPool?.maxProxyRetries ?? 2;
               let batchSuccess = false;
               while (true) {
-                const proxy = proxyPool?.enabled ? proxyPool.pick() : undefined;
-                const proxyArg = proxy ? { host: proxy.host, port: proxy.port, protocol: proxy.protocol } : undefined;
-                usedProxy = proxy ? `${proxy.protocol ?? 'http'}://${proxy.host}:${proxy.port}` : null;
+                // 先代理后节点：本批代理在认领时已选定，失败只换翻译节点、不换代理
+                const proxyArg = fixedProxyArg;
+                usedProxy = fixedUsedProxy;
                 if (supportsBatch) {
                   const r = await adapter.translate({ text: combinedText, targetLang, proxy: proxyArg });
                   const parts = (r.text ?? '').split('\n');
@@ -1318,7 +1330,6 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                   failureType = classifyTranslationFailure({ ok: r.ok, text: r.text ?? '', error: r.error }, undefined, combinedText);
                   lastError = r.error ?? null;
                   if (r.ok && !allFailed) { batchSuccess = true; break; }
-                  if (isProxyRetryable(failureType as any) && proxyPool?.enabled && proxyAttempts < maxProxyRetries) { proxyAttempts++; continue; }
                   break;
                 } else {
                   let allFailed = true;
@@ -1333,23 +1344,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                   failureType = firstFail ? classifyTranslationFailure({ ok: false, text: firstFail.text ?? '', error: firstFail.error } as any, undefined, (firstFail as any)?.source) : 'unknown';
                   lastError = firstFail?.error ?? null;
                   if (!allFailed) { batchSuccess = true; break; }
-                  if (isProxyRetryable(failureType as any) && proxyPool?.enabled && proxyAttempts < maxProxyRetries) { proxyAttempts++; continue; }
                   break;
                 }
               }
               if (batchSuccess) {
                 try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
                 sched.recordSuccess(nodeId);
+                entrySuccess = true;
                 break;
               }
               try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1, last_failure_type=? WHERE id=?').run(failureType ?? 'unknown', nodeId); } catch {}
-              if (failureType === 'rate_limited') {
-                sched.recordFailure(nodeId, lastError ?? 'rate_limited', 30000);
-              } else if (failureType === 'quota_exhausted') {
-                sched.recordFailure(nodeId, lastError ?? 'quota_exhausted', 12 * 60 * 60 * 1000);
-              } else {
-                sched.recordFailure(nodeId, lastError ?? (failureType ?? 'unknown'));
-              }
+              // 先不冷却：换下一个翻译节点继续试，直到全部节点都不行才统一进冷却
+              failedAttempts.push({ nodeId, failureType: failureType ?? 'unknown', lastError });
               failedSources.add(nodeId);
               nodeSwitches++;
               if (nodeSwitches >= MAX_SWITCHES) break;
@@ -1358,6 +1364,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               nodeId = next.id;
             }
 
+          // 全部翻译节点都不行才进冷却（任一节点成功则不冷却先前失败的节点）
+          if (!entrySuccess) {
+            for (const fa of failedAttempts) {
+              if (fa.failureType === 'rate_limited') sched.recordFailure(fa.nodeId, fa.lastError ?? 'rate_limited', 30000);
+              else if (fa.failureType === 'quota_exhausted') sched.recordFailure(fa.nodeId, fa.lastError ?? 'quota_exhausted', 12 * 60 * 60 * 1000);
+              else sched.recordFailure(fa.nodeId, fa.lastError ?? fa.failureType);
+            }
+          }
           log.info({ taskId: id, batchSize: batch.length, nodeId, proxy: usedProxy, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
           // 写入台账
           for (let i = 0; i < batch.length; i++) {
@@ -1437,27 +1451,22 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           try { const done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0; const total = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total }); } catch {}
         };
 
-        // 条目级派发：一条对应一个代理节点；并发上限按节点各自条数，worker 数 = 启用节点条数总和
-        const nodeSlots = new Map<string, number>(schedNodes.map((n: any) => [String(n.id), Math.max(1, Number(n.maxConcurrent ?? 5) || 5)]));
-        const concurrency = Math.max(1, [...nodeSlots.values()].reduce((a, b) => a + b, 0));
-        // 代理备选可用数低于条数总和时以备选为上限并提示
+        // 条目进入队列按优先级选一个翻译节点（单次选定写入批次）；全局条数 = 同时在飞批次数上限（默认5，全局公用）
+        const globalConcurrency = getEntryConcurrency();
+        // 代理备选可用数低于全局条数时以备选为上限并提示
         const activeProxies = proxyPool?.enabled ? proxyPool.activeCount() : Infinity;
-        if (proxyPool?.enabled && activeProxies < concurrency) {
-          log.warn({ taskId: id, totalSlots: concurrency, activeProxies }, 'active proxies below requested concurrency, capped');
-          broadcast({ type: 'concurrency-capped', id, totalSlots: concurrency, activeProxies });
+        if (proxyPool?.enabled && activeProxies < globalConcurrency) {
+          log.warn({ taskId: id, totalSlots: globalConcurrency, activeProxies }, 'active proxies below requested concurrency, capped');
+          broadcast({ type: 'concurrency-capped', id, totalSlots: globalConcurrency, activeProxies });
         }
-        const effectiveConcurrency = Math.max(1, Math.min(concurrency, proxyPool?.enabled ? activeProxies : concurrency));
-        runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: concurrency, byNode: {} });
-        const inFlightByNode = new Map<string, number>();
+        const effectiveConcurrency = Math.max(1, Math.min(globalConcurrency, proxyPool?.enabled ? activeProxies : globalConcurrency));
+        runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, byNode: {} });
+        let inFlightBatches = 0;
         const claimBatch = () => {
-          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1").all(id) as any[];
+          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as any[];
           if (rows.length === 0) return [];
           const firstEntry = byIdx.get(rows[0].idx) ?? { source: '' };
           const firstItem = { idx: rows[0].idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
-          const fullNodes = new Set<string>();
-          for (const [nid, cap] of nodeSlots) {
-            if ((inFlightByNode.get(nid) ?? 0) >= cap) fullNodes.add(nid);
-          }
           // 重译避开上次节点：与 processOne 旧逻辑一致（有历史版本避开最新版本节点，否则 ledger 重译标记避开上次节点）
           let avoidNodeId: string | null = rows[0].avoid_node ?? null;
           if (!avoidNodeId) {
@@ -1472,18 +1481,35 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               }
             } catch {}
           }
+          // 先选代理节点：本批共用这一个代理，之后再按优先级选翻译节点；失败只换翻译节点
+          const pickedProxy = proxyPool?.enabled ? proxyPool.pick() : undefined;
+          const batchProxyArg = pickedProxy ? { host: pickedProxy.host, port: pickedProxy.port, protocol: pickedProxy.protocol } : null;
+          const batchUsedProxy = pickedProxy ? `${pickedProxy.protocol ?? 'http'}://${pickedProxy.host}:${pickedProxy.port}` : null;
           let nodeId = rows[0].preferred_node || '';
           if (!nodeId) {
-            const picked = sched.pickNode(firstItem, fullNodes, avoidNodeId ?? undefined);
+            const picked = sched.pickNode(firstItem, new Set<string>(), avoidNodeId ?? undefined);
             if (!picked) return [];
             nodeId = picked.id;
           }
-          inFlightByNode.set(nodeId, (inFlightByNode.get(nodeId) ?? 0) + 1);
+          const node = schedNodes.find(n => n.id === nodeId) as any;
+          const maxChars = node?.maxChars ?? 5000;
+          const target = Math.floor(maxChars * TARGET_RATIO);
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol?: string } | null; usedProxy?: string | null }[] = [];
+          let chars = 0;
+          for (const r of rows) {
+            const e = byIdx.get(r.idx) ?? { source: '' };
+            const text = e.source ?? '';
+            if (batch.length > 0 && chars + text.length > target) break;
+            storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, r.idx);
+            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? nodeId, avoidNode: r.avoid_node ?? null, text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy });
+            chars += text.length;
+            if (chars >= target) break;
+            if (batch.length >= 20) break;
+          }
+          inFlightBatches++;
           { const st = runStats.get(id); if (st) { st.inFlight++; st.byNode[nodeId] = (st.byNode[nodeId] ?? 0) + 1; } }
-          storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, rows[0].idx);
-          return [{ idx: rows[0].idx, sourceHash: rows[0].source_hash, preferredNode: nodeId, avoidNode: rows[0].avoid_node ?? null, text: firstEntry.source ?? '' }];
+          return batch;
         };
-        const totalInFlight = () => [...inFlightByNode.values()].reduce((a, b) => a + b, 0);
 
         const workers = Array.from({ length: effectiveConcurrency }, async () => {
           while (true) {
@@ -1491,14 +1517,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             if (stopReq) { log.info({ taskId: id, stop: stopReq }, 'run worker stopping at batch boundary'); break; }
             const batch = claimBatch();
             if (batch.length === 0) {
-              if (totalInFlight() > 0) { await new Promise((r) => setTimeout(r, 50)); continue; }
+              if (inFlightBatches > 0) { await new Promise((r) => setTimeout(r, 50)); continue; }
               break;
             }
             const nid = String(batch[0]!.preferredNode ?? '');
             try { await processOne(batch); }
             catch (e) { log.error({ taskId: id, error: String(e) }, 'batch failed'); }
             finally {
-              inFlightByNode.set(nid, Math.max(0, (inFlightByNode.get(nid) ?? 1) - 1));
+              inFlightBatches = Math.max(0, inFlightBatches - 1);
               const st = runStats.get(id); if (st) { st.inFlight = Math.max(0, st.inFlight - 1); st.byNode[nid] = Math.max(0, (st.byNode[nid] ?? 1) - 1); }
             }
           }
@@ -1933,6 +1959,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const n = Number(body?.retentionDays ?? body?.retention_days);
     if (Number.isFinite(n) && n > 0) setSetting('artifactRetentionDays', String(Math.floor(n)));
     return { retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) };
+  });
+  app.get('/settings/entry-concurrency', async () => ({ value: getEntryConcurrency() }));
+  app.post('/settings/entry-concurrency', async (req: any) => {
+    const v = Math.max(1, Math.min(200, Math.floor(Number(req.body?.value)) || 5));
+    try { storage.db.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('entryConcurrency', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(String(v), Date.now()); } catch {}
+    return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
   app.post('/settings/logs', async (req: any) => {

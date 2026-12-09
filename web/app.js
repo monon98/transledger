@@ -97,6 +97,7 @@ async function loadNodes() {
   const active = document.activeElement;
   if (active && active.closest && active.closest('#nodesBody')) return;
   const nodes = await api('/nodes').catch(() => []);
+  try { const ec = await api('/settings/entry-concurrency'); const ecEl = document.getElementById('entryConcurrency'); if (ecEl && ec) ecEl.value = ec.value ?? 5; } catch {}
   const tbody = document.getElementById('nodesBody');
   tbody.innerHTML = '';
   const allNodes = Array.isArray(nodes) ? nodes : [];
@@ -107,7 +108,6 @@ async function loadNodes() {
       <td>${n.id}</td><td>${n.type}</td>
       <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
       <td><input type="text" inputmode="numeric" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>
-      <td><input type="text" inputmode="numeric" value="${n.max_concurrent ?? 5}" data-id="${n.id}" data-field="max_concurrent" style="width:52px"/></td>
       <td>${n.max_chars ?? '-'}</td>
       <td>${n.batch ? '✓' : '✗'}</td>
       <td>${n.adult ? '✓' : '✗'}</td>`;
@@ -1314,6 +1314,12 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
   await loadProxy();
 });
 
+document.getElementById('entryConcurrencySaveBtn')?.addEventListener('click', async () => {
+  const v = Number(document.getElementById('entryConcurrency')?.value);
+  if (!Number.isFinite(v) || v < 1) { showToast('全局条数必须是数字', 'error'); return; }
+  const r = await api('/settings/entry-concurrency', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }) }).catch(() => null);
+  if (r && r.ok) showToast('全局条数已保存：' + r.value + '（下次开始翻译时生效）', 'ok'); else showToast('保存失败', 'error');
+});
 const _artSave = document.getElementById('artifactRetentionSaveBtn');
 if (_artSave) _artSave.addEventListener('click', async () => {
   const n = Number(document.getElementById('artifactRetentionDays').value);
