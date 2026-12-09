@@ -261,7 +261,7 @@ async function loadTasks() {
          }
          return;
        }
-        if (action === 'run') {
+        if (action === 'run' || action === 'resume') { // 继续翻译走 /run 真正重启循环（旧 /resume 只改状态）
          btn.disabled = true;
          try {
            const r = await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });

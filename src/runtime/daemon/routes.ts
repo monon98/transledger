@@ -710,6 +710,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     app.post(`/tasks/:id/${action}`, async (req: any) => {
       const id = sanitizeName(req.params?.id);
       const status = action === 'pause' ? 'paused' : action === 'cancel' ? 'cancelled' : 'running';
+      if (action === 'pause' || action === 'cancel') taskStopFlags.set(id, status as 'paused' | 'cancelled');
+      if (action === 'resume') taskStopFlags.delete(id);
       storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(status, Date.now(), id);
       broadcast({ type: `task-${action}`, id });
       return { ok: true };
@@ -717,6 +719,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   }
 
   const runningTasks = new Set<string>();
+  // 协作式停止标记：pause/cancel 置位后，worker 跑完在手批次、于批次边界退出；行尾不再覆盖为 done/failed
+  const taskStopFlags = new Map<string, 'paused' | 'cancelled'>();
 
   // ── 异步导入（POST /tasks 快速返回后在后台执行）────────────────────────────
   // 重活（术语提取、逐条入库、写文件、入队）全部移出响应路径；分批事务写入，
@@ -1145,6 +1149,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       return { ok: false, error: 'terms-not-ready', message: '术语分析未完成，请先完成术语分析后再开始翻译（可点击任务行的「术语分析」重新分析）', terms: termState };
     }
     runningTasks.add(id);
+    taskStopFlags.delete(id);
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
     log.info({ taskId: id, targetLang }, 'task started');
     broadcast({ type: 'task-started', id });
@@ -1392,6 +1397,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
         const workers = Array.from({ length: concurrency }, async () => {
           while (true) {
+            const stopReq = taskStopFlags.get(id);
+            if (stopReq) { log.info({ taskId: id, stop: stopReq }, 'run worker stopping at batch boundary'); break; }
             const batch = claimBatch();
             if (batch.length === 0) break;
             try { await processOne(batch); }
@@ -1399,6 +1406,11 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           }
         });
         await Promise.all(workers);
+        const stopFlagC = taskStopFlags.get(id);
+        if (stopFlagC) {
+          try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch {}
+          log.info({ taskId: id, stop: stopFlagC }, 'task run stopped before completion; remaining entries stay pending for resume');
+        } else {
         // 完成后生成最终输出文件
         try {
           const rows = storage.db.prepare('SELECT idx, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
@@ -1417,6 +1429,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         } else {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
           broadcast({ type: 'task-done', id });
+        }
         }
       } catch (e: any) {
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
