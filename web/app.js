@@ -829,8 +829,9 @@ async function loadReview(taskId) {
   });
 }
 document.getElementById('reviewLoadBtn').addEventListener('click', loadReview);
-document.getElementById('reviewKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadReview(); });
-document.getElementById('reviewStatusFilter').addEventListener('change', loadReview);
+document.getElementById('reviewKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') { pageState.review = 1; loadReview(); } });
+document.getElementById('reviewStatusFilter').addEventListener('change', () => { pageState.review = 1; loadReview(); });
+document.getElementById('reviewTaskSelect')?.addEventListener('change', () => { pageState.review = 1; loadReview(); });
 
 async function loadRetranslate(taskId) {
   const sel = document.getElementById('rtTaskSelect');
@@ -927,7 +928,7 @@ async function loadRetranslate(taskId) {
 document.getElementById('rtLoadBtn').addEventListener('click', () => loadRetranslate());
 // init task select on first show
 // add rtTaskSelect change handler
-document.getElementById('rtTaskSelect').addEventListener('change', () => loadRetranslate());
+document.getElementById('rtTaskSelect').addEventListener('change', () => { pageState.retranslate = 1; loadRetranslate(); });
 async function loadArtifacts() {
   try {
     const r = await api('/settings/artifacts');
