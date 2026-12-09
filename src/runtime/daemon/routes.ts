@@ -119,23 +119,23 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const enabledRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
     if (enabledRow) proxyPool.enabled = enabledRow.value === '1';
     const mpRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as any;
-    if (mpRow) proxyPool.maxParallel = Number(mpRow.value) || 3;
+    if (mpRow) proxyPool.maxParallel = Number(mpRow.value) || 5;
     const maRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_active'").get() as any;
     if (maRow) proxyPool.maxActive = Number(maRow.value) || 10;
     const rifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='refresh_interval_ms'").get() as any;
-    if (rifRow) proxyPool.refreshIntervalMs = Number(rifRow.value) || 3600000;
+    if (rifRow) proxyPool.refreshIntervalMs = Number(rifRow.value) || 86400000;
     const pifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_interval_ms'").get() as any;
-    if (pifRow) proxyPool.pingIntervalMs = Number(pifRow.value) || 120000;
+    if (pifRow) proxyPool.pingIntervalMs = Number(pifRow.value) || 600000;
     const mprRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_proxy_retries'").get() as any;
-    if (mprRow) proxyPool.maxProxyRetries = Number(mprRow.value) || 2;
+    if (mprRow) proxyPool.maxProxyRetries = Number(mprRow.value) || 3;
     const pdRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_degraded_threshold'").get() as any;
     if (pdRow) proxyPool.thresholds.pingDegraded = Number(pdRow.value) || 3;
     const puRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_unhealthy_threshold'").get() as any;
-    if (puRow) proxyPool.thresholds.pingUnhealthy = Number(puRow.value) || 5;
+    if (puRow) proxyPool.thresholds.pingUnhealthy = Number(puRow.value) || 6;
     const prRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_remove_threshold'").get() as any;
-    if (prRow) proxyPool.thresholds.pingRemove = Number(prRow.value) || 7;
+    if (prRow) proxyPool.thresholds.pingRemove = Number(prRow.value) || 9;
     const sfrRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='subscription_fail_remove_threshold'").get() as any;
-    if (sfrRow) proxyPool.thresholds.subscriptionFailRemove = Number(sfrRow.value) || 3;
+    if (sfrRow) proxyPool.thresholds.subscriptionFailRemove = Number(sfrRow.value) || 5;
     const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
     for (const r of rows) proxyPool.endpoints.push({
       id: r.id, host: r.host, port: r.port, protocol: r.protocol,
