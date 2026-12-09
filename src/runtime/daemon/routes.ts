@@ -212,15 +212,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
-    const n = proxyPool.importFromClashYaml(text, url);
     proxyPool.addSubscription(url);
+    const sub = proxyPool.subscriptions.find((s: any) => s.url === url);
+    const n = proxyPool.importFromClashYaml(text, sub?.id ?? url);
     saveProxy();
     return n;
   };
   const sortSubs = (subs: any[]) => subs.map((s: any) => ({
     id: s.id,
     url: s.url,
-    endpointCount: proxyPool.endpoints.filter(e => e.upstreamSubscription === s.id).length,
+    endpointCount: proxyPool.endpoints.filter(e => e.upstreamSubscription === s.id || e.upstreamSubscription === s.url).length,
     failCount: s.failCount,
     lastRefreshAt: s.lastRefreshAt,
     lastError: s.lastError,
@@ -290,7 +291,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       proxyLog(`imported ${n} endpoints from URL ${url} (total ${proxyPool.endpoints.length})`);
       const sub = proxyPool.subscriptions.find((s: any) => s.url === url);
       const sid = sub?.id ?? url;
-      return { imported: n, updated: Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === sid).length - n), total: proxyPool.endpoints.length, subscription: sub ? { id: sub.id, url: sub.url, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === sid).length, failCount: sub.failCount, lastRefreshAt: sub.lastRefreshAt, lastError: sub.lastError, status: sub.status } : null };
+      const epCount = proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === sid || e.upstreamSubscription === url).length;
+      return { imported: n, updated: Math.max(0, epCount - n), total: proxyPool.endpoints.length, subscription: sub ? { id: sub.id, url: sub.url, endpointCount: epCount, failCount: sub.failCount, lastRefreshAt: sub.lastRefreshAt, lastError: sub.lastError, status: sub.status } : null };
     } catch (e: any) {
       proxyLog(`import-url failed: ${e?.message ?? e}`);
       return { error: String(e?.message ?? e) };
@@ -802,14 +804,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     onProgress?: (done: number, total: number) => void,
     shouldAbort?: () => boolean,
   ): Promise<{ termCount: number; derivedCount: number }> => {
-    const { collectCandidateFrequencies, processTermsFromFrequencies } = await import('../../application/term/term-normalizer.js');
+    log.info({ taskId: id, sources: sources.length }, 'term extraction started');
+    const { collectCandidateFrequencies, processTermsFromFrequencies, collectLowercaseWords } = await import('../../application/term/term-normalizer.js');
     // 先分片收集未过滤频次并跨片归并，最后按全量文本数统一阈值收尾：
     // 旧实现逐片 processTerms 会丢掉跨片频次（每片 3 次、全量 120 次的术语在每片都被阈值过滤掉）。
     const freqMerged = new Map<string, { term: string; count: number; kind: string }>();
+    // 大小写一致性缓存：跨片并集全小写出现过的单词，收尾统一过滤（既大写开头又出现过全小写的词排除）
+    const lowercaseWords = new Set<string>();
     const TERM_CHUNK = 200;
     for (let k = 0; k < sources.length; k += TERM_CHUNK) {
       if (shouldAbort?.()) throw IMPORT_ABORTED;
       const slice = sources.slice(k, k + TERM_CHUNK);
+      for (const w of collectLowercaseWords(slice)) lowercaseWords.add(w);
       for (const f of collectCandidateFrequencies(slice)) {
         const key = f.term.toLowerCase();
         const existing = freqMerged.get(key);
@@ -819,7 +825,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       onProgress?.(Math.min(k + TERM_CHUNK, sources.length), sources.length);
       await yieldToLoop();
     }
-    const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()] as any, sources.length, 0);
+    const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()] as any, sources.length, 0, undefined, lowercaseWords);
     // 候选上限规模化（替代旧实现固定 candidates.slice(0, 50)）：50 下限、按文本数 5% 线性增长、上限 500，
     // 避免大文件下绝大多数候选被截断、同时保证入库行数与（可选）自动翻译抓取量有界。
     const TERM_CANDIDATE_CAP_MAX = 500;
@@ -944,6 +950,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const hasBaseTask = !!baseTaskIdEarly && String(baseTaskIdEarly) !== id && taskExists(String(baseTaskIdEarly));
       const skipTerm = body?.skipTermAnalysis === true || hasBaseTask || work.every((e) => !!e.target);
       const termSkipped = skipTerm || work.length === 0;
+      if (termSkipped) {
+        const reason = hasBaseTask ? 'base-task' : (body?.skipTermAnalysis === true ? 'explicit' : (work.length === 0 ? 'empty' : 'all-target'));
+        log.info({ taskId: id, reason, baseTaskId: hasBaseTask ? String(baseTaskIdEarly) : undefined }, 'term extraction skipped');
+      }
       let termCount = 0;
       let termError: string | null = null;
       if (!termSkipped) {
@@ -977,16 +987,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       }
 
       // ---------- 增量复用（基于已有任务） ----------
-      let reusedRows: Array<{ idx: number; sourceHash: string; target?: string }> = [];
+      let reusedRows: Array<{ idx: number; sourceHash: string; target?: string; retranslate?: number; retranslated?: number }> = [];
       let pendingWork = work;
       const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
       if (baseTaskId && work.length) {
         try {
-          const oldRows = importDb.prepare('SELECT source_hash, target, ok FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
-          const oldEntries = oldRows.map((r: any) => ({ idx: 0, source: '', sourceHash: r.source_hash, target: r.ok ? r.target : undefined }));
+          const oldRows = importDb.prepare('SELECT source_hash, target, ok, retranslate, retranslated FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
+          const oldEntries = oldRows.map((r: any) => ({ idx: 0, source: '', sourceHash: r.source_hash, target: r.ok ? r.target : undefined, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 }));
           const { matchIncremental } = await import('../../application/incremental/matcher.js');
           const res = matchIncremental(oldEntries as any, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })) as any);
-          reusedRows = res.reused.map((r: any) => ({ idx: r.idx, sourceHash: r.sourceHash, target: r.target }));
+          reusedRows = res.reused.map((r: any) => ({ idx: r.idx, sourceHash: r.sourceHash, target: r.target, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 }));
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
         } catch (e: any) {
@@ -1003,15 +1013,15 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const noTranslationWork = pendingWork.filter((e) => !e.target && isNoTranslationText(e.source));
       const noTranslationIdx = new Set(noTranslationWork.map((e) => e.idx));
       const pendingEntries = pendingWork.filter((e) => !e.target && !noTranslationIdx.has(e.idx));
-      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string; ok: number };
+      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string; ok: number; retranslate?: number; retranslated?: number };
       const rows: LedgerRow[] = [];
-      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: null, target: r.target ?? null, channel: 'reused', ok: 1 });
+      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: null, target: r.target ?? null, channel: 'reused', ok: 1, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 });
       for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, channel: 'imported', ok: 1 });
       for (const e of noTranslationWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), channel: 'no-translation', ok: 1 });
       for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, channel: 'pending', ok: 0 });
 
       broadcastImportProgress(id, 'ledger', 0, total);
-      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at, retranslate, retranslated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
       const queueStmt = importDb.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?,?,?,?,?,?,?)');
       const now = Date.now();
       for (let i = 0; i < rows.length; i += IMPORT_BATCH) {
@@ -1019,7 +1029,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const batch = rows.slice(i, i + IMPORT_BATCH);
         runInTransaction(() => {
           for (const r of batch) {
-            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, null, 0, r.ok, null, 0, now);
+            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, null, 0, r.ok, null, 0, now, r.retranslate ?? 0, r.retranslated ?? 0);
             if (r.channel === 'pending') queueStmt.run(id, r.idx, r.sourceHash, 'pending', null, 0, null);
           }
         });
@@ -1084,6 +1094,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     broadcastImportProgress(id, 'started', 0, total);
     // 快速返回任务 id：重活在响应发出后再启动（setImmediate），前端凭 id + WS 进度感知导入状态
     setImmediate(() => { void runTaskImport(id, name, body); });
+    log.info({ taskId: id, name, entries: total, baseTaskId: body?.baseTaskId ?? body?.base_task_id ?? null, skipTermAnalysis: body?.skipTermAnalysis === true }, 'task import accepted');
     return { id, name, importing: true };
   });
 
@@ -1129,7 +1140,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再运行' };
     // 术语分析未完成禁止开始翻译：避免术语尚未生成/确认就开译导致译名不一致（前端确认提示之外再加一道服务端门禁）
     const termState = getTermAnalysisState(id);
-    if (!termState.complete) return { ok: false, error: 'terms-not-ready', message: '术语分析未完成，请先完成术语分析后再开始翻译（可点击任务行的「术语分析」重新分析）', terms: termState };
+    if (!termState.complete) {
+      log.warn({ taskId: id, terms: termState }, 'task run rejected: term analysis not ready');
+      return { ok: false, error: 'terms-not-ready', message: '术语分析未完成，请先完成术语分析后再开始翻译（可点击任务行的「术语分析」重新分析）', terms: termState };
+    }
     runningTasks.add(id);
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
     log.info({ taskId: id, targetLang }, 'task started');
@@ -1826,7 +1840,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const content = fs.readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
       let lines = content.split('\n');
       if (date) {
-        lines = lines.filter(l => l.includes(String(date)));
+        // 纯文本行含 ISO 日期字符串；pino JSON 行只有 epoch 毫秒 time 字段——两种都匹配当日（本地时区）
+        const dayStart = new Date(`${date}T00:00:00`).getTime();
+        const dayEnd = dayStart + 86400000;
+        lines = lines.filter(l => {
+          if (l.includes(String(date))) return true;
+          const m = l.match(/"time":(\d{10,})/);
+          if (!m) return false;
+          const t = Number(m[1]);
+          return Number.isFinite(t) && t >= dayStart && t < dayEnd;
+        });
       }
       const total = lines.length;
       const page = lines.slice(offset, offset + limit);

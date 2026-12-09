@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 
 /** 增量条目。 */
-export interface IncrementalEntry { idx: number; source: string; sourceHash: string; target?: string; }
+export interface IncrementalEntry { idx: number; source: string; sourceHash: string; target?: string; retranslate?: number; retranslated?: number; }
 
 /** 增量匹配结果。 */
 export interface IncrementalResult {
@@ -45,7 +45,7 @@ export function matchIncremental(oldEntries: IncrementalEntry[], newEntries: Inc
   for (const n of newEntries) {
     const o = oldMap.get(n.sourceHash);
     if (!o) { toTranslate.push(n); }
-    else if (o.target) { reused.push({ ...n, target: o.target }); }
+    else if (o.target) { reused.push({ ...n, target: o.target, retranslate: o.retranslate ?? 0, retranslated: o.retranslated ?? 0 }); }
     else { changed.push(n); toTranslate.push(n); }
   }
   return { toTranslate, reused, changed, removed };

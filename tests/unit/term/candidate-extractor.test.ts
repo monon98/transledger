@@ -17,7 +17,7 @@ import {
  */
 describe('candidate extraction frequency threshold', () => {
   it('keeps small-file behavior: repeated term kept, singleton filtered', () => {
-    const texts = ['Zephyr flies', 'Zephyr soars high', 'Quux appears once'];
+    const texts = ['the Zephyr flies', 'the Zephyr soars high', 'Quux appears once'];
     const terms = extractCandidateTerms(texts).map((t) => t.term);
     expect(terms).toContain('Zephyr');
     expect(terms).not.toContain('Quux');
@@ -25,7 +25,7 @@ describe('candidate extraction frequency threshold', () => {
 
   it('large file: term far below the old linear 5% threshold is still extracted', () => {
     // 8000 条、Zephyr 出现 60 次：旧阈值 max(3, 8000*0.05)=400 会过滤掉；新对数阈值（base=5，单词 adj=6）保留
-    const texts = Array.from({ length: 8000 }, (_, i) => (i < 60 ? `Zephyr marker ${i}` : `plain filler text ${i}`));
+    const texts = Array.from({ length: 8000 }, (_, i) => (i < 60 ? `the Zephyr marker ${i}` : `plain filler text ${i}`));
     expect(extractCandidateTerms(texts).map((t) => t.term)).toContain('Zephyr');
   });
 
@@ -43,7 +43,7 @@ describe('candidate extraction frequency threshold', () => {
   });
 
   it('frequencies are unfiltered; filtering is a separate step driven by total size', () => {
-    const freqs = extractCandidateTermFrequencies(['Zephyr flies once']);
+    const freqs = extractCandidateTermFrequencies(['the Zephyr flies once']);
     expect(freqs.find((f) => f.term === 'Zephyr')?.count).toBe(1);
     const single = [{ term: 'Zephyr', count: 1, kind: 'candidate' as const }];
     expect(filterCandidateTermsByFrequency(single, 8000, 0)).toHaveLength(0);
@@ -55,7 +55,7 @@ describe('cross-chunk frequency aggregation', () => {
   it('retains terms whose per-chunk frequency is below the per-chunk threshold', () => {
     // 40 片 × 200 条；Zephyr 每片 3 次、全量 120 次
     const chunks = Array.from({ length: 40 }, (_, c) =>
-      Array.from({ length: 200 }, (_, i) => (i < 3 ? `Zephyr chunk ${c} entry ${i}` : `filler entry ${c} ${i}`)),
+      Array.from({ length: 200 }, (_, i) => (i < 3 ? `the Zephyr chunk ${c} entry ${i}` : `filler entry ${c} ${i}`)),
     );
     const merged = new Map<string, { term: string; count: number; kind: 'candidate' }>();
     for (const chunk of chunks) {
@@ -101,7 +101,7 @@ describe('function-word stopwords', () => {
     const terms = extractCandidateTerms(texts).map((t) => t.term.toLowerCase());
     for (const w of words) expect(terms).not.toContain(w.toLowerCase());
     // 对照：非常见词在同等频次下仍可入选
-    const withZephyr = [...texts, ...suffixes.map((s) => `Zephyr ${s}`)];
+    const withZephyr = [...texts, ...suffixes.map((s) => `the Zephyr ${s}`)];
     expect(extractCandidateTerms(withZephyr).map((t) => t.term)).toContain('Zephyr');
   });
 
@@ -130,5 +130,61 @@ describe('function-word stopwords', () => {
     expect(terms.some((term) => term.split(/\s+/).includes('i'))).toBe(false);
     expect(terms.some((term) => term.split(/\s+/).includes('you'))).toBe(false);
     expect(terms).toContain('zephyr quantum leap');
+  });
+});
+
+describe('sentence-initial single capitalized words', () => {
+  it('does not count a lone capitalized word at sentence start, but counts it mid-sentence', () => {
+    const initialOnly = Array.from({ length: 5 }, () => 'Rushing through the corridor');
+    expect(extractCandidateTerms(initialOnly).map((t) => t.term)).not.toContain('Rushing');
+    const midSentence = Array.from({ length: 5 }, () => 'the Rushing wind blew past');
+    expect(extractCandidateTerms(midSentence).map((t) => t.term)).toContain('Rushing');
+    // 句号后也算句首
+    const afterPeriod = Array.from({ length: 5 }, () => 'he paused. Rushing footsteps echoed');
+    expect(extractCandidateTerms(afterPeriod).map((t) => t.term)).not.toContain('Rushing');
+  });
+
+  it('keeps multi-word phrases at sentence start', () => {
+    const texts = Array.from({ length: 5 }, () => 'Zephyr Quantum Leap slept soundly');
+    expect(extractCandidateTerms(texts).map((t) => t.term)).toContain('Zephyr Quantum Leap');
+  });
+
+  it('single-word entries are exempt from the I-combination rule', () => {
+    // 多词短语含独立 I → 整短语丢弃；单 token 词条（Li）不受 I 规则影响
+    const phraseTexts = Array.from({ length: 5 }, () => 'Abby I Run Fast');
+    expect(extractCandidateTerms(phraseTexts).map((t) => t.term.toLowerCase()).some((term) => term.split(/\s+/).includes('i'))).toBe(false);
+    const singleTexts = Array.from({ length: 5 }, () => 'we met Li yesterday');
+    expect(extractCandidateTerms(singleTexts).map((t) => t.term)).toContain('Li');
+  });
+});
+
+describe('case consistency: words must always appear capitalized', () => {
+  it('excludes a word that also appears all-lowercase somewhere in the texts', () => {
+    const texts = [
+      ...Array.from({ length: 5 }, () => 'the Sitting man paused'),
+      ...Array.from({ length: 5 }, () => 'he was sitting quietly'),
+      ...Array.from({ length: 5 }, () => 'the Zephyr gleamed brightly'),
+    ];
+    const terms = extractCandidateTerms(texts).map((t) => t.term);
+    expect(terms).not.toContain('Sitting');
+    expect(terms).toContain('Zephyr');
+  });
+
+  it('excludes a phrase when any constituent word appears lowercase', () => {
+    const texts = [
+      ...Array.from({ length: 5 }, () => 'the Quantum Leap hypothesis held'),
+      ...Array.from({ length: 5 }, () => 'a quantum leap in thinking'),
+    ];
+    const terms = extractCandidateTerms(texts).map((t) => t.term);
+    expect(terms).not.toContain('Quantum Leap');
+  });
+
+  it('filter step drops candidates whose words appear in the lowercase cache', () => {
+    const freqs = [
+      { term: 'Zephyr', count: 50, kind: 'candidate' as const },
+      { term: 'Sitting', count: 50, kind: 'candidate' as const },
+    ];
+    const kept = filterCandidateTermsByFrequency(freqs, 100, 0, new Set(['sitting']));
+    expect(kept.map((t) => t.term)).toEqual(['Zephyr']);
   });
 });

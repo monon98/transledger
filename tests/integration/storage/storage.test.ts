@@ -78,4 +78,19 @@ describe('storage', () => {
     s.close();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('default nodes: bing > google-internal > google-free, all three enabled', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-'));
+    const dbPath = join(dir, 't.sqlite');
+    const s = createStorage(dbPath);
+    const rows = s.db.prepare("SELECT id, enabled, priority FROM nodes WHERE id IN ('bing','google-internal','google-free')").all() as any[];
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect(byId['bing']?.enabled).toBe(1);
+    expect(byId['google-internal']?.enabled).toBe(1);
+    expect(byId['google-free']?.enabled).toBe(1);
+    expect(byId['bing']?.priority).toBeGreaterThan(byId['google-internal']?.priority);
+    expect(byId['google-internal']?.priority).toBeGreaterThan(byId['google-free']?.priority);
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, mkdirSync, unlinkSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
@@ -437,6 +437,9 @@ describe('async task import (POST /tasks)', () => {
     await ctx.whenImportSettled(baseId);
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm')").run(baseId, Date.now());
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedKeep','keep',NULL,?,0,2,?,'inheritedkeep')").run(baseId, Date.now());
+    // 基任务条目重译标记应透传到复用行，而不是清零（idx0 待重译、idx1 已重译）
+    db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=0').run(baseId);
+    db.prepare('UPDATE ledger SET retranslate=1, retranslated=1 WHERE task_id=? AND idx=1').run(baseId);
 
     const entries = [0, 1, 2].map((i) => ({ idx: i, source: `base entry ${i} Zephyr` }));
     await callPost({ id, entries, baseTaskId: baseId });
@@ -451,6 +454,16 @@ describe('async task import (POST /tasks)', () => {
     // 增量复用仍生效：相同 source_hash 的条目复用基任务译文
     const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
     expect(reused).toBe(3);
+    // 重译标记透传：retranslate/retranslated 与基任务一致，无标记条目保持 0
+    const r0 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=0').get(id);
+    expect(r0.retranslate).toBe(1);
+    expect(r0.retranslated).toBe(0);
+    const r1 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=1').get(id);
+    expect(r1.retranslate).toBe(1);
+    expect(r1.retranslated).toBe(1);
+    const r2 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=2').get(id);
+    expect(r2.retranslate).toBe(0);
+    expect(r2.retranslated).toBe(0);
   });
 
   it('async glossary delete marks affected entries in the background', async () => {
@@ -532,4 +545,57 @@ describe('async task import (POST /tasks)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('import and term extraction write key-behavior logs to daemon.log', async () => {
+    const id = `imp-log-${Date.now()}`;
+    trackFile(id);
+    const logPath = process.env.LOG_PATH ?? join(process.cwd(), 'data', 'daemon.log');
+    const offsetBefore = existsSync(logPath) ? statSync(logPath).size : 0;
+    const entries = [0, 1, 2].map((i) => ({ idx: i, source: `Zephyr Quantum Leap entry ${i}` }));
+    await callPost({ id, entries });
+    await ctx.whenImportSettled(id);
+    // pino 文件流可能异步落盘，轮询等待关键行为日志出现
+    const deadline = Date.now() + 5000;
+    let delta = '';
+    while (Date.now() < deadline) {
+      if (existsSync(logPath)) {
+        const buf = readFileSync(logPath);
+        if (buf.length >= offsetBefore) delta = buf.subarray(offsetBefore).toString('utf-8');
+      }
+      if (delta.includes('task import accepted') && delta.includes('term extraction started')) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(delta).toContain('task import accepted');
+    expect(delta).toContain('term extraction started');
+    expect(delta).toContain(id);
+  });
+
+  it('GET /logs?date= includes pino JSON lines (epoch time) of that day', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-logdate-'));
+    const app = await buildServer(join(dir, 'logdate.db'));
+    try {
+      const taskId = `logdate-task-${Date.now()}`;
+      const add = await app.inject({ method: 'POST', url: '/tasks', payload: { id: taskId, entries: [{ idx: 0, source: 'Zephyr Quantum Leap slept' }] } });
+      expect(add.statusCode).toBe(200);
+      const today = new Date().toLocaleDateString('en-CA');
+      const deadline = Date.now() + 8000;
+      let lines: string[] = [];
+      while (Date.now() < deadline) {
+        // 当天日志可能超过 500 行（端点按时间升序分页）——先取 total 再读最后一页
+        const head = await app.inject({ method: 'GET', url: `/logs?date=${today}&limit=1&offset=0` });
+        const total = JSON.parse(head.payload).total ?? 0;
+        const res = await app.inject({ method: 'GET', url: `/logs?date=${today}&limit=500&offset=${Math.max(0, total - 500)}` });
+        const body = JSON.parse(res.payload);
+        lines = Array.isArray(body.lines) ? body.lines : [];
+        if (lines.some((l) => l.includes(taskId) && l.includes('task import accepted')) && lines.some((l) => l.includes(taskId) && l.includes('term extraction'))) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      // pino JSON 行只有 epoch time 字段、没有日期字符串——按日期过滤时也必须能查到
+      expect(lines.some((l) => l.includes(taskId) && l.includes('task import accepted'))).toBe(true);
+      expect(lines.some((l) => l.includes(taskId) && l.includes('term extraction'))).toBe(true);
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15000);
 });

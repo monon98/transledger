@@ -71,6 +71,21 @@ describe('proxy pool (WP2.7)', () => {
     expect(count).toBe(2);
   });
 
+  it('refreshSubscription tags endpoints with subscription id (endpoint count stays correct)', async () => {
+    const pool = createProxyPool(true);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => YAML })));
+    try {
+      const n = await pool.refreshSubscription('http://sub.example/feed');
+      expect(n).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const sub = pool.subscriptions.find(s => s.url === 'http://sub.example/feed')!;
+    expect(sub).toBeTruthy();
+    // 端点打标必须是订阅 UUID（路由层按此计数），不能是 URL——否则端点数恒为 0
+    expect(pool.endpoints.filter(e => e.upstreamSubscription === sub.id).length).toBe(2);
+  });
+
   it('sortEndpoints orders by healthy desc, priority desc, latency asc', () => {
     const pool = createProxyPool(true);
     pool.importFromClashYaml(YAML);

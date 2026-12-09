@@ -65,15 +65,29 @@ function adaptiveMinCount(entryCount: number, totalChars: number): number {
   return Math.min(8, 3 + Math.floor(Math.log10(entryCount / 50)));
 }
 
+/** 判断匹配起始位置是否位于句首：文本开头、句末标点（. ! ? 等）之后或换行之后。 */
+function isSentenceStartAt(text: string, idx: number): boolean {
+  const before = text.slice(0, idx).replace(/[ \t"'“”‘’()\[\]{}]+$/u, '');
+  if (before === '') return true;
+  const last = before[before.length - 1];
+  return last === '\n' || last === '\r' || (last !== undefined && '.!?。！？…'.includes(last));
+}
+
 export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[] {
   const freq = new Map<string, number>();
   const canonical = new Map<string, string>();
   for (const t of texts) {
-    const matches = t.match(/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g) ?? [];
-    for (const raw of matches) {
+    const matches = t.matchAll(/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g);
+    for (const mm of matches) {
+      const raw = mm[0] ?? '';
+      const startIdx = mm.index ?? 0;
       const m = raw.trim().replace(/\s+/g, ' ');
       if (m.length < 2) continue;
       const words = m.split(/\s+/).filter(Boolean);
+      // 句首单独出现的大写单词不统计（多为句首普通词被大写造成的假阳性，如 Rushing/Sitting）；
+      // 同一词在句中非句首出现时仍会计数。多词短语在句首不受此规则影响。
+      // I 组合规则（下方 FUNCTION_WORDS 任意位置）只作用于多词短语，单个词语除外（如 Li）。
+      if (words.length === 1 && isSentenceStartAt(t, startIdx)) continue;
       // 丢弃重复 token 序列（同一词重复 >=3）
       if (words.length >= 3 && new Set(words.map(w => w.toLowerCase())).size === 1) continue;
       // 丢弃重复短语（如 A A A）
@@ -98,13 +112,32 @@ export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[
 }
 
 /**
+ * 收集文本中以全小写形式出现过的单词集合（缓存）：同一词若既以首字母大写形式被
+ * 提取为候选、又在文本中以全小写形式出现过（如句首大写的普通词 Sitting/sitting），
+ * 说明它并非始终大写的专名/术语，应排除。分片场景由调用方逐片收集后并集传入过滤。
+ */
+export function collectLowercaseWordSet(texts: string[]): Set<string> {
+  const set = new Set<string>();
+  for (const t of texts) {
+    const tokens = t.match(/[A-Za-z]+/g) ?? [];
+    for (const tok of tokens) {
+      if (tok.length >= 2 && tok === tok.toLowerCase()) set.add(tok);
+    }
+  }
+  return set;
+}
+
+/**
  * 按频次阈值过滤候选（自适应阈值基于全量文本条目数）。
  * 长度加权：多词术语阈值降低 1，单词术语阈值提高 1；含停用词短语提高 2。
+ * 传入 lowercaseWords（collectLowercaseWordSet 的并集缓存）时，任一组成词在文本中
+ * 出现过全小写形式的候选一律排除——术语的组成单词必须全部始终以首字母大写出现。
  */
-export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCount: number, minCount = 0): CandidateTerm[] {
+export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCount: number, minCount = 0, lowercaseWords?: ReadonlySet<string>): CandidateTerm[] {
   const baseMin = minCount > 0 ? minCount : adaptiveMinCount(entryCount, 0);
   return freqs.filter((c) => {
     const words = c.term.split(/\s+/).filter(Boolean);
+    if (lowercaseWords && words.some((w) => lowercaseWords.has(w.toLowerCase()))) return false;
     const wordCount = words.length;
     const hasStop = words.some(w => STOP.has(w.toLowerCase()));
     const adjustedMin = (wordCount >= 2 ? Math.max(1, baseMin - 1) : baseMin + 1) + (hasStop ? 2 : 0);
@@ -118,5 +151,5 @@ export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCou
  * 否则逐片过滤会丢掉跨片累计才达标的术语。
  */
 export function extractCandidateTerms(texts: string[], minCount = 0): CandidateTerm[] {
-  return filterCandidateTermsByFrequency(extractCandidateTermFrequencies(texts), texts.length, minCount);
+  return filterCandidateTermsByFrequency(extractCandidateTermFrequencies(texts), texts.length, minCount, collectLowercaseWordSet(texts));
 }

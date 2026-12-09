@@ -94,7 +94,7 @@
       <h2>术语管理（可标记是否需重新翻译）</h2>
       <p style="font-size:12px;color:#666;margin:4px 0 8px;">提取规则：从原文中抽取连续大写开头的短语（如 Machine Learning、New York），按出现频次过滤（默认至少 2 次）；默认类型为「候选术语」，可手动改为「保留原文」或「固定译文」。删除固定译文会自动标记受影响词条需重译。</p>
       <div class="row">
-        <label>范围 <select id="termScopeSelect"><option value="all">全部</option><option value="global">全局</option></select></label>
+        <label>范围 <select id="termScopeSelect"><option value="global">全局</option></select></label>
         <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
         <label>翻译节点（全局） <select id="glossaryNode"><option value="">默认调度</option></select></label>
          <button id="translateAllTermsBtn" class="btn">一键翻译</button>

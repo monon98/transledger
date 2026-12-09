@@ -283,8 +283,9 @@ export function createProxyPool(
     const sub = findSub(url);
     try {
       const text = await fetchText(url);
-      const { /*imported*/ } = { imported: 0 };
-      const imported = importYaml(text, url);
+      if (!sub) addSubscriptionFn(url);
+      const sid = findSub(url)?.id ?? url;
+      const imported = importYaml(text, sid);
       // update sub metadata
       if (sub) {
         sub.failCount = 0;

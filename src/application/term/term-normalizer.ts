@@ -2,7 +2,7 @@
  * 应用层：术语归一化服务 —— 整合提取、归一化、聚类为统一管线。
  */
 
-import { extractCandidateTerms, extractCandidateTermFrequencies, filterCandidateTermsByFrequency, type CandidateTerm } from './candidate-extractor.js';
+import { extractCandidateTerms, extractCandidateTermFrequencies, filterCandidateTermsByFrequency, collectLowercaseWordSet, type CandidateTerm } from './candidate-extractor.js';
 import { normalizeTermKey, normalizeVariants, areNormalizedEqual } from '../../domain/term/normalize.js';
 import { clusterCandidateTerms, clusterOnlyExtraction, type ClusteredTerm } from '../../domain/term/cluster.js';
 
@@ -15,6 +15,14 @@ export type TermClusterConfig = { maxEditDistance?: number; minJaccard?: number;
  */
 export function collectCandidateFrequencies(texts: string[]): CandidateTerm[] {
   return extractCandidateTermFrequencies(texts);
+}
+
+/**
+ * 分片聚合用：收集本片文本中出现过全小写形式的单词（缓存）。
+ * 调用方跨片并集后传入 processTermsFromFrequencies，排除既大写开头又出现过全小写的词。
+ */
+export function collectLowercaseWords(texts: string[]): Set<string> {
+  return collectLowercaseWordSet(texts);
 }
 
 export interface NormalizedCandidate extends CandidateTerm {
@@ -97,8 +105,9 @@ export function processTermsFromFrequencies(
   totalTexts: number,
   minCount = 0,
   clusterConfig?: TermClusterConfig,
+  lowercaseWords?: ReadonlySet<string>,
 ): NormalizedCandidate[] {
-  const filtered = filterCandidateTermsByFrequency(freqs, totalTexts, minCount);
+  const filtered = filterCandidateTermsByFrequency(freqs, totalTexts, minCount, lowercaseWords);
   const capped = [...filtered].sort((a, b) => b.count - a.count).slice(0, 1000);
   return normalizeAndCluster(capped, clusterConfig);
 }

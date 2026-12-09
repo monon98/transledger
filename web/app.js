@@ -1,6 +1,6 @@
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 const routes = ['tasks','terms','review','retranslate','artifacts','nodes','proxy','logs','audit'];
-let termScopeFilter = 'all';
+let termScopeFilter = 'global';
 const PAGE_SIZE = 10;
 const pageState = { tasks:1, terms:1, review:1, retranslate:1, nodes:1, subs:1, cand:1, full:1, artifacts:1, logs:1 };
 let logsPageSize = 50;
@@ -331,20 +331,20 @@ async function loadGlossary() {
   loadGlossaryNodes();
   const sel = document.getElementById('termScopeSelect');
   const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
-  const scopeParam = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : 'all';
+  const scopeParam = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : 'global';
   const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(pageState.terms || 1), pageSize: String(PAGE_SIZE) });
   // 范围选项与术语页并发加载；仅服务端分页返回当前页数据，翻页不再全量拉取 glossary
   const [tasks, gRes] = await Promise.all([
-    (Array.isArray(allTasks) && allTasks.length) ? Promise.resolve(allTasks) : api('/tasks').catch(() => []),
+    api('/tasks').catch(() => []),
     api('/glossary?' + params.toString()).catch(() => null),
   ]);
   // populate options (keep current selection)，签名未变不重建 DOM
-  const cur = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : (sel.value || 'global');
+  const cur = termScopeFilter || sel.value || 'global';
   const opts = ['<option value="global">全局</option>'];
   (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
   const optsHtml = opts.join('');
   if (sel.dataset.opts !== optsHtml) { sel.innerHTML = optsHtml; sel.dataset.opts = optsHtml; }
-  if (!cur || cur === 'all') termScopeFilter = 'global';
+  if (!cur) termScopeFilter = 'global';
   if (termScopeFilter) sel.value = termScopeFilter;
   if (sel.value) termScopeFilter = sel.value;
 
@@ -1384,7 +1384,7 @@ try {
             // no-op: list refresh below will show status
           }
         }
-        loadAll();
+        // 进度 tick 只刷新导入面板，不重建任务列表（避免导入中反复清空列表闪烁）；完成时由 task-imported 一次性刷新
       } else if (msg.type === 'task-imported') {
         if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
           // 仅更新可见状态；完成收尾/自动启动由 startImportFlow 统一处理，避免重复 toast/重复 run
@@ -1433,7 +1433,8 @@ try {
           setImportProgress({ termStatus: '<span class="status-badge status-completed">术语完成</span> ' + esc(note) });
         }
         showToast('术语分析完成' + (msg.id ? ('：' + msg.id) : '') + ((msg.terms != null) ? ('（' + msg.terms + ' 条）') : ''), 'ok');
-        loadAll();
+        // 导入中的术语完成不重建列表（task-imported 时统一刷新一次）；手动重分析则立即刷新
+        if (!(importJob && msg.id && String(msg.id) === String(importJob.taskId))) loadAll();
       } else if (msg.type === 'task-term-error') {
         if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
           const err = msg.error || msg.message || '术语分析失败';
