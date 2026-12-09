@@ -881,6 +881,7 @@ async function loadRetranslate(taskId) {
     tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')}${rtBadge}${redBadge} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
       <td>
         <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;" ${e.retranslate ? 'disabled' : ''}>需重译</button>
+        <button data-action="keep-original" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">保持原文</button>
         <span style="font-size:11px;color:#999;" title="选择版本后自动替换当前译文并删除其他版本">选择即应用</span>
       </td>`;
     tbody.appendChild(tr);
@@ -907,6 +908,19 @@ async function loadRetranslate(taskId) {
         await api('/ledger/' + encodeURIComponent(t) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) });
         showToast('已标记需重译', 'ok');
       } catch (e) { showToast('标记失败', 'error'); }
+      loadRetranslate(t);
+      loadReview();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=keep-original]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const t = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      try {
+        const r = await api('/ledger/' + encodeURIComponent(t) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) });
+        if (r && r.error) throw new Error(r.error);
+        showToast('已保持原文（无需翻译）', 'ok');
+      } catch (e) { showToast('保持原文失败', 'error'); }
       loadRetranslate(t);
       loadReview();
     });

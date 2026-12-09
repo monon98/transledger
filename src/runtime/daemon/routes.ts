@@ -1740,6 +1740,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const { taskId, idx } = req.params;
     const body = req.body as any;
     try {
+      if (body?.keepOriginal) {
+        // 保持原文：target=原文、通道 no-translation、ok=1，清重译标记并删除队列行（不再送翻译节点）
+        const row = storage.db.prepare('SELECT source FROM ledger WHERE task_id=? AND idx=?').get(taskId, Number(idx)) as any;
+        if (!row) return { error: 'entry not found' };
+        storage.db.prepare("UPDATE ledger SET target=source, channel='no-translation', ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?").run(taskId, Number(idx));
+        try { storage.db.prepare('DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, Number(idx)); } catch {}
+        return { ok: true, keepOriginal: true };
+      }
       storage.db.prepare('UPDATE ledger SET retranslate=? WHERE task_id=? AND idx=?').run(body?.retranslate ? 1 : 0, taskId, Number(idx));
       return { ok: true };
     } catch (e: any) { return { error: String(e?.message ?? e) }; }

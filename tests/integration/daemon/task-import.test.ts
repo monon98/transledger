@@ -619,6 +619,25 @@ describe('async task import (POST /tasks)', () => {
     }
   });
 
+  it('keepOriginal marks entry no-translation with target=source and removes queue row', async () => {
+    const id = `imp-keeporig-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [{ idx: 0, source: 'Keep This Original 42' }, { idx: 1, source: 'Translate Me Please' }];
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=? AND idx=0').get(id).c).toBe(1);
+    const handler = handlers.get('POST /ledger/:taskId/:idx/retranslate');
+    const res = await handler({ params: { taskId: id, idx: '0' }, body: { keepOriginal: true } }, fakeReply());
+    expect(res.ok).toBe(true);
+    const row = db.prepare('SELECT source, target, channel, ok, retranslate FROM ledger WHERE task_id=? AND idx=0').get(id);
+    expect(row.target).toBe(row.source);
+    expect(row.channel).toBe('no-translation');
+    expect(row.ok).toBe(1);
+    expect(row.retranslate).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=? AND idx=0').get(id).c).toBe(0);
+  });
+
   it('import and term extraction write key-behavior logs to daemon.log', async () => {
     const id = `imp-log-${Date.now()}`;
     trackFile(id);
