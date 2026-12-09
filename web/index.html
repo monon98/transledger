@@ -101,7 +101,7 @@
         <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" style="width:100px;"></label>
         <select id="newTermKind"><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
         <button id="addTermBtn" class="btn">加入术语</button>
-        <label>频次 ≤ <input id="batchDeleteMaxCount" type="number" value="20" min="0" style="width:64px;"></label>
+        <label>频次 ≤ <input id="batchDeleteMaxCount" type="text" inputmode="numeric" value="20" min="0" style="width:64px;"></label>
         <button id="batchDeleteTermsBtn" class="btn">批量删除低频</button>
       </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>范围</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
@@ -147,7 +147,7 @@
         </ul>
       </details>
       <div class="row">
-        <label>产物保留期(天) <input type="number" id="artifactRetentionDays" min="1" value="7" style="width:60px;"/></label>
+        <label>产物保留期(天) <input type="text" inputmode="numeric" id="artifactRetentionDays" min="1" value="7" style="width:60px;"/></label>
         <button id="artifactRetentionSaveBtn">保存保留期</button>
       </div>
       <table style="margin-top:8px;"><thead><tr><th>ID</th><th>任务</th><th>文件名</th><th>大小</th><th>创建时间</th><th>过期时间</th><th>操作</th></tr></thead><tbody id="artifactsBody"></tbody></table>
@@ -182,7 +182,7 @@
             <option value="100">100</option>
           </select>
         </label>
-        <label style="margin-left:12px;">日志保留期(天) <input type="number" id="logRetentionDays" min="1" value="30" style="width:60px;"/></label>
+        <label style="margin-left:12px;">日志保留期(天) <input type="text" inputmode="numeric" id="logRetentionDays" min="1" value="30" style="width:60px;"/></label>
         <button id="logRetentionSaveBtn">保存日志保留期</button>
       </div>
       <pre id="logTail"></pre>
@@ -197,16 +197,16 @@
         <span id="proxyStatus" class="badge">-</span>
       </div>
       <div class="row" style="margin-top:6px;">
-        <label>并行代理数 <input type="number" id="proxyMaxParallel" min="1" value="3" style="width:50px;"/></label>
-        <label style="margin-left:12px;">备选池大小 <input type="number" id="proxyMaxActive" min="1" value="10" style="width:50px;"/></label>
-        <label style="margin-left:12px;">节点报错重试次数 <input type="number" id="proxyMaxProxyRetries" min="0" value="2" style="width:50px;"/></label>
+        <label>并行代理数 <input type="text" inputmode="numeric" id="proxyMaxParallel" min="1" value="3" style="width:50px;"/></label>
+        <label style="margin-left:12px;">备选池大小 <input type="text" inputmode="numeric" id="proxyMaxActive" min="1" value="10" style="width:50px;"/></label>
+        <label style="margin-left:12px;">节点报错重试次数 <input type="text" inputmode="numeric" id="proxyMaxProxyRetries" min="0" value="2" style="width:50px;"/></label>
       </div>
       <div class="row" style="margin-top:6px;">
-        <label>Ping间隔(ms) <input type="number" id="proxyPingIntervalMs" min="10000" value="120000" style="width:80px;"/></label>
-        <label style="margin-left:12px;">降级阈值 <input type="number" id="pingDegradedThreshold" min="1" value="3" style="width:50px;"/></label>
-        <label style="margin-left:12px;">不健康阈值 <input type="number" id="pingUnhealthyThreshold" min="1" value="5" style="width:50px;"/></label>
-        <label style="margin-left:12px;">移除阈值 <input type="number" id="pingRemoveThreshold" min="1" value="7" style="width:50px;"/></label>
-        <label style="margin-left:12px;">订阅失败移除阈值 <input type="number" id="subscriptionFailRemoveThreshold" min="1" value="3" style="width:50px;"/></label>
+        <label>Ping间隔(ms) <input type="text" inputmode="numeric" id="proxyPingIntervalMs" min="10000" value="120000" style="width:80px;"/></label>
+        <label style="margin-left:12px;">降级阈值 <input type="text" inputmode="numeric" id="pingDegradedThreshold" min="1" value="3" style="width:50px;"/></label>
+        <label style="margin-left:12px;">不健康阈值 <input type="text" inputmode="numeric" id="pingUnhealthyThreshold" min="1" value="5" style="width:50px;"/></label>
+        <label style="margin-left:12px;">移除阈值 <input type="text" inputmode="numeric" id="pingRemoveThreshold" min="1" value="7" style="width:50px;"/></label>
+        <label style="margin-left:12px;">订阅失败移除阈值 <input type="text" inputmode="numeric" id="subscriptionFailRemoveThreshold" min="1" value="3" style="width:50px;"/></label>
         <button id="proxyEditBtn" style="margin-left:12px;">编辑</button>
         <button id="proxySaveSettingsBtn" style="margin-left:12px;">保存</button>
       </div>
@@ -222,7 +222,7 @@
       </div>
       <div class="row" style="margin-top:6px;">
         <label><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新订阅链接池</label>
-        <label style="margin-left:8px;">间隔(分钟) <input type="number" id="proxyRefreshIntervalMin" min="1" value="60" style="width:60px;"/></label>
+        <label style="margin-left:8px;">间隔(分钟) <input type="text" inputmode="numeric" id="proxyRefreshIntervalMin" min="1" value="60" style="width:60px;"/></label>
         <button id="proxyAutoRefreshSaveBtn" style="margin-left:8px;">保存自动刷新</button>
         <span style="margin-left:8px;font-size:12px;color:#666;">说明：自动刷新仅针对订阅链接池，按间隔重新拉取订阅并更新全池/备选池；与代理启用开关独立。</span>
       </div>

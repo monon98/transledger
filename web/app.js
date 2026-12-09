@@ -16,7 +16,7 @@ function pager(id, total, page, onChange, size) {
     if (page < pages) html += '<button data-p="next">下一页</button> <button data-p="last">尾页</button> ';
   }
   if (pages > 1) {
-    html += '<span style="margin-left:6px;">跳转到 <input type="number" min="1" max="' + pages + '" value="' + page + '" data-jump="1" style="width:52px;"/> <button data-p="jump">GO</button></span>';
+    html += '<span style="margin-left:6px;">跳转到 <input type="text" inputmode="numeric" value="' + page + '" data-jump="1" style="width:52px;"/> <button data-p="jump">GO</button></span>';
   }
   el.innerHTML = html;
   el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
@@ -101,7 +101,7 @@ async function loadNodes() {
     tr.innerHTML = `
       <td>${n.id}</td><td>${n.type}</td>
       <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
-      <td><input type="number" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>
+      <td><input type="text" inputmode="numeric" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>
       <td>${n.max_chars ?? '-'}</td>
       <td>${n.batch ? '✓' : '✗'}</td>
       <td>${n.adult ? '✓' : '✗'}</td>`;
@@ -113,6 +113,7 @@ async function loadNodes() {
       const id = e.target.dataset.id;
       const field = e.target.dataset.field;
       const val = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+      if (field === 'priority' && !Number.isFinite(val)) { showToast('优先级必须是数字', 'error'); loadNodes(); return; }
       await api('/nodes/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [field]: val }) }).catch(()=>{});
       showToast('节点已更新', 'ok');
     });
@@ -1300,6 +1301,8 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
   };
   const maxParallel = Number(document.getElementById('proxyMaxParallel').value);
   const maxActive = Number(document.getElementById('proxyMaxActive').value);
+  const _proxyNums = [pingIntervalMs, maxProxyRetries, maxParallel, maxActive, thresholds.pingDegraded, thresholds.pingUnhealthy, thresholds.pingRemove, thresholds.subscriptionFailRemove];
+  if (_proxyNums.some((v) => !Number.isFinite(v))) { showToast('代理参数必须是数字', 'error'); return; }
   try {
     const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxParallel, maxActive }) });
     if (r.error) throw new Error(r.error);
@@ -1315,6 +1318,7 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
 const _artSave = document.getElementById('artifactRetentionSaveBtn');
 if (_artSave) _artSave.addEventListener('click', async () => {
   const n = Number(document.getElementById('artifactRetentionDays').value);
+  if (!Number.isFinite(n) || n < 1) { showToast('产物保留期必须是数字（天）', 'error'); return; }
   await api('/settings/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
   showToast('产物保留期已保存', 'ok');
   loadArtifacts();
@@ -1322,6 +1326,7 @@ if (_artSave) _artSave.addEventListener('click', async () => {
 const _logSave = document.getElementById('logRetentionSaveBtn');
 if (_logSave) _logSave.addEventListener('click', async () => {
   const n = Number(document.getElementById('logRetentionDays').value);
+  if (!Number.isFinite(n) || n < 1) { showToast('日志保留期必须是数字（天）', 'error'); return; }
   await api('/settings/logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
   showToast('日志保留期已保存', 'ok');
 });
