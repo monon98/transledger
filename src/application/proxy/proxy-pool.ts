@@ -43,6 +43,7 @@ export interface ProxyPool {
   maxParallel: number;
   maxActive: number;
   refreshIntervalMs: number;
+  autoRefresh: boolean;
   pingIntervalMs: number;
   maxProxyRetries: number;
   thresholds: ProxyThresholds;
@@ -70,7 +71,7 @@ export function createProxyPool(
   enabled = false,
   maxParallel = 5,
   maxActive = 10,
-  options?: { refreshIntervalMs?: number; pingIntervalMs?: number; thresholds?: Partial<ProxyThresholds>; maxProxyRetries?: number }
+  options?: { refreshIntervalMs?: number; pingIntervalMs?: number; thresholds?: Partial<ProxyThresholds>; maxProxyRetries?: number; autoRefresh?: boolean }
 ): ProxyPool {
   const endpoints: ProxyEndpoint[] = [];
   const subscriptions: ProxySubscription[] = [];
@@ -84,6 +85,7 @@ export function createProxyPool(
     subscriptionFailRemove: options?.thresholds?.subscriptionFailRemove ?? 5,
   };
   let refreshIntervalMs = options?.refreshIntervalMs ?? 86400000;
+  let autoRefresh = options?.autoRefresh ?? false;
   let pingIntervalMs = options?.pingIntervalMs ?? 600000;
   let maxProxyRetries = options?.maxProxyRetries ?? 3;
   let refreshInProgress = false;
@@ -349,7 +351,9 @@ export function createProxyPool(
       }
     },
     get refreshIntervalMs() { return refreshIntervalMs; },
-    set refreshIntervalMs(v: number) { refreshIntervalMs = Math.max(60000, Number(v) || 3600000); },
+    set refreshIntervalMs(v: number) { refreshIntervalMs = Math.max(60000, Number(v) || 86400000); },
+    get autoRefresh() { return autoRefresh; },
+    set autoRefresh(v: boolean) { autoRefresh = !!v; },
     get pingIntervalMs() { return pingIntervalMs; },
     set pingIntervalMs(v: number) { pingIntervalMs = Math.max(10000, Number(v) || 600000); },
     get maxProxyRetries() { return maxProxyRetries; },

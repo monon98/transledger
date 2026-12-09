@@ -75,11 +75,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
   const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
   // 代理池配置一次性下发：保存只写待应用快照，下次开始翻译（/run）时统一应用到池，运行中再改保存不影响当前运行。
-  let pendingProxySettings: { refreshIntervalMs: number; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number } | null = null;
+  let pendingProxySettings: { refreshIntervalMs: number; autoRefresh: boolean; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number } | null = null;
   function effectiveProxySettings() {
     const p = pendingProxySettings;
     return {
       refreshIntervalMs: p?.refreshIntervalMs ?? proxyPool.refreshIntervalMs,
+      autoRefresh: p?.autoRefresh ?? proxyPool.autoRefresh,
       pingIntervalMs: p?.pingIntervalMs ?? proxyPool.pingIntervalMs,
       maxProxyRetries: p?.maxProxyRetries ?? proxyPool.maxProxyRetries,
       thresholds: p?.thresholds ?? proxyPool.thresholds,
@@ -91,6 +92,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (!pendingProxySettings) {
       pendingProxySettings = {
         refreshIntervalMs: proxyPool.refreshIntervalMs,
+        autoRefresh: proxyPool.autoRefresh,
         pingIntervalMs: proxyPool.pingIntervalMs,
         maxProxyRetries: proxyPool.maxProxyRetries,
         thresholds: { ...proxyPool.thresholds },
@@ -104,6 +106,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (!pendingProxySettings) return;
     const p = pendingProxySettings;
     proxyPool.refreshIntervalMs = p.refreshIntervalMs;
+    proxyPool.autoRefresh = p.autoRefresh;
     proxyPool.pingIntervalMs = p.pingIntervalMs;
     proxyPool.maxProxyRetries = p.maxProxyRetries;
     proxyPool.thresholds = { ...p.thresholds };
@@ -124,6 +127,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (maRow) proxyPool.maxActive = Number(maRow.value) || 10;
     const rifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='refresh_interval_ms'").get() as any;
     if (rifRow) proxyPool.refreshIntervalMs = Number(rifRow.value) || 86400000;
+    const arRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='auto_refresh'").get() as any;
+    if (arRow) proxyPool.autoRefresh = arRow.value === '1';
     const pifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_interval_ms'").get() as any;
     if (pifRow) proxyPool.pingIntervalMs = Number(pifRow.value) || 600000;
     const mprRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_proxy_retries'").get() as any;
@@ -195,6 +200,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         ['max_parallel', String(eff.maxParallel)],
         ['max_active', String(eff.maxActive)],
         ['refresh_interval_ms', String(eff.refreshIntervalMs)],
+        ['auto_refresh', eff.autoRefresh ? '1' : '0'],
         ['ping_interval_ms', String(eff.pingIntervalMs)],
         ['max_proxy_retries', String(eff.maxProxyRetries)],
         ['ping_degraded_threshold', String(eff.thresholds.pingDegraded)],
@@ -230,7 +236,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   setTimeout(runPingLoop, proxyPool.pingIntervalMs);
   // 订阅定时刷新（按 refreshIntervalMs），仅在代理启用时执行
   const runRefreshLoop = async () => {
-    if (proxyPool.enabled) {
+    if (proxyPool.enabled && proxyPool.autoRefresh) {
       try {
         const beforeUrls = new Set(proxyPool.subscriptionUrls);
         const beforeMeta = new Map(proxyPool.subscriptions.map((s: any) => [s.url, { failCount: s.failCount, lastError: s.lastError, lastRefreshAt: s.lastRefreshAt, status: s.status }]));
@@ -282,6 +288,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     maxParallel: proxyPool.maxParallel,
     maxActive: proxyPool.maxActive,
     refreshIntervalMs: proxyPool.refreshIntervalMs,
+    autoRefresh: effectiveProxySettings().autoRefresh,
     pingIntervalMs: proxyPool.pingIntervalMs,
     thresholds: proxyPool.thresholds,
     endpoints: sortEndpoints(),
@@ -414,6 +421,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       if (!Number.isFinite(v) || v < 60000 || v > 86400000) return { error: 'invalid refreshIntervalMs' };
       pending.refreshIntervalMs = v;
     }
+    if (body?.autoRefresh !== undefined) {
+      pending.autoRefresh = !!body.autoRefresh;
+    }
     if (body?.pingIntervalMs !== undefined) {
       const v = Number(body.pingIntervalMs);
       if (!Number.isFinite(v) || v < 10000) return { error: 'invalid pingIntervalMs' };
@@ -447,6 +457,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const eff = effectiveProxySettings();
     return {
       refreshIntervalMs: eff.refreshIntervalMs,
+      autoRefresh: eff.autoRefresh,
       pingIntervalMs: eff.pingIntervalMs,
       maxProxyRetries: eff.maxProxyRetries,
       thresholds: eff.thresholds,

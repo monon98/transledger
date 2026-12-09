@@ -530,12 +530,13 @@ async function loadProxy() {
   if (p.maxActive) document.getElementById('proxyMaxActive').value = p.maxActive;
   if (p.maxProxyRetries !== undefined) document.getElementById('proxyMaxProxyRetries').value = p.maxProxyRetries;
   if (p.refreshIntervalMs) document.getElementById('proxyRefreshIntervalMin').value = Math.round(p.refreshIntervalMs / 60000);
+  if (p.autoRefresh !== undefined) document.getElementById('proxyAutoRefresh').checked = !!p.autoRefresh;
   if (p.pingIntervalMs) document.getElementById('proxyPingIntervalMs').value = p.pingIntervalMs;
   if (p.thresholds) {
     document.getElementById('pingDegradedThreshold').value = p.thresholds.pingDegraded ?? 3;
-    document.getElementById('pingUnhealthyThreshold').value = p.thresholds.pingUnhealthy ?? 5;
-    document.getElementById('pingRemoveThreshold').value = p.thresholds.pingRemove ?? 7;
-    document.getElementById('subscriptionFailRemoveThreshold').value = p.thresholds.subscriptionFailRemove ?? 3;
+    document.getElementById('pingUnhealthyThreshold').value = p.thresholds.pingUnhealthy ?? 6;
+    document.getElementById('pingRemoveThreshold').value = p.thresholds.pingRemove ?? 9;
+    document.getElementById('subscriptionFailRemoveThreshold').value = p.thresholds.subscriptionFailRemove ?? 5;
   }
   const endpoints = p.endpoints || [];
   const subs = p.subscriptions || [];
@@ -678,29 +679,15 @@ document.getElementById('proxyRefreshBtn').addEventListener('click', async () =>
     showToast('刷新失败：' + e.message, 'error');
   }
 });
-let autoRefreshTimer = null;
-function startAutoRefresh() {
-  if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
-  const autoEl = document.getElementById('proxyAutoRefresh');
-  if (autoEl && autoEl.checked) {
-    const mins = Number(document.getElementById('proxyRefreshIntervalMin').value) || 60;
-    const ms = Math.max(60000, mins * 60 * 1000);
-    autoRefreshTimer = setInterval(() => { const b = document.getElementById('proxyRefreshBtn'); if (b) b.click(); }, ms);
-  }
-}
-const _autoRefresh = document.getElementById('proxyAutoRefresh');
-if (_autoRefresh) _autoRefresh.addEventListener('change', startAutoRefresh);
-const _autoRefreshMin = document.getElementById('proxyRefreshIntervalMin');
-if (_autoRefreshMin) _autoRefreshMin.addEventListener('change', startAutoRefresh);
 const _autoRefreshSave = document.getElementById('proxyAutoRefreshSaveBtn');
 if (_autoRefreshSave) _autoRefreshSave.addEventListener('click', async () => {
-  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 60) * 60 * 1000);
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 1440) * 60 * 1000);
+  const autoRefresh = !!document.getElementById('proxyAutoRefresh')?.checked;
   try {
-    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs }) });
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, autoRefresh }) });
     if (r.error) throw new Error(r.error);
     showToast('自动刷新设置已保存，下次开始翻译时生效', 'ok');
   } catch (e) { showToast('保存失败：' + e.message, 'error'); }
-  startAutoRefresh();
 });
 
 document.getElementById('proxyToggle').addEventListener('change', async (e) => {
@@ -1325,7 +1312,6 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
   const eb = document.getElementById('proxyEditBtn');
   if (eb) eb.textContent = '编辑';
   await loadProxy();
-  startAutoRefresh();
 });
 
 const _artSave = document.getElementById('artifactRetentionSaveBtn');
