@@ -687,7 +687,7 @@ if (_autoRefreshSave) _autoRefreshSave.addEventListener('click', async () => {
   try {
     const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs }) });
     if (r.error) throw new Error(r.error);
-    showToast('自动刷新设置已保存', 'ok');
+    showToast('自动刷新设置已保存，下次开始翻译时生效', 'ok');
   } catch (e) { showToast('保存失败：' + e.message, 'error'); }
   startAutoRefresh();
 });
@@ -711,7 +711,7 @@ document.getElementById('proxyMaxParallel').addEventListener('change', async (e)
   try {
     const r = await api('/proxy/max-parallel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxParallel: v }) });
     if (r.error) throw new Error(r.error);
-    showToast(`并行代理数设为 ${r.maxParallel}`, 'ok');
+    showToast(`并行代理数已保存（${r.maxParallel}），下次开始翻译时生效`, 'ok');
   } catch (err) {
     showToast('设置失败：' + err.message, 'error');
     loadProxy();
@@ -723,7 +723,7 @@ document.getElementById('proxyMaxActive').addEventListener('change', async (e) =
   try {
     const r = await api('/proxy/max-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxActive: v }) });
     if (r.error) throw new Error(r.error);
-    showToast(`备选池大小设为 ${r.maxActive}`, 'ok');
+    showToast(`备选池大小已保存（${r.maxActive}），下次开始翻译时生效`, 'ok');
   } catch (err) {
     showToast('设置失败：' + err.message, 'error');
     loadProxy();
@@ -1306,7 +1306,7 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
   try {
     const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxParallel, maxActive }) });
     if (r.error) throw new Error(r.error);
-    showToast('设置已保存', 'ok');
+    showToast('设置已保存，下次开始翻译时生效', 'ok');
   } catch (e) { showToast('保存失败：' + e.message, 'error'); }
   proxyEditing = false;
   const eb = document.getElementById('proxyEditBtn');

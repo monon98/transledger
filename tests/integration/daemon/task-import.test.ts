@@ -546,6 +546,47 @@ describe('async task import (POST /tasks)', () => {
     }
   });
 
+  it('real routing: proxy settings are one-shot (pending until next /run applies snapshot)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-proxy-oneshot-'));
+    const app = await buildServer(join(dir, 'proxy.db'));
+    try {
+      const save = await app.inject({ method: 'POST', url: '/proxy/settings', payload: { maxParallel: 7 } });
+      expect(save.statusCode).toBe(200);
+      expect(JSON.parse(save.payload).applied).toBe(false);
+      const before = JSON.parse((await app.inject({ method: 'GET', url: '/proxy/settings' })).payload);
+      expect(before.pending).toBe(true);
+      expect(before.maxParallel).toBe(7);
+      // 导入一个跳过术语分析的任务（术语门禁视为完成；纯数字条目导入即标记无需翻译），再 /run 触发快照应用
+      const taskId = `oneshot-task-${Date.now()}`;
+      const add = await app.inject({ method: 'POST', url: '/tasks', payload: { id: taskId, entries: [{ idx: 0, source: '12345' }], skipTermAnalysis: true } });
+      expect(add.statusCode).toBe(200);
+      const deadline = Date.now() + 5000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        const prog = JSON.parse((await app.inject({ method: 'GET', url: `/tasks/${taskId}/progress` })).payload);
+        if (prog?.terms?.complete) { ready = true; break; }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(ready).toBe(true);
+      const run = await app.inject({ method: 'POST', url: `/tasks/${taskId}/run`, payload: {} });
+      expect(JSON.parse(run.payload).ok).toBe(true);
+      const after = JSON.parse((await app.inject({ method: 'GET', url: '/proxy/settings' })).payload);
+      expect(after.pending).toBe(false);
+      expect(after.maxParallel).toBe(7);
+      // 等待 /run 后台 worker 跑完（纯数字条目无需翻译节点），避免 app.close 后 worker 再写已关闭的 DB
+      const deadline2 = Date.now() + 5000;
+      while (Date.now() < deadline2) {
+        const list = JSON.parse((await app.inject({ method: 'GET', url: '/tasks' })).payload);
+        const t = Array.isArray(list) ? list.find((x: any) => x.id === taskId) : null;
+        if (t && (t.status === 'done' || t.status === 'failed')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('import and term extraction write key-behavior logs to daemon.log', async () => {
     const id = `imp-log-${Date.now()}`;
     trackFile(id);

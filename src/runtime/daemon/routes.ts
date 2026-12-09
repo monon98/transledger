@@ -74,6 +74,46 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
   const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
+  // 代理池配置一次性下发：保存只写待应用快照，下次开始翻译（/run）时统一应用到池，运行中再改保存不影响当前运行。
+  let pendingProxySettings: { refreshIntervalMs: number; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number } | null = null;
+  function effectiveProxySettings() {
+    const p = pendingProxySettings;
+    return {
+      refreshIntervalMs: p?.refreshIntervalMs ?? proxyPool.refreshIntervalMs,
+      pingIntervalMs: p?.pingIntervalMs ?? proxyPool.pingIntervalMs,
+      maxProxyRetries: p?.maxProxyRetries ?? proxyPool.maxProxyRetries,
+      thresholds: p?.thresholds ?? proxyPool.thresholds,
+      maxParallel: p?.maxParallel ?? proxyPool.maxParallel,
+      maxActive: p?.maxActive ?? proxyPool.maxActive,
+    };
+  }
+  function ensurePendingProxySettings() {
+    if (!pendingProxySettings) {
+      pendingProxySettings = {
+        refreshIntervalMs: proxyPool.refreshIntervalMs,
+        pingIntervalMs: proxyPool.pingIntervalMs,
+        maxProxyRetries: proxyPool.maxProxyRetries,
+        thresholds: { ...proxyPool.thresholds },
+        maxParallel: proxyPool.maxParallel,
+        maxActive: proxyPool.maxActive,
+      };
+    }
+    return pendingProxySettings;
+  }
+  function applyProxySettingsSnapshot() {
+    if (!pendingProxySettings) return;
+    const p = pendingProxySettings;
+    proxyPool.refreshIntervalMs = p.refreshIntervalMs;
+    proxyPool.pingIntervalMs = p.pingIntervalMs;
+    proxyPool.maxProxyRetries = p.maxProxyRetries;
+    proxyPool.thresholds = { ...p.thresholds };
+    proxyPool.maxParallel = p.maxParallel;
+    proxyPool.maxActive = p.maxActive;
+    proxyPool.maxActive = proxyPool.maxActive; // 触发 setter 按新上限裁剪激活池
+    pendingProxySettings = null;
+    try { saveProxy(); } catch {}
+    try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] settings applied at run start: ${JSON.stringify(p)}\n`); } catch {}
+  }
   // 启动时从数据库恢复已保存的代理配置
   try {
     const enabledRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
@@ -148,17 +188,19 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       for (const e of proxyPool.endpoints) insEp.run(e.id, e.host, e.port, e.protocol, e.healthy ? 1 : 0, e.latency, e.lastCheck, e.failCount, e.active ? 1 : 0, e.upstreamSubscription, e.pingFailCount, e.priority, e.lastSuccessAt);
       const insSub = db.prepare('INSERT INTO proxy_subscriptions (id,url,fail_count,last_refresh_at,last_error,status,removed_at) VALUES (?,?,?,?,?,?,?)');
       for (const s of proxyPool.subscriptions) insSub.run(s.id, s.url, s.failCount, s.lastRefreshAt, s.lastError, s.status, s.removedAt);
+      // settings 写有效值（待应用快照优先）：ping/refresh 定时路径也会调 saveProxy，若写回池现值会把待应用草稿冲回旧值
+      const eff = effectiveProxySettings();
       const settings: [string,string][] = [
         ['enabled', proxyPool.enabled ? '1' : '0'],
-        ['max_parallel', String(proxyPool.maxParallel)],
-        ['max_active', String(proxyPool.maxActive)],
-        ['refresh_interval_ms', String(proxyPool.refreshIntervalMs)],
-        ['ping_interval_ms', String(proxyPool.pingIntervalMs)],
-        ['max_proxy_retries', String(proxyPool.maxProxyRetries)],
-        ['ping_degraded_threshold', String(proxyPool.thresholds.pingDegraded)],
-        ['ping_unhealthy_threshold', String(proxyPool.thresholds.pingUnhealthy)],
-        ['ping_remove_threshold', String(proxyPool.thresholds.pingRemove)],
-        ['subscription_fail_remove_threshold', String(proxyPool.thresholds.subscriptionFailRemove)],
+        ['max_parallel', String(eff.maxParallel)],
+        ['max_active', String(eff.maxActive)],
+        ['refresh_interval_ms', String(eff.refreshIntervalMs)],
+        ['ping_interval_ms', String(eff.pingIntervalMs)],
+        ['max_proxy_retries', String(eff.maxProxyRetries)],
+        ['ping_degraded_threshold', String(eff.thresholds.pingDegraded)],
+        ['ping_unhealthy_threshold', String(eff.thresholds.pingUnhealthy)],
+        ['ping_remove_threshold', String(eff.thresholds.pingRemove)],
+        ['subscription_fail_remove_threshold', String(eff.thresholds.subscriptionFailRemove)],
       ];
       const insSet = db.prepare("INSERT INTO proxy_settings (key,value) VALUES (?,?)");
       for (const [k,v] of settings) insSet.run(k,v);
@@ -257,20 +299,21 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const body = req.body as any;
     const v = Number(body?.maxParallel);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxParallel' };
-    proxyPool.maxParallel = v;
+    const pendingMp = ensurePendingProxySettings();
+    pendingMp.maxParallel = v;
     saveProxy();
-    proxyLog(`proxy maxParallel set to ${proxyPool.maxParallel}`);
-    return { maxParallel: proxyPool.maxParallel };
+    proxyLog(`proxy maxParallel saved (pending apply at next run): ${pendingMp.maxParallel}`);
+    return { ok: true, applied: false, maxParallel: pendingMp.maxParallel };
   });
   app.post('/proxy/max-active', async (req: any) => {
     const body = req.body as any;
     const v = Number(body?.maxActive);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxActive' };
-    proxyPool.maxActive = v;
-    try { await proxyPool.healthCheck(); } catch {}
+    const pendingMa = ensurePendingProxySettings();
+    pendingMa.maxActive = v;
     saveProxy();
-    proxyLog(`proxy maxActive set to ${proxyPool.maxActive}`);
-    return { maxActive: proxyPool.maxActive };
+    proxyLog(`proxy maxActive saved (pending apply at next run): ${pendingMa.maxActive}`);
+    return { ok: true, applied: false, maxActive: pendingMa.maxActive };
   });
   app.post('/proxy/import', async (req: any) => {
     const body = req.body as any;
@@ -365,56 +408,54 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   });
   app.post('/proxy/settings', async (req: any) => {
     const body = req.body as any;
+    const pending = ensurePendingProxySettings();
     if (body?.refreshIntervalMs !== undefined) {
       const v = Number(body.refreshIntervalMs);
       if (!Number.isFinite(v) || v < 60000 || v > 86400000) return { error: 'invalid refreshIntervalMs' };
-      proxyPool.refreshIntervalMs = v;
+      pending.refreshIntervalMs = v;
     }
     if (body?.pingIntervalMs !== undefined) {
       const v = Number(body.pingIntervalMs);
       if (!Number.isFinite(v) || v < 10000) return { error: 'invalid pingIntervalMs' };
-      proxyPool.pingIntervalMs = v;
+      pending.pingIntervalMs = v;
     }
     if (body?.maxProxyRetries !== undefined) {
       const v = Number(body.maxProxyRetries);
       if (!Number.isFinite(v) || v < 0) return { error: 'invalid maxProxyRetries' };
-      proxyPool.maxProxyRetries = v;
+      pending.maxProxyRetries = v;
     }
     if (body?.thresholds && typeof body.thresholds === 'object') {
       const t = body.thresholds;
-      if (t.pingDegraded !== undefined) proxyPool.thresholds.pingDegraded = Number(t.pingDegraded);
-      if (t.pingUnhealthy !== undefined) proxyPool.thresholds.pingUnhealthy = Number(t.pingUnhealthy);
-      if (t.pingRemove !== undefined) proxyPool.thresholds.pingRemove = Number(t.pingRemove);
-      if (t.subscriptionFailRemove !== undefined) proxyPool.thresholds.subscriptionFailRemove = Number(t.subscriptionFailRemove);
+      if (t.pingDegraded !== undefined) pending.thresholds.pingDegraded = Number(t.pingDegraded);
+      if (t.pingUnhealthy !== undefined) pending.thresholds.pingUnhealthy = Number(t.pingUnhealthy);
+      if (t.pingRemove !== undefined) pending.thresholds.pingRemove = Number(t.pingRemove);
+      if (t.subscriptionFailRemove !== undefined) pending.thresholds.subscriptionFailRemove = Number(t.subscriptionFailRemove);
     }
     if (body?.maxParallel !== undefined) {
       const v = Number(body.maxParallel);
-      if (Number.isFinite(v) && v >= 1) proxyPool.maxParallel = v;
+      if (Number.isFinite(v) && v >= 1) pending.maxParallel = v;
     }
     if (body?.maxActive !== undefined) {
       const v = Number(body.maxActive);
-      if (Number.isFinite(v) && v >= 1) proxyPool.maxActive = v;
+      if (Number.isFinite(v) && v >= 1) pending.maxActive = v;
     }
     saveProxy();
-    proxyLog('proxy settings updated');
-    return { ok: true, settings: {
-      refreshIntervalMs: proxyPool.refreshIntervalMs,
-      pingIntervalMs: proxyPool.pingIntervalMs,
-      maxProxyRetries: proxyPool.maxProxyRetries,
-      thresholds: proxyPool.thresholds,
-      maxParallel: proxyPool.maxParallel,
-      maxActive: proxyPool.maxActive,
-    } };
+    proxyLog('proxy settings saved (pending apply at next run)');
+    return { ok: true, applied: false, settings: effectiveProxySettings() };
   });
-  app.get('/proxy/settings', async () => ({
-    refreshIntervalMs: proxyPool.refreshIntervalMs,
-    pingIntervalMs: proxyPool.pingIntervalMs,
-    maxProxyRetries: proxyPool.maxProxyRetries,
-    thresholds: proxyPool.thresholds,
-    maxParallel: proxyPool.maxParallel,
-    maxActive: proxyPool.maxActive,
-    enabled: proxyPool.enabled,
-  }));
+  app.get('/proxy/settings', async () => {
+    const eff = effectiveProxySettings();
+    return {
+      refreshIntervalMs: eff.refreshIntervalMs,
+      pingIntervalMs: eff.pingIntervalMs,
+      maxProxyRetries: eff.maxProxyRetries,
+      thresholds: eff.thresholds,
+      maxParallel: eff.maxParallel,
+      maxActive: eff.maxActive,
+      enabled: proxyPool.enabled,
+      pending: !!pendingProxySettings,
+    };
+  });
   app.post('/proxy/health', async () => {
     await proxyPool.healthCheck();
     for (const id of (proxyPool.removedEndpoints ?? [])) {
@@ -1149,6 +1190,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       return { ok: false, error: 'terms-not-ready', message: '术语分析未完成，请先完成术语分析后再开始翻译（可点击任务行的「术语分析」重新分析）', terms: termState };
     }
     runningTasks.add(id);
+    // 代理池配置一次性下发：开始翻译时把保存的待应用快照真正应用到代理池
+    try { applyProxySettingsSnapshot(); } catch (e: any) { log.warn({ taskId: id, error: String(e?.message ?? e) }, 'apply proxy settings snapshot failed'); }
     taskStopFlags.delete(id);
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
     log.info({ taskId: id, targetLang }, 'task started');
