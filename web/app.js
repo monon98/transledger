@@ -862,7 +862,7 @@ async function loadRetranslate(taskId) {
     const tr = document.createElement('tr');
     const versionsHtml = (e.versions || []).map((v, i) => {
       const selMark = v.selected ? ' ✓' : '';
-      const label = v.target || '-';
+      const label = esc(v.target || '-');
       return `<div style="margin:2px 0;"><span style="font-size:11px;color:#666;">v${i + 1}</span> ${label} <button data-action="select-version" data-version="${v.id}" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">${v.selected ? '已选' : '选择'}</button></div>`;
     }).join('') || '<span style="color:#999;">无历史版本</span>';
     // diff 对比：原文 vs 重译（第一个版本 vs 最新版本）
@@ -871,14 +871,12 @@ async function loadRetranslate(taskId) {
     const diffHtml = (firstVer && latestVer && firstVer.target !== latestVer.target)
       ? `<details style="margin-top:4px;"><summary style="font-size:11px;cursor:pointer;color:#2563eb;">对比 v1 vs v${(e.versions||[]).length}</summary>
          <div style="display:flex;gap:8px;margin-top:4px;">
-           <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#fef2f2;padding:4px;border-radius:4px;">${firstVer.target || '-'}</div>
-           <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#f0fdf4;padding:4px;border-radius:4px;">${latestVer.target || '-'}</div>
+           <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#fef2f2;padding:4px;border-radius:4px;">${esc(firstVer.target || '-')}</div>
+           <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#f0fdf4;padding:4px;border-radius:4px;">${esc(latestVer.target || '-')}</div>
          </div></details>` : '';
     const st = reviewStatusOf({ ok: !!e.currentTarget, target: e.currentTarget, retranslate: e.retranslate, retranslated: e.retranslated, failed: false, error: null });
     const statusLabel = reviewStatusZh(st);
-    const rtBadge = (e.retranslate && !e.retranslated) ? ' <span style="color:#dc2626;font-size:11px;">[需重译]</span>' : '';
-    const redBadge = e.retranslated ? ' <span style="color:#16a34a;font-size:11px;">[已重译]</span>' : '';
-    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')}${rtBadge}${redBadge} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
+    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
       <td>
         <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;" ${e.retranslate ? 'disabled' : ''}>需重译</button>
         <button data-action="keep-original" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">保持原文</button>
