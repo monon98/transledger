@@ -101,6 +101,8 @@ export async function buildServer(dbPath: string) {
       const running = storage.db.prepare("SELECT id FROM tasks WHERE status='running'").all() as any[];
       for (const r of running) {
         try { storage.db.prepare("UPDATE tasks SET status='pending', updated_at=? WHERE id=?").run(Date.now(), r.id); } catch {}
+        // 队列 claimed 残留一并回滚 pending，否则崩溃时在途批次永远不会被重新认领
+        try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(r.id); } catch {}
         log(`crash recovery: task ${r.id} reset from running to pending`);
       }
     } catch {}

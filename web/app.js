@@ -212,6 +212,7 @@ async function loadTasks() {
     const tr = document.createElement('tr');
     const running = t.status === 'running';
     const importing = t.status === 'importing';
+    const canPause = running || importing || t.status === 'pending';
     const noTr = Number(t.noTranslation ?? t.no_translation ?? 0) || 0;
     const progressText = (t.progress || '-')
       + (noTr > 0 ? ` <span class="status-badge status-no_translate" title="纯数字/编号等无需翻译条目">无需翻译 ${noTr}</span>` : '')
@@ -219,7 +220,7 @@ async function loadTasks() {
     tr.innerHTML = `
       <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
-        <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
+        <button data-action="pause" data-id="${t.id}" ${canPause?'':'disabled'}>暂停</button>
         <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
         <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>删除</button>
          <button data-action="run" data-id="${t.id}" ${running||importing||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>${importing ? '导入中…' : '开始翻译'}</button>
