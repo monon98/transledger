@@ -1442,8 +1442,22 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           const firstEntry = byIdx.get(rows[0].idx) ?? { source: '' };
           const firstItem = { idx: rows[0].idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
           const failedSources = new Set<string>();
+          // 重译避开上次节点：与 processOne 旧逻辑一致（有历史版本避开最新版本节点，否则 ledger 重译标记避开上次节点）
+          let avoidNodeId: string | null = rows[0].avoid_node ?? null;
+          if (!avoidNodeId) {
+            try {
+              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, rows[0].idx);
+              if (hasVer) {
+                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, rows[0].idx) as any;
+                avoidNodeId = vr?.node_id ?? null;
+              } else {
+                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, rows[0].idx) as any;
+                if (lr?.retranslate) avoidNodeId = lr?.node_id ?? null;
+              }
+            } catch {}
+          }
           let nodeId = rows[0].preferred_node || '';
-          if (!nodeId) { const picked = sched.pickNode(firstItem, failedSources, rows[0].avoid_node ?? undefined); nodeId = picked?.id ?? 'google-free'; }
+          if (!nodeId) { const picked = sched.pickNode(firstItem, failedSources, avoidNodeId ?? undefined); nodeId = picked?.id ?? 'google-free'; }
           const node = schedNodes.find(n => n.id === nodeId) as any;
           const maxChars = node?.maxChars ?? 5000;
           const target = Math.floor(maxChars * TARGET_RATIO);
