@@ -1212,6 +1212,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       return { ok: false, error: 'terms-not-ready', message: '术语分析未完成，请先完成术语分析后再开始翻译（可点击任务行的「术语分析」重新分析）', terms: termState };
     }
     runningTasks.add(id);
+    // 残留 claimed 回滚 pending（崩溃/强杀时在途批次遗留，否则永远不会被重新认领）
+    try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch {}
     // 代理池配置一次性下发：开始翻译时把保存的待应用快照真正应用到代理池
     try { applyProxySettingsSnapshot(); } catch (e: any) { log.warn({ taskId: id, error: String(e?.message ?? e) }, 'apply proxy settings snapshot failed'); }
     taskStopFlags.delete(id);
