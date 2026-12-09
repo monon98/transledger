@@ -101,9 +101,7 @@ async function loadNodes() {
   tbody.innerHTML = '';
   const allNodes = Array.isArray(nodes) ? nodes : [];
    allNodes.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-  const pg = pageState.nodes;
-  const start = (pg - 1) * PAGE_SIZE;
-  allNodes.slice(start, start + PAGE_SIZE).forEach(n => {
+  allNodes.forEach(n => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>${n.id}</td><td>${n.type}</td>
@@ -114,7 +112,7 @@ async function loadNodes() {
       <td>${n.adult ? '✓' : '✗'}</td>`;
     tbody.appendChild(tr);
   });
-  pager('nodesPager', allNodes.length, pg, (p) => { pageState.nodes = p; loadNodes(); });
+  const np = document.getElementById('nodesPager'); if (np) np.innerHTML = '共 ' + allNodes.length + ' 个节点';
   tbody.querySelectorAll('input').forEach(inp => {
     inp.addEventListener('change', async (e) => {
       const id = e.target.dataset.id;
