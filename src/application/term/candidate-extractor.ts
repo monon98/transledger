@@ -29,7 +29,8 @@ function classifyKind(term: string): 'keep' | 'fixed' | 'candidate' {
  *    · ≤5 条目：minCount=1（短文本，保留所有候选）
  *    · 6-20 条目：minCount=2
  *    · 21-50 条目：minCount=3
- *    · >50 条目：minCount = max(3, floor(N * 0.05))（5% 相对阈值）
+ *    · >50 条目：minCount = min(8, 3 + floor(log10(N / 50)))（对数增长，封顶 8；
+ *      旧 5% 线性相对阈值在大文件下会把门槛推到数百次，导致 glossary 几乎必然为空）
  *  - 长度加权：多词术语（≥2 词）阈值降低 1（更具体，噪声更低）
  *  - 单词术语（1 词）阈值提高 1（更通用，噪声更高）
  *
@@ -46,10 +47,12 @@ function adaptiveMinCount(entryCount: number, totalChars: number): number {
   if (entryCount <= 5) return 1;
   if (entryCount <= 20) return 2;
   if (entryCount <= 50) return 3;
-  return Math.max(3, Math.floor(entryCount * 0.05));
+  // 对数增长并封顶：术语成立所需频次不应随语料规模线性增长。旧实现按 5% 线性放大
+  //（8000 条 → 门槛 400 次），大文件导入后候选被过滤殆尽，表现为「术语未自动生成」。
+  return Math.min(8, 3 + Math.floor(Math.log10(entryCount / 50)));
 }
 
-export function extractCandidateTerms(texts: string[], minCount = 0): CandidateTerm[] {
+export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[] {
   const freq = new Map<string, number>();
   const canonical = new Map<string, string>();
   for (const t of texts) {
@@ -71,19 +74,31 @@ export function extractCandidateTerms(texts: string[], minCount = 0): CandidateT
       freq.set(key, (freq.get(key) ?? 0) + 1);
     }
   }
-  // 计算自适应基础阈值
-  const baseMin = minCount > 0 ? minCount : adaptiveMinCount(texts.length, texts.reduce((s, t) => s + (t?.length ?? 0), 0));
-
   return [...freq.entries()]
-    .filter(([key, c]) => {
-      const term = canonical.get(key)!;
-      const wordCount = term.split(/\s+/).filter(Boolean).length;
-      const words = term.split(/\s+/).filter(Boolean);
-      const hasStop = words.some(w => STOP.has(w.toLowerCase()));
-      // 长度加权：多词术语阈值降低 1，单词术语阈值提高 1；含停用词短语提高阈值
-      const adjustedMin = (wordCount >= 2 ? Math.max(1, baseMin - 1) : baseMin + 1) + (hasStop ? 2 : 0);
-      return c >= adjustedMin;
-    })
     .map(([key, count]) => ({ term: canonical.get(key)!, count, kind: classifyKind(canonical.get(key)!) }))
     .sort((a, b) => b.count - a.count);
+}
+
+/**
+ * 按频次阈值过滤候选（自适应阈值基于全量文本条目数）。
+ * 长度加权：多词术语阈值降低 1，单词术语阈值提高 1；含停用词短语提高 2。
+ */
+export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCount: number, minCount = 0): CandidateTerm[] {
+  const baseMin = minCount > 0 ? minCount : adaptiveMinCount(entryCount, 0);
+  return freqs.filter((c) => {
+    const words = c.term.split(/\s+/).filter(Boolean);
+    const wordCount = words.length;
+    const hasStop = words.some(w => STOP.has(w.toLowerCase()));
+    const adjustedMin = (wordCount >= 2 ? Math.max(1, baseMin - 1) : baseMin + 1) + (hasStop ? 2 : 0);
+    return c.count >= adjustedMin;
+  });
+}
+
+/**
+ * 从文本列表提取候选术语并按自适应频次阈值过滤（全量一次性调用的兼容入口）。
+ * 大文件分片场景应改用 extractCandidateTermFrequencies 跨片聚合后再 filterCandidateTermsByFrequency，
+ * 否则逐片过滤会丢掉跨片累计才达标的术语。
+ */
+export function extractCandidateTerms(texts: string[], minCount = 0): CandidateTerm[] {
+  return filterCandidateTermsByFrequency(extractCandidateTermFrequencies(texts), texts.length, minCount);
 }

@@ -6,6 +6,7 @@ import Fastify from 'fastify';
 import { childLogger } from '../../infrastructure/logging/logger.js';
 const log = childLogger('daemon');
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from 'node:fs';
+import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import { join, resolve, sep, isAbsolute } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import { classifyTranslationFailure, isProxyRetryable, isProviderSwitch } from '../../application/translation/failure-classifier.js';
@@ -21,10 +22,15 @@ import { LocalLlamaNode } from '../../infrastructure/nodes/local/llama-node.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
 import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
+import { isNoTranslationText } from '../../domain/text/special.js';
 import { createHash } from 'node:crypto';
 
 export interface RouteContext {
   broadcast: (msg: any) => void;
+  /** 当前正在异步导入的任务 id 集合（POST /tasks 快速返回后后台仍在导入）。 */
+  importingTasks: Set<string>;
+  /** 等待某任务的异步导入结束；未在导入时立即解析（测试/优雅关闭用）。 */
+  whenImportSettled: (id: string) => Promise<void>;
 }
 
 /**
@@ -464,7 +470,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return tasks.map((t: any) => {
       const total = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as any)?.c ?? 0;
       const done = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(t.id) as any)?.c ?? 0;
-      return { ...t, progress: total ? `${done}/${total}` : '0/0' };
+      const noTranslation = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND channel='no-translation'").get(t.id) as any)?.c ?? 0;
+      return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation };
     });
   });
 
@@ -505,14 +512,16 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const c = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0;
       if (c > 0) total = c;
     } catch {}
-    return { stage, data, done, total };
+    let noTranslation = 0;
+    try { noTranslation = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='no-translation'").get(id) as any)?.c ?? 0; } catch {}
+    return { stage, data, done, total, noTranslation };
   });
 
   app.post('/tasks/:id/retry-failed', async (req: any) => {
     const id = sanitizeName(req.params?.id);
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (!cur) return { ok: false, error: 'not found' };
-    if (runningTasks.has(id)) return { ok: false, error: 'already running' };
+    if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
     // 重置失败队列条目为 pending，并删除其失败台账，以便重新翻译
     storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND status='failed'").run(id);
     const failedIdx = storage.db.prepare("SELECT idx FROM queue WHERE task_id=? AND status='pending'").all(id) as any[];
@@ -532,7 +541,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const id = sanitizeName(req.params?.id);
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (!cur) return { ok: false, error: 'not found' };
-    if (runningTasks.has(id)) return { ok: false, error: 'already running' };
+    if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
     const rows = storage.db.prepare("SELECT idx, target, node_id FROM ledger WHERE task_id=? AND retranslate=1").all(id) as any[];
     const idxs = rows.map((r: any) => r.idx);
     if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
@@ -568,7 +577,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         source: r.source,
         currentTarget: r.target,
         retranslate: !!r.retranslate,
-        retranslated: !!r.retranslated || vs.length >= 2,
+        retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v: any) => !!v.selected),
         versions: vs,
         selectedVersionId: selected ? selected.id : null,
         selectedTarget: selected ? selected.target : r.target,
@@ -604,7 +613,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           source: r.source,
           currentTarget: r.target,
           retranslate: !!r.retranslate,
-          retranslated: !!r.retranslated || vs.length >= 2,
+          retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v: any) => !!v.selected),
           versionCount: vs.length,
           versions: vs,
         };
@@ -619,7 +628,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const v = storage.db.prepare('SELECT idx, target FROM entry_versions WHERE id=? AND task_id=?').get(Number(versionId), id) as any;
     if (!v) return { ok: false, error: 'version not found' };
     // 替换当前译文为选中版本，并去掉需重译标识；保留已重译标记
-    storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(v.target, id, v.idx);
+    storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(v.target, id, v.idx);
     // 清除同 idx 其他版本的 selected，设置当前为 selected
     storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, v.idx);
     storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(Number(versionId));
@@ -639,6 +648,19 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const id = sanitizeName(req.params?.id);
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (cur?.status === 'pending_delete') return { ok: false, error: 'already pending delete' };
+    // 正在导入：先取消后台导入（批次间检查），再立即删除，避免导入继续写入孤儿 ledger/queue
+    if (importingTasks.has(id)) {
+      cancelledImports.add(id);
+      storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM entry_versions WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM glossary WHERE task_id=?').run(id);
+      storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+      try { const { cleanupAllTaskFiles } = await import('../../application/task/cleanup.js'); cleanupAllTaskFiles(id); } catch {}
+      broadcast({ type: 'task-deleted', id });
+      return { ok: true, deleted: true, immediate: true, cancelledImport: true };
+    }
     // 未开始翻译（pending 且无已翻译词条）：直接删除，不导出、不延迟
     const translatedCount = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0;
     if (cur?.status === 'pending' && translatedCount === 0) {
@@ -693,114 +715,297 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   }
 
   const runningTasks = new Set<string>();
-  app.post('/tasks', async (req: any) => {
+
+  // ── 异步导入（POST /tasks 快速返回后在后台执行）────────────────────────────
+  // 重活（术语提取、逐条入库、写文件、入队）全部移出响应路径；分批事务写入，
+  // 批次之间让出事件循环；进度/错误经 broadcast 与 checkpoint 暴露，前端可感知。
+  const importingTasks = new Set<string>();
+  const cancelledImports = new Set<string>();
+  const importWaiters = new Map<string, Array<() => void>>();
+  const whenImportSettled = (id: string): Promise<void> =>
+    importingTasks.has(id)
+      ? new Promise<void>((resolve) => {
+          const arr = importWaiters.get(id) ?? [];
+          arr.push(resolve);
+          importWaiters.set(id, arr);
+        })
+      : Promise.resolve();
+  const settleImport = (id: string) => {
+    importingTasks.delete(id);
+    const waiters = importWaiters.get(id) ?? [];
+    importWaiters.delete(id);
+    for (const r of waiters) { try { r(); } catch {} }
+  };
+  // 崩溃恢复：进程重启时 importingTasks 必为空，DB 中残留的 importing 均为上次未完成的导入
+  try { storage.db.prepare("UPDATE tasks SET status='failed', updated_at=? WHERE status='importing'").run(Date.now()); } catch {}
+  const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const IMPORT_BATCH = 500;
+  const importDb = storage.db as any;
+  const runInTransaction = <T,>(fn: () => T): T => {
+    importDb.exec('BEGIN');
+    try {
+      const r = fn();
+      importDb.exec('COMMIT');
+      return r;
+    } catch (e) {
+      try { importDb.exec('ROLLBACK'); } catch {}
+      throw e;
+    }
+  };
+  const setImportCheckpoint = (id: string, stage: string, data: any) => {
+    try {
+      importDb.prepare(
+        `INSERT INTO checkpoint (task_id, stage, data, checksum, updated_at) VALUES (?,?,?,?,?)
+         ON CONFLICT(task_id) DO UPDATE SET stage=excluded.stage, data=excluded.data, checksum=excluded.checksum, updated_at=excluded.updated_at`,
+      ).run(id, stage, JSON.stringify(data), '', Date.now());
+    } catch {}
+  };
+  const broadcastImportProgress = (id: string, stage: string, done: number, total: number) => {
+    setImportCheckpoint(id, 'importing', { stage, done, total });
+    broadcast({ type: 'task-import-progress', id, stage, done, total });
+  };
+  const hashOfEntry = (e: any): string =>
+    e?.sourceHash ?? (e?.source ? createHash('sha256').update(e.source).digest('hex') : String(e?.idx ?? 0));
+  const taskExists = (id: string): boolean => {
+    try { return !!importDb.prepare('SELECT 1 FROM tasks WHERE id=?').get(id); } catch { return true; }
+  };
+  const IMPORT_ABORTED = Symbol('import-aborted');
+  const throwIfImportAborted = (id: string) => {
+    if (cancelledImports.has(id) || !taskExists(id)) throw IMPORT_ABORTED;
+  };
+  /**
+   * 后台导入一个已建任务：术语提取（分片让出事件循环、fetch 并发上限）→
+   * 增量复用 → ledger/queue 分批事务写入 → 异步写 pending 文件。
+   * 任意失败都会把任务置 failed 并 broadcast task-import-error，不再静默吞错
+   * （术语提取本身的局部失败沿用旧行为：仅记日志，不阻断导入）。
+   */
+  const runTaskImport = async (id: string, name: string, body: any): Promise<void> => {
+    let total = 0;
+    try {
+      throwIfImportAborted(id);
+      const rawEntries: any[] = Array.isArray(body?.entries) ? body.entries : [];
+      // 过滤空/空白词条，避免空词条进入翻译流程（移入后台，不占响应路径）
+      const entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
+      total = entries.length;
+      // 归一化工作列表 + 一次性算好 hash（旧代码在增量/已译/待译三处重复算 hash）
+      const work: Array<{ idx: number; source: string; sourceHash: string; target?: string }> = [];
+      for (let i = 0; i < entries.length; i += IMPORT_BATCH) {
+        throwIfImportAborted(id);
+        for (let j = i; j < Math.min(i + IMPORT_BATCH, entries.length); j++) {
+          const e = entries[j];
+          work.push({ idx: e.idx ?? j, source: e.source, sourceHash: hashOfEntry(e), target: e.target || undefined });
+        }
+        await yieldToLoop();
+      }
+
+      // ---------- 术语提取（后台、分页让出事件循环） ----------
+      // 跳过语义（保留既有约定，前端 web/app.js 以相同规则镜像计算 skipTerm）：
+      //  ① 客户端显式 skipTermAnalysis=true（「已翻译文本场景」勾选）；
+      //  ② 全部词条已含 target（已翻译文本导入，无待译源文本可分析）；
+      //  ③ 无词条。跳过时不做提取、也不做全局术语派生；termSkipped 写入 checkpoint 并随 task-imported 广播。
+      // 术语阶段独立 try/catch：提取/入库失败只记录并广播 task-term-error，不拖垮整个导入（翻译仍可进行）；
+      // 导入中止信号（删除任务）必须向上穿透，不能被吞。
+      const skipTerm = body?.skipTermAnalysis === true || work.every((e) => !!e.target);
+      const termSkipped = skipTerm || work.length === 0;
+      let termCount = 0;
+      let termError: string | null = null;
+      if (!termSkipped) {
+        broadcastImportProgress(id, 'terms', 0, total);
+        try {
+          const { collectCandidateFrequencies, processTermsFromFrequencies } = await import('../../application/term/term-normalizer.js');
+          // 先分片收集未过滤频次并跨片归并，最后按全量文本数统一阈值收尾：
+          // 旧实现逐片 processTerms 会丢掉跨片频次（每片 3 次、全量 120 次的术语在每片都被阈值过滤掉）。
+          const freqMerged = new Map<string, { term: string; count: number; kind: string }>();
+          const TERM_CHUNK = 200;
+          for (let k = 0; k < work.length; k += TERM_CHUNK) {
+            throwIfImportAborted(id);
+            const slice = work.slice(k, k + TERM_CHUNK).map((e) => e.source);
+            for (const f of collectCandidateFrequencies(slice)) {
+              const key = f.term.toLowerCase();
+              const existing = freqMerged.get(key);
+              if (existing) existing.count += f.count;
+              else freqMerged.set(key, { term: f.term, count: f.count, kind: f.kind });
+            }
+            broadcastImportProgress(id, 'terms', Math.min(k + TERM_CHUNK, work.length), total);
+            await yieldToLoop();
+          }
+          const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()] as any, work.length, 0);
+          // 候选上限规模化（替代旧实现固定 candidates.slice(0, 50)）：50 下限、按词条数 5% 线性增长、上限 500，
+          // 避免大文件下绝大多数候选被截断、同时保证入库行数与（可选）自动翻译抓取量有界。
+          const TERM_CANDIDATE_CAP_MAX = 500;
+          const candidateCap = Math.min(TERM_CANDIDATE_CAP_MAX, Math.max(50, Math.ceil(work.length / 20)));
+          const candidates = [...normalizedTerms].sort((a: any, b: any) => b.count - a.count).slice(0, candidateCap);
+          // 术语自动生成译文开关（config/default.json: termAutoTranslate），沿用旧读取顺序
+          let autoTranslate = false;
+          try { const cfg = (globalThis as any).__config ?? {}; autoTranslate = cfg.termAutoTranslate === true; } catch {}
+          try { const cfg = JSON.parse(readFileSync('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
+          const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
+          let hasEnabledNode = false;
+          try { hasEnabledNode = (importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all() as any[]).length > 0; } catch {}
+          const fetchTermTarget = async (term: string): Promise<string> => {
+            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(term)}`;
+            const timeout = (AbortSignal as any)?.timeout?.(10000) as AbortSignal | undefined;
+            const r = await fetch(url, timeout ? { signal: timeout } : undefined);
+            const j = await r.json();
+            if (Array.isArray(j) && Array.isArray(j[0])) return j[0].map((x: any) => x[0]).join('');
+            return '';
+          };
+          // 先批量复用已有译文；缺失译文需要自动翻译时以并发上限 5 抓取（旧代码逐个 await，50 个术语可挂数分钟）。
+          // 抓取预算 100：上限外术语仅复用已有译文/留空，避免大文件下数百次网络等待拖慢导入完成（后台阶段，非响应路径）。
+          const TERM_FETCH_BUDGET = 100;
+          const targets = new Map<string, string | null>();
+          const needFetch: any[] = [];
+          for (const c of candidates) {
+            let existing: string | null = null;
+            try { const row = lookupStmt.get(c.term, c.normalizedKey) as any; if (row?.target) existing = row.target; } catch {}
+            targets.set(c.normalizedKey, existing);
+            if (autoTranslate && !existing && hasEnabledNode && needFetch.length < TERM_FETCH_BUDGET) needFetch.push(c);
+          }
+          for (let k = 0; k < needFetch.length; k += 5) {
+            throwIfImportAborted(id);
+            await Promise.all(needFetch.slice(k, k + 5).map(async (c) => {
+              try {
+                const t = await fetchTermTarget(c.term);
+                if (t) targets.set(c.normalizedKey, t);
+              } catch {} // 单个术语翻译失败不阻断导入（与旧行为一致）
+            }));
+          }
+          // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
+          const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`);
+          runInTransaction(() => {
+            for (const c of candidates) {
+              glossaryStmt.run(c.term, c.kind, targets.get(c.normalizedKey) ?? null, id, 0, c.count, Date.now(), c.normalizedKey);
+            }
+          });
+          termCount = candidates.length;
+          // 任务术语派生：一条 INSERT...SELECT 替代全量拉取 + 逐条 INSERT
+          let derivedCount = 0;
+          try {
+            const r = importDb.prepare(
+              `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
+               SELECT term, kind, target, ?, 0, 1, ?, normalized_key FROM glossary WHERE task_id IS NULL OR task_id=''`,
+            ).run(id, Date.now());
+            derivedCount = (r as any)?.changes ?? 0;
+          } catch {}
+          log.info({ taskId: id, candidateCount: candidates.length, derived: derivedCount, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
+          broadcast({ type: 'task-term-done', id, terms: termCount, derived: derivedCount });
+        } catch (e: any) {
+          if (e === IMPORT_ABORTED) throw e;
+          termError = String(e?.message ?? e);
+          log.error({ taskId: id, error: termError }, 'term extraction failed; continuing import without generated terms');
+          broadcast({ type: 'task-term-error', id, error: termError });
+        }
+      }
+
+      // ---------- 增量复用（基于已有任务） ----------
+      let reusedRows: Array<{ idx: number; sourceHash: string; target?: string }> = [];
+      let pendingWork = work;
+      const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
+      if (baseTaskId && work.length) {
+        try {
+          const oldRows = importDb.prepare('SELECT source_hash, target, ok FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
+          const oldEntries = oldRows.map((r: any) => ({ idx: 0, source: '', sourceHash: r.source_hash, target: r.ok ? r.target : undefined }));
+          const { matchIncremental } = await import('../../application/incremental/matcher.js');
+          const res = matchIncremental(oldEntries as any, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })) as any);
+          reusedRows = res.reused.map((r: any) => ({ idx: r.idx, sourceHash: r.sourceHash, target: r.target }));
+          const reusedIdx = new Set(reusedRows.map((r) => r.idx));
+          pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
+        } catch (e: any) {
+          // 增量匹配失败不再静默：记日志，全部词条按待译处理（旧行为是静默跳过复用）
+          log.warn({ taskId: id, error: String(e?.message ?? e) }, 'incremental matching failed, importing all entries as pending');
+        }
+      }
+
+      // ---------- ledger + queue 分批事务写入 ----------
+      // 基于已翻译文本场景：已有 target 的词条直接写入台账，不入队
+      const importedWork = pendingWork.filter((e) => !!e.target);
+      // 纯数字/编号：标记新增状态 no-translation（ledger.channel），target 置原文、ok=1——
+      // 导出（target && ok）原样带出、进度计完成、不入队、不消耗翻译节点，单独计数见 checkpoint/广播 noTranslation。
+      const noTranslationWork = pendingWork.filter((e) => !e.target && isNoTranslationText(e.source));
+      const noTranslationIdx = new Set(noTranslationWork.map((e) => e.idx));
+      const pendingEntries = pendingWork.filter((e) => !e.target && !noTranslationIdx.has(e.idx));
+      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string; ok: number };
+      const rows: LedgerRow[] = [];
+      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: null, target: r.target ?? null, channel: 'reused', ok: 1 });
+      for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, channel: 'imported', ok: 1 });
+      for (const e of noTranslationWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), channel: 'no-translation', ok: 1 });
+      for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, channel: 'pending', ok: 0 });
+
+      broadcastImportProgress(id, 'ledger', 0, total);
+      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+      const queueStmt = importDb.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?,?,?,?,?,?,?)');
+      const now = Date.now();
+      for (let i = 0; i < rows.length; i += IMPORT_BATCH) {
+        throwIfImportAborted(id);
+        const batch = rows.slice(i, i + IMPORT_BATCH);
+        runInTransaction(() => {
+          for (const r of batch) {
+            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, null, 0, r.ok, null, 0, now);
+            if (r.channel === 'pending') queueStmt.run(id, r.idx, r.sourceHash, 'pending', null, 0, null);
+          }
+        });
+        broadcastImportProgress(id, 'ledger', Math.min(i + IMPORT_BATCH, rows.length), total);
+        await yieldToLoop(); // 每批后让出事件循环，HTTP/WS 不再被同步循环占满
+      }
+
+      // ---------- 写 pending 文件（异步 IO，移出响应路径） ----------
+      if (pendingEntries.length) {
+        throwIfImportAborted(id);
+        broadcastImportProgress(id, 'file', rows.length, total);
+        try {
+          await mkdirAsync('data/tasks', { recursive: true });
+          await writeFileAsync(`data/tasks/${id}.json`, JSON.stringify(pendingEntries));
+        } catch (e: any) {
+          log.warn({ taskId: id, error: String(e?.message ?? e) }, 'writing pending entries file failed');
+        }
+        await yieldToLoop();
+      }
+      throwIfImportAborted(id);
+
+      importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(pendingEntries.length === 0 ? 'done' : 'pending', Date.now(), id);
+      setImportCheckpoint(id, 'imported', { stage: 'done', done: total, total, terms: termCount, termSkipped, ...(termError ? { termsError: termError } : {}), reused: reusedRows.length, imported: importedWork.length, noTranslation: noTranslationWork.length, pending: pendingEntries.length });
+      log.info({ taskId: id, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: noTranslationWork.length, ...(termError ? { termError } : {}) }, 'task import done');
+      broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: noTranslationWork.length, ...(termError ? { termsError: termError } : {}) });
+      // 兼容旧前端：既有 task-created 监听在导入真正完成时才触发刷新
+      broadcast({ type: 'task-created', id, name });
+    } catch (e: any) {
+      if (e === IMPORT_ABORTED) {
+        log.info({ taskId: id }, 'task import aborted (task deleted or import cancelled)');
+        return;
+      }
+      const message = String(e?.message ?? e);
+      log.error({ taskId: id, error: message }, 'task import failed');
+      try { importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id); } catch {}
+      setImportCheckpoint(id, 'import-error', { stage: 'error', done: total, total, error: message });
+      broadcast({ type: 'task-import-error', id, error: message });
+    } finally {
+      cancelledImports.delete(id);
+      settleImport(id);
+    }
+  };
+
+  app.post('/tasks', async (req: any, reply: any) => {
     const body = req.body as any;
     const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
     const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');
     const defaultName = sourceFileName ? `${sourceFileName}-${serialized}` : `task-${serialized}`;
     const name = sanitizeName(body?.name ?? body?.taskName ?? defaultName) || defaultName;
     const id = sanitizeName(body?.id ?? defaultName) || defaultName;
-    storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?,?,?)')
-      .run(id, body?.profile ?? 'default', 'pending', Date.now(), Date.now(), name, name);
-    const rawEntries = Array.isArray(body?.entries) ? body.entries : [];
-    // 过滤空/空白词条，避免空词条进入翻译流程
-    let entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
-    // 基于已翻译文本场景：词条已含 target，跳过术语分析
-    const skipTerm = body?.skipTermAnalysis === true || entries.every((e: any) => !!e?.target);
-    if (!skipTerm) {
-      try {
-        const { processTerms } = await import('../../application/term/term-normalizer.js');
-        const candidates = processTerms(entries.map((e: any) => e.source), 0);
-        // 术语自动生成译文开关（config/default.json: termAutoTranslate）
-        let __autoTranslate = false;
-        try { const cfg = (globalThis as any).__config ?? {}; __autoTranslate = cfg.termAutoTranslate === true; } catch {}
-        // 从配置文件读取
-        try { const fs = await import('node:fs'); const cfg = JSON.parse(fs.readFileSync('config/default.json','utf-8')); __autoTranslate = cfg.termAutoTranslate === true; } catch {}
-        for (const c of candidates.slice(0, 50)) {
-          // 复用已有术语译文（按归一化键匹配）
-          let __et: string | null = null;
-          try { const __r = storage.db.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1").get(c.term, c.normalizedKey) as any; if (__r?.target) __et = __r.target; } catch {}
-          // 术语自动生成译文：开关开启且无译文时，调用翻译节点生成
-          if (__autoTranslate && !__et) {
-            try {
-              const nodes = storage.db.prepare('SELECT * FROM nodes WHERE enabled=1 LIMIT 1').all() as any[];
-              if (nodes.length) {
-                const n = nodes[0];
-                // 简单调用：直接用 fetch 翻译（复用 google-free 逻辑）
-                const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(c.term)}`;
-                const r = await fetch(url);
-                const j = await r.json();
-                if (Array.isArray(j) && Array.isArray(j[0])) {
-                  __et = j[0].map((x: any) => x[0]).join('');
-                }
-              }
-            } catch {}
-          }
-          storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
-            .run(c.term, c.kind, __et, id, 0, c.count, Date.now(), c.normalizedKey);
-        }
-        // 任务术语派生：从全局术语库派生术语到当前任务，不强制全局与词条关联
-        try {
-          const globalTerms = storage.db.prepare("SELECT term, kind, target, normalized_key FROM glossary WHERE (task_id IS NULL OR task_id='')").all() as any[];
-          for (const gt of globalTerms) {
-            storage.db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
-              .run(gt.term, gt.kind, gt.target, id, 0, 1, Date.now(), gt.normalized_key);
-          }
-        } catch {}
-        log.info({ taskId: id, candidateCount: candidates.length, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
-      } catch (e: any) {
-        log.warn({ taskId: id, error: String(e?.message ?? e) }, 'term extraction failed');
+    try {
+      storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?,?,?)')
+        .run(id, body?.profile ?? 'default', 'importing', Date.now(), Date.now(), name, name);
+    } catch (e: any) {
+      if (String(e?.message ?? '').includes('UNIQUE') || String(e?.message ?? '').includes('constraint')) {
+        return reply.code(409).send({ ok: false, error: 'task already exists', id });
       }
+      throw e;
     }
-    // 增量：基于已有任务复用已翻译词条
-    const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
-    if (baseTaskId && entries.length) {
-      try {
-        const oldRows = storage.db.prepare('SELECT idx, source_hash, target, ok FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
-        const oldEntries = oldRows.map((r: any) => ({ idx: r.idx, source: '', sourceHash: r.source_hash, target: r.ok ? r.target : undefined }));
-        const newEntries = entries.map((e: any, i: number) => ({ idx: e.idx ?? i, source: e.source, sourceHash: e.sourceHash ?? createHash('sha256').update(e.source).digest('hex'), target: undefined }));
-        // 动态导入 matcher
-        const { matchIncremental } = await import('../../application/incremental/matcher.js');
-        const res = matchIncremental(oldEntries as any, newEntries as any);
-        // 复用的词条直接写入新任务台账
-        for (const r of res.reused) {
-          storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, r.idx, r.sourceHash, null, r.target ?? null, 'reused', null, 0, 1, null, 0, Date.now());
-        }
-        entries = res.toTranslate.map((e: any) => ({ ...e, source: newEntries.find((n: any) => n.idx === e.idx)?.source ?? e.source }));
-      } catch {}
-    }
-    // 基于已翻译文本场景：已有 target 的词条直接写入台账，不入队
-    const importedEntries = entries.filter((e: any) => !!e?.target);
-    const pendingEntries = entries.filter((e: any) => !e?.target);
-    for (const e of importedEntries) {
-      const h = e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0));
-      try {
-        storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(id, e.idx ?? 0, h, e.source ?? null, e.target, 'imported', null, 0, 1, null, 0, Date.now());
-      } catch {}
-    }
-    if (pendingEntries.length === 0) {
-      storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
-    }
-    if (pendingEntries.length) {
-      try {
-        mkdirSync('data/tasks', { recursive: true });
-        writeFileSync(`data/tasks/${id}.json`, JSON.stringify(pendingEntries));
-      } catch {}
-      // 同时将待翻译词条写入 ledger（source 非空），保证 run 循环能从 DB 读取源文本
-      for (const e of pendingEntries) {
-        const h = e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0));
-        try {
-          storage.db.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, e.idx ?? 0, h, e.source ?? null, null, 'pending', null, 0, 0, null, 0, Date.now());
-        } catch {}
-      }
-      const q = createQueueService(storage.db);
-      q.enqueueAll(id, pendingEntries.map((e: any) => ({ idx: e.idx ?? 0, sourceHash: e.sourceHash ?? (e.source ? createHash('sha256').update(e.source).digest('hex') : String(e.idx ?? 0)) })));
-    }
-    broadcast({ type: 'task-created', id, name });
-    return { id, name };
+    importingTasks.add(id);
+    const total = Array.isArray(body?.entries) ? body.entries.length : 0;
+    broadcastImportProgress(id, 'started', 0, total);
+    // 快速返回任务 id：重活在响应发出后再启动（setImmediate），前端凭 id + WS 进度感知导入状态
+    setImmediate(() => { void runTaskImport(id, name, body); });
+    return { id, name, importing: true };
   });
 
   app.post('/tasks/:id/run', async (req: any) => {
@@ -808,6 +1013,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const body = req.body as any;
     const targetLang = body?.targetLang ?? 'zh-CN';
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
+    // 导入未完成时禁止运行：ledger/queue 尚未写全，直接运行会读到空/残缺数据
+    if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再运行' };
     runningTasks.add(id);
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
     log.info({ taskId: id, targetLang }, 'task started');
@@ -1492,5 +1699,5 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   app.get('/glossary', async () => { try { return storage.db.prepare('SELECT * FROM glossary').all(); } catch { return []; } });
 
-  return { broadcast };
+  return { broadcast, importingTasks, whenImportSettled };
 }

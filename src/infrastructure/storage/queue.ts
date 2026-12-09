@@ -19,6 +19,30 @@ export function enqueue(db: DatabaseSync, taskId: string, idx: number, sourceHas
     .run(taskId, idx, sourceHash, 'pending', preferredNode ?? null, priority ?? 0, avoidNode ?? null);
 }
 
+/** 批量入队条目（单条 prepared 语句 + 单事务，忽略重复）。 */
+export interface EnqueueEntry { idx: number; sourceHash: string; preferredNode?: string | null; priority?: number; avoidNode?: string | null }
+
+/**
+ * 批量入队：复用一条 prepared 语句并在单事务内写入，避免逐条 prepare/INSERT 的自动提交开销。
+ * @param db SQLite 数据库。
+ * @param taskId 任务 id。
+ * @param entries 待入队条目。
+ */
+export function enqueueMany(db: DatabaseSync, taskId: string, entries: EnqueueEntry[]): void {
+  if (entries.length === 0) return;
+  const stmt = db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?,?,?,?,?,?,?)');
+  db.exec('BEGIN');
+  try {
+    for (const e of entries) {
+      stmt.run(taskId, e.idx, e.sourceHash, 'pending', e.preferredNode ?? null, e.priority ?? 0, e.avoidNode ?? null);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
+}
+
 /**
  * 领取下一个待处理条目并标记为 claimed。
  * @param db SQLite 数据库。

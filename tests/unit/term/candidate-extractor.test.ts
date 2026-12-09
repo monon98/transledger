@@ -1,0 +1,93 @@
+import { describe, it, expect } from 'vitest';
+import {
+  extractCandidateTerms,
+  extractCandidateTermFrequencies,
+  filterCandidateTermsByFrequency,
+} from '../../../src/application/term/candidate-extractor.js';
+import {
+  processTerms,
+  processTermsFromFrequencies,
+  collectCandidateFrequencies,
+} from '../../../src/application/term/term-normalizer.js';
+
+/**
+ * 大文件导入后术语未自动生成的回归测试：
+ * - 自适应阈值改对数增长后，低频术语在大文件里不再被线性门槛（旧 5%：8000 条→400 次）过滤掉；
+ * - 分片场景必须跨片聚合频次后再过滤，逐片过滤会丢掉跨片累计才达标的术语。
+ */
+describe('candidate extraction frequency threshold', () => {
+  it('keeps small-file behavior: repeated term kept, singleton filtered', () => {
+    const texts = ['Zephyr flies', 'Zephyr soars high', 'Quux appears once'];
+    const terms = extractCandidateTerms(texts).map((t) => t.term);
+    expect(terms).toContain('Zephyr');
+    expect(terms).not.toContain('Quux');
+  });
+
+  it('large file: term far below the old linear 5% threshold is still extracted', () => {
+    // 8000 条、Zephyr 出现 60 次：旧阈值 max(3, 8000*0.05)=400 会过滤掉；新对数阈值（base=5，单词 adj=6）保留
+    const texts = Array.from({ length: 8000 }, (_, i) => (i < 60 ? `Zephyr marker ${i}` : `plain filler text ${i}`));
+    expect(extractCandidateTerms(texts).map((t) => t.term)).toContain('Zephyr');
+  });
+
+  it('multi-word terms need lower frequency than single words at the same scale', () => {
+    const texts = [
+      'Machine Learning and Zephyr together',
+      'Machine Learning and Zephyr again',
+      'Machine Learning and Zephyr once more',
+      ...Array.from({ length: 97 }, (_, i) => `filler entry ${i}`),
+    ];
+    const terms = extractCandidateTerms(texts).map((t) => t.term);
+    // 100 条：base=3；多词 adj=2（3 次保留），单词 adj=4（3 次过滤）
+    expect(terms).toContain('Machine Learning');
+    expect(terms).not.toContain('Zephyr');
+  });
+
+  it('frequencies are unfiltered; filtering is a separate step driven by total size', () => {
+    const freqs = extractCandidateTermFrequencies(['Zephyr flies once']);
+    expect(freqs.find((f) => f.term === 'Zephyr')?.count).toBe(1);
+    const single = [{ term: 'Zephyr', count: 1, kind: 'candidate' as const }];
+    expect(filterCandidateTermsByFrequency(single, 8000, 0)).toHaveLength(0);
+    expect(filterCandidateTermsByFrequency([{ term: 'Zephyr', count: 10, kind: 'candidate' as const }], 8000, 0)).toHaveLength(1);
+  });
+});
+
+describe('cross-chunk frequency aggregation', () => {
+  it('retains terms whose per-chunk frequency is below the per-chunk threshold', () => {
+    // 40 片 × 200 条；Zephyr 每片 3 次、全量 120 次
+    const chunks = Array.from({ length: 40 }, (_, c) =>
+      Array.from({ length: 200 }, (_, i) => (i < 3 ? `Zephyr chunk ${c} entry ${i}` : `filler entry ${c} ${i}`)),
+    );
+    const merged = new Map<string, { term: string; count: number; kind: 'candidate' }>();
+    for (const chunk of chunks) {
+      for (const f of collectCandidateFrequencies(chunk)) {
+        const key = f.term.toLowerCase();
+        const existing = merged.get(key);
+        if (existing) existing.count += f.count;
+        else merged.set(key, { term: f.term, count: f.count, kind: f.kind });
+      }
+    }
+    const all = chunks.flat();
+    const aggregated = processTermsFromFrequencies([...merged.values()], all.length, 0);
+    const zephyr = aggregated.find((t) => t.term === 'Zephyr');
+    expect(zephyr).toBeDefined();
+    expect(zephyr!.count).toBe(120);
+
+    // 对照旧路径：逐片 processTerms 时每片 Zephyr 仅 3 次 < 片内 adj 阈值 4，全片丢失
+    const perChunk = chunks.flatMap((ch) => processTerms(ch, 0));
+    expect(perChunk.some((t) => t.term === 'Zephyr')).toBe(false);
+  });
+
+  it('processTermsFromFrequencies matches processTerms on the same texts', () => {
+    const texts = [
+      'Machine Learning is great. Machine Learning rocks.',
+      'Deep Learning and Machine Learning are related.',
+      'Zephyr flies over Machine Learning models.',
+      'Zephyr soars.',
+    ];
+    const direct = processTerms(texts, 0).map((t) => `${t.term}:${t.count}`).sort();
+    const staged = processTermsFromFrequencies(collectCandidateFrequencies(texts), texts.length, 0)
+      .map((t) => `${t.term}:${t.count}`)
+      .sort();
+    expect(staged).toEqual(direct);
+  });
+});

@@ -54,11 +54,28 @@
         <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>
         <label><input type="checkbox" id="customSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
       </div>
+      <div id="importPanel" class="import-panel" style="display:none;margin-top:8px;" aria-live="polite">
+        <div class="row" style="gap:8px;align-items:center;">
+          <strong id="importTitle">导入进度</strong>
+          <span id="importStage" class="badge">等待中</span>
+          <span id="importPct" style="font-size:12px;color:#555;"></span>
+        </div>
+        <div class="progress-track" aria-hidden="true"><div id="importBar" class="progress-bar" style="width:0%"></div></div>
+        <div id="importDetail" style="font-size:12px;color:#555;margin-top:4px;">等待开始…</div>
+        <div id="importError" style="display:none;font-size:12px;color:#b91c1c;margin-top:4px;white-space:pre-wrap;"></div>
+        <div id="importTermStatus" style="display:none;font-size:12px;margin-top:4px;"></div>
+        <div class="row" style="margin-top:6px;gap:8px;">
+          <button id="importRetryBtn" style="display:none;">重试导入</button>
+          <button id="importDismissBtn" type="button">关闭</button>
+        </div>
+      </div>
       <div class="row" style="margin-top:8px;">
         <p style="max-width:720px;line-height:1.6;">
-          <b>创建任务方式：</b>点击「导入并创建任务」选择 JSON/TXT 文件（TXT 每行一条；已有译文可用 <code>源文 ||| 译文</code>）；或在「基于任务」中选择已有任务以复用其已翻译词条、仅翻译增量。
-          <b>跳过术语分析：</b>勾选后创建任务时不再自动提取候选术语（适用于已翻译文本场景）。
-          <b>基于已翻译文本继续翻译：</b>在「基于任务」中选择一个已有任务，系统将复用该任务的已翻译词条，仅翻译增量部分。
+          <b>创建任务方式：</b><br/>
+          1) 点击「导入并创建任务」，选择 JSON/TXT 文件：TXT 每行一条词条；JSON 支持数组或对象；已有译文可用 <code>源文 ||| 译文</code> 或 <code>源文\\t译文</code>。<br/>
+          2) 「基于任务」选择已有任务，可复用其已翻译词条，仅翻译增量部分。<br/>
+          3) 「跳过术语分析」勾选后，创建任务时不自动提取候选术语（适用于已翻译文本场景）。<br/>
+          4) 导入大文件时请耐心等待，导入失败会弹出具体错误信息；成功后任务列表自动刷新。
         </p>
       </div>
       <table><thead><tr><th>ID</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
@@ -91,10 +108,11 @@
       <h2>检查翻译管理（可标记需重新翻译）</h2>
       <div class="row">
         <label>任务 <select id="reviewTaskSelect"></select></label>
-        <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="untranslated">未翻译</option><option value="needs_retranslate">需重译</option><option value="retranslated">已重译</option><option value="failed">翻译失败</option><option value="completed">翻译完成</option></select></label>
+        <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="untranslated">未翻译</option><option value="needs_retranslate">需重译</option><option value="retranslated">已重译</option><option value="failed">翻译失败</option><option value="completed">翻译完成</option><option value="no_translate">无需翻译</option></select></label>
         <input id="reviewKeyword" type="text" style="max-width:200px;" placeholder="关键词搜索原文/译文"/>
         <button id="reviewLoadBtn">加载</button>
       </div>
+      <div id="reviewSummary" class="muted" style="margin:6px 0;"></div>
       <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>状态/失败类型</th><th>选择</th></tr></thead><tbody id="reviewBody"></tbody></table>
       <div id="reviewPager" style="margin-top:6px;"></div>
     </section>

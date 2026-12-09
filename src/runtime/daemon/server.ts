@@ -17,7 +17,7 @@ import { logger } from '../../infrastructure/logging/logger.js';
 export async function buildServer(dbPath: string) {
   mkdirSync('data', { recursive: true });
   const logPath = process.env.LOG_PATH ?? 'data/daemon.log';
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
   await app.register(websocket);
   const storage = createStorage(dbPath);
   const log = (msg: string) => { try { appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`); } catch {} };

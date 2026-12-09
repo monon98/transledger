@@ -10,12 +10,31 @@ function pager(id, total, page, onChange, size) {
   const pages = Math.max(1, Math.ceil(total / ps));
   const el = document.getElementById(id);
   if (!el) return;
-  el.innerHTML = '第 ' + page + '/' + pages + ' 页 ' +
-    (page>1 ? '<button data-p="prev">上一页</button>' : '') +
-    (page<pages ? '<button data-p="next">下一页</button>' : '');
+  let html = '第 ' + page + '/' + pages + ' 页 ';
+  if (pages > 1) {
+    if (page > 1) html += '<button data-p="first">首页</button> <button data-p="prev">上一页</button> ';
+    if (page < pages) html += '<button data-p="next">下一页</button> <button data-p="last">尾页</button> ';
+  }
+  if (pages > 1) {
+    html += '<span style="margin-left:6px;">跳转到 <input type="number" min="1" max="' + pages + '" value="' + page + '" data-jump="1" style="width:52px;"/> <button data-p="jump">GO</button></span>';
+  }
+  el.innerHTML = html;
   el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-    onChange(b.dataset.p === 'next' ? page + 1 : page - 1);
+    const p = b.dataset.p;
+    if (p === 'first') onChange(1);
+    else if (p === 'last') onChange(pages);
+    else if (p === 'prev') onChange(Math.max(1, page - 1));
+    else if (p === 'next') onChange(Math.min(pages, page + 1));
+    else if (p === 'jump') {
+      const inp = el.querySelector('input[data-jump]');
+      let v = parseInt(inp && inp.value, 10);
+      if (!Number.isFinite(v)) v = page;
+      v = Math.max(1, Math.min(pages, v));
+      onChange(v);
+    }
   }));
+  const inp = el.querySelector('input[data-jump]');
+  if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const btn = el.querySelector('button[data-p="jump"]'); if (btn) btn.click(); } });
 }
 function formatBytes(n) {
   const v = Number(n);
@@ -101,8 +120,18 @@ async function loadNodes() {
 }
 
 function statusZh(s) {
-  const m = { pending:'待翻译', running:'翻译中', paused:'已暂停', done:'已完成', cancelled:'已取消', failed:'失败', pending_delete:'待删除' };
+  const m = {
+    pending:'待翻译', running:'翻译中', paused:'已暂停', done:'已完成', cancelled:'已取消', failed:'失败', pending_delete:'待删除',
+    importing:'导入中',
+    // entry statuses (backend naming aligned)
+    untranslated:'未翻译', needs_retranslate:'需重译', retranslated:'已重译', completed:'翻译完成',
+    no_translate:'无需翻译', no_op:'无需翻译', noop:'无需翻译', skipped:'已跳过'
+  };
   return m[s] || s;
+}
+function importStageZh(stage) {
+  const m = { started:'已创建', terms:'术语分析', ledger:'写入账本', file:'写入文件', imported:'导入完成', 'import-error':'导入失败' };
+  return m[stage] || stage || '-';
 }
 function failureTypeZh(err) {
   const s = String(err || '');
@@ -115,8 +144,25 @@ function failureTypeZh(err) {
   if (s.startsWith('unknown')) return '未知错误';
   return s.length > 40 ? s.slice(0, 40) + '…' : s;
 }
+function isNoTranslateStatus(s) {
+  const v = String(s || '').toLowerCase();
+  return v === 'no_translate' || v === 'no-translation' || v === 'no_translation' || v === 'no-op' || v === 'no_op' || v === 'noop' || v === 'skipped' || v === 'skip';
+}
 function reviewStatusOf(r) {
-  const failed = !!r.failed || (!!r.error && String(r.error).trim() !== '');
+  const rawStatus = String(r.status || r.translation_status || r.translationStatus || r.state || '').toLowerCase();
+  const reason = String(r.reason || r.skip_reason || r.skipReason || r.error || '').toLowerCase();
+  const channel = String(r.channel || r.translation_channel || r.translationChannel || '').toLowerCase();
+  // Backend naming: ledger.channel === 'no-translation' (ok=1,target=原文) means no translation needed.
+  if (
+    isNoTranslateStatus(rawStatus) ||
+    channel === 'no-translation' || channel === 'no_translation' || channel === 'notranslation' ||
+    rawStatus === 'skipped' ||
+    reason === 'no_translate' || reason === 'noop' || reason === 'numeric_only' || reason === 'number_only' ||
+    r.no_translate === true || r.noTranslate === true
+  ) {
+    return 'no_translate';
+  }
+  const failed = !!r.failed || (!!r.error && String(r.error).trim() !== '' && !isNoTranslateStatus(rawStatus));
   const retranslated = !!r.retranslated;
   const needsRetranslate = !!r.retranslate && !retranslated;
   const completed = !!r.ok && !!r.target && !failed;
@@ -127,8 +173,13 @@ function reviewStatusOf(r) {
   return 'untranslated';
 }
 function reviewStatusZh(status) {
-  const m = { untranslated:'未翻译', needs_retranslate:'需重译', retranslated:'已重译', failed:'翻译失败', completed:'翻译完成' };
+  const m = { untranslated:'未翻译', needs_retranslate:'需重译', retranslated:'已重译', failed:'翻译失败', completed:'翻译完成', no_translate:'无需翻译' };
   return m[status] || status;
+}
+function statusBadge(status, text) {
+  const s = String(status || 'unknown');
+  const label = text || reviewStatusZh(s) || statusZh(s) || s;
+  return '<span class="status-badge status-' + esc(s) + '">' + esc(label) + '</span>';
 }
 async function loadTasks() {
   const tasks = await api('/tasks').catch(() => []);
@@ -154,15 +205,20 @@ async function loadTasks() {
   pageTasks.forEach(t => {
     const tr = document.createElement('tr');
     const running = t.status === 'running';
+    const importing = t.status === 'importing';
+    const noTr = Number(t.noTranslation ?? t.no_translation ?? 0) || 0;
+    const progressText = (t.progress || '-')
+      + (noTr > 0 ? ` <span class="status-badge status-no_translate" title="纯数字/编号等无需翻译条目">无需翻译 ${noTr}</span>` : '')
+      + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '');
     tr.innerHTML = `
-      <td>${esc(t.name || t.id)}</td><td>${statusZh(t.status)}</td><td>${t.progress || '-'}</td><td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
         <button data-action="pause" data-id="${t.id}" ${running?'':'disabled'}>暂停</button>
         <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
         <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>删除</button>
-         <button data-action="run" data-id="${t.id}" ${running||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>开始翻译</button>
+         <button data-action="run" data-id="${t.id}" ${running||importing||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>${importing ? '导入中…' : '开始翻译'}</button>
          <button data-action="retry-failed" data-id="${t.id}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
-         <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
+         <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='importing'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
          <button data-action="terms" data-id="${t.id}">术语管理</button>
          <button data-action="review" data-id="${t.id}">检查翻译管理</button>
          <button data-action="retranslate-mgmt" data-id="${t.id}">重译词条管理</button>
@@ -193,24 +249,45 @@ async function loadTasks() {
          }
          return;
        }
-        if (action === 'run') { btn.disabled = true; }
+        if (action === 'run') {
+         btn.disabled = true;
+         try {
+           const r = await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+           if (r && r.error === 'importing') { showToast('任务正在导入，请等待导入完成后再开始翻译', 'error'); loadAll(); return; }
+           if (r && r.error) { showToast('启动失败：' + (r.message || r.error), 'error'); loadAll(); return; }
+           showToast('已开始翻译', 'ok');
+         } catch (e) { showToast('启动失败：' + (e && e.message ? e.message : e), 'error'); }
+         loadAll();
+         return;
+       }
         if (action === 'retry-failed') {
           btn.disabled = true;
-          await api('/tasks/' + id + '/retry-failed', { method: 'POST' }).catch(()=>{});
-          await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
-          showToast('已开始重译失败条目', 'ok');
+          try {
+            const rf = await api('/tasks/' + id + '/retry-failed', { method: 'POST' });
+            if (rf && rf.error === 'importing') { showToast('任务正在导入，请等待导入完成后再操作', 'error'); loadAll(); return; }
+            if (rf && rf.error) { showToast('重置失败：' + (rf.message || rf.error), 'error'); loadAll(); return; }
+            const rr = await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+            if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); loadAll(); return; }
+            if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); loadAll(); return; }
+            showToast('已开始重译失败条目', 'ok');
+          } catch (e) { showToast('操作失败：' + (e && e.message ? e.message : e), 'error'); }
           loadAll();
           return;
         }
          if (action === 'retranslate-marked') {
            btn.disabled = true;
-           const r = await api('/tasks/' + id + '/retranslate-marked', { method: 'POST' });
-           if (r && r.ok && (r.count||0) > 0) {
-             await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
-             showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
-           } else {
-             showToast((r && (r.message||r.error)) || '无标记词条', 'ok');
-           }
+           try {
+             const r = await api('/tasks/' + id + '/retranslate-marked', { method: 'POST' });
+             if (r && r.error === 'importing') { showToast('任务正在导入，请等待导入完成后再操作', 'error'); loadAll(); return; }
+             if (r && r.ok && (r.count||0) > 0) {
+               const rr = await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+               if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); loadAll(); return; }
+               if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); loadAll(); return; }
+               showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
+             } else {
+               showToast((r && (r.message||r.error)) || '无标记词条', r && r.error ? 'error' : 'ok');
+             }
+           } catch (e) { showToast('操作失败：' + (e && e.message ? e.message : e), 'error'); }
            loadAll();
            return;
          }
@@ -670,17 +747,28 @@ async function loadReview(taskId) {
   filtered.slice(start, start + PAGE_SIZE).forEach(r => {
     const tr = document.createElement('tr');
     const st = reviewStatusOf(r);
-    const failType = r.error ? failureTypeZh(r.error) : '';
-    const statusText = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
-    tr.innerHTML = `<td>${r.task_id}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${esc(statusText)}</td>
+    const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
+    const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
+    const canMark = st !== 'no_translate';
+    tr.innerHTML = `<td>${esc(r.task_id)}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
       <td>
-        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${!r.retranslate?'':'disabled'}>置为重翻译</button>
-        <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}">置为已翻译</button>
+        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${(!r.retranslate && canMark)?'':'disabled'}>${canMark ? '置为重翻译' : '无需翻译'}</button>
+        <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
       </td>`;
     tbody.appendChild(tr);
   });
 
   pager('reviewPager', filtered.length, pg, (p) => { pageState.review = p; loadReview(); });
+  const summary = document.getElementById('reviewSummary');
+  if (summary) {
+    const counts = { untranslated:0, needs_retranslate:0, retranslated:0, failed:0, completed:0, no_translate:0 };
+    (Array.isArray(rows) ? rows : []).forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
+    const parts = [
+      ['no_translate','无需翻译'],['untranslated','未翻译'],['needs_retranslate','需重译'],['retranslated','已重译'],['failed','翻译失败'],['completed','翻译完成']
+    ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
+    const shown = parts.filter(p => p.n > 0 || p.k === 'no_translate');
+    summary.textContent = `共 ${(Array.isArray(rows)?rows.length:0)} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');
+  }
 
   tbody.querySelectorAll('button[data-action=mark]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -865,62 +953,290 @@ document.getElementById('createTaskBtn').addEventListener('click', async () => {
   loadAll();
 });
 
+
+const importUi = {
+  panel: () => document.getElementById('importPanel'),
+  title: () => document.getElementById('importTitle'),
+  stage: () => document.getElementById('importStage'),
+  pct: () => document.getElementById('importPct'),
+  bar: () => document.getElementById('importBar'),
+  detail: () => document.getElementById('importDetail'),
+  err: () => document.getElementById('importError'),
+  term: () => document.getElementById('importTermStatus'),
+  retry: () => document.getElementById('importRetryBtn'),
+  dismiss: () => document.getElementById('importDismissBtn'),
+  btn: () => document.getElementById('importFileBtn'),
+};
+let importJob = null; // { taskId, fileName, payload, autoRun, skipTerm, done, failed }
+
+function setImportBusy(busy) {
+  const btn = importUi.btn();
+  if (btn) { btn.disabled = !!busy; btn.textContent = busy ? '导入中…' : '导入并创建任务'; }
+  const input = document.getElementById('importFileInput');
+  if (input) input.disabled = !!busy;
+}
+function showImportPanel(show) {
+  const p = importUi.panel();
+  if (p) p.style.display = show ? 'block' : 'none';
+}
+function setImportProgress({ title, stage, pct, detail, error, termStatus, done, failed, showRetry }) {
+  showImportPanel(true);
+  if (title != null && importUi.title()) importUi.title().textContent = title;
+  if (stage != null && importUi.stage()) importUi.stage().textContent = stage;
+  if (pct != null) {
+    const v = Math.max(0, Math.min(100, pct));
+    if (importUi.pct()) importUi.pct().textContent = v.toFixed(0) + '%';
+    if (importUi.bar()) { importUi.bar().style.width = v + '%'; importUi.bar().className = 'progress-bar' + (failed ? ' error' : (done ? ' done' : '')); }
+  }
+  if (detail != null && importUi.detail()) importUi.detail().textContent = detail;
+  if (importUi.err()) { importUi.err().style.display = error ? 'block' : 'none'; importUi.err().textContent = error || ''; }
+  if (importUi.term()) { importUi.term().style.display = termStatus ? 'block' : 'none'; importUi.term().innerHTML = termStatus || ''; }
+  if (importUi.retry()) importUi.retry().style.display = showRetry ? 'inline-block' : 'none';
+}
+function nextTick() { return new Promise(resolve => setTimeout(resolve, 0)); }
+function readFileAsText(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error || new Error('文件读取失败'));
+    reader.onprogress = (e) => { if (e && e.lengthComputable && onProgress) onProgress(e.loaded, e.total); };
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.readAsText(file);
+  });
+}
+function extLower(name) { return String(name || '').toLowerCase(); }
+function parseTxtEntries(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const entries = [];
+  let idx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const s = String(lines[i] || '').trim();
+    if (!s) continue;
+    const parts = s.split('|||');
+    if (parts.length >= 2) entries.push({ idx: idx++, source: parts[0].trim(), target: parts.slice(1).join('|||').trim() });
+    else {
+      const tabParts = s.split('\t');
+      if (tabParts.length >= 2) entries.push({ idx: idx++, source: tabParts[0].trim(), target: tabParts.slice(1).join('\t').trim() });
+      else entries.push({ idx: idx++, source: s });
+    }
+  }
+  return entries;
+}
+function normalizeImportedEntries(raw) {
+  const out = [];
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      const e = raw[i];
+      if (typeof e === 'string') out.push({ idx: out.length, source: e });
+      else {
+        const src = e && (e.source ?? e.text ?? e.src ?? '');
+        const tgt = e && (e.target ?? e.translation ?? e.tgt);
+        out.push({ idx: (e && e.idx != null) ? e.idx : out.length, source: src, target: (tgt && tgt !== src) ? tgt : undefined });
+      }
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const k of Object.keys(raw)) {
+      const v = raw[k];
+      const val = v == null ? '' : String(v);
+      out.push({ idx: out.length, source: String(k), target: (val && val !== String(k)) ? val : undefined });
+    }
+  }
+  return out;
+}
+async function parseFileToEntries(file) {
+  const name = extLower(file.name);
+  setImportProgress({ title: '导入：' + file.name, stage: '读取文件', pct: 0, detail: '正在读取文件（' + formatBytes(file.size) + '）…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
+  const text = await readFileAsText(file, (loaded, total) => {
+    const pct = total ? (loaded / total * 30) : 10;
+    setImportProgress({ stage: '读取文件', pct, detail: '正在读取文件：' + formatBytes(loaded) + ' / ' + formatBytes(total) });
+  });
+  setImportProgress({ stage: '解析文件', pct: 35, detail: '读取完成，正在解析…' });
+  await nextTick();
+  let entries = [];
+  if (name.endsWith('.json')) {
+    let obj;
+    try { obj = JSON.parse(text); } catch (e) { throw new Error('JSON 解析失败：' + (e && e.message ? e.message : e)); }
+    await nextTick();
+    const normalized = normalizeImportedEntries(obj);
+    // chunked filter to keep UI responsive
+    const chunk = 5000;
+    for (let i = 0; i < normalized.length; i += chunk) {
+      const part = normalized.slice(i, i + chunk);
+      for (let j = 0; j < part.length; j++) {
+        const e = part[j];
+        if (e && e.source && String(e.source).trim().length > 0) entries.push(e);
+      }
+      const pct = 35 + (normalized.length ? (Math.min(i + chunk, normalized.length) / normalized.length * 45) : 45);
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析条目：' + Math.min(i + chunk, normalized.length) + ' / ' + normalized.length });
+      if (i + chunk < normalized.length) await nextTick();
+    }
+  } else {
+    // TXT: parse in chunks by lines
+    const lines = String(text || '').split(/\r?\n/);
+    const chunk = 5000;
+    let idx = 0;
+    for (let i = 0; i < lines.length; i += chunk) {
+      const end = Math.min(i + chunk, lines.length);
+      for (let k = i; k < end; k++) {
+        const s = String(lines[k] || '').trim();
+        if (!s) continue;
+        const parts = s.split('|||');
+        if (parts.length >= 2) entries.push({ idx: idx++, source: parts[0].trim(), target: parts.slice(1).join('|||').trim() });
+        else {
+          const tabParts = s.split('\t');
+          if (tabParts.length >= 2) entries.push({ idx: idx++, source: tabParts[0].trim(), target: tabParts.slice(1).join('\t').trim() });
+          else entries.push({ idx: idx++, source: s });
+        }
+      }
+      const pct = 35 + (lines.length ? (end / lines.length * 45) : 45);
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + lines.length + '（有效条目 ' + entries.length + '）' });
+      if (end < lines.length) await nextTick();
+    }
+  }
+  return entries;
+}
+
+async function submitImportPayload(payload, fileName) {
+  setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交到后端（条目 ' + (payload.entries ? payload.entries.length : 0) + '）…' });
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  if (!res || res.error) {
+    const err = (res && res.error) ? res.error : '未知错误';
+    throw new Error(err + ((res && res.id) ? (' (id=' + res.id + ')') : ''));
+  }
+  return res;
+}
+
+function termStatusHtml(stage, done, failed) {
+  if (stage === 'terms') return '<span class="status-badge status-needs_retranslate">术语分析中</span> 正在提取/生成术语…';
+  if (stage === 'ledger') return '<span class="status-badge status-retranslated">写入中</span> 术语分析已完成，正在写入账本/队列…';
+  if (stage === 'file') return '<span class="status-badge status-retranslated">收尾中</span> 正在写入任务文件…';
+  if (done) return '<span class="status-badge status-completed">术语已就绪</span> 术语分析/导入已完成。';
+  if (failed) return '<span class="status-badge status-failed">术语分析失败</span> 导入失败，可重试。';
+  return '<span class="status-badge status-untranslated">术语待处理</span> 等待后端导入/术语分析…';
+}
+
+async function waitForImportCompletion(taskId, opts) {
+  const timeoutMs = (opts && opts.timeoutMs) || 10 * 60 * 1000;
+  const started = Date.now();
+  let lastStage = 'started';
+  while (Date.now() - started < timeoutMs) {
+    if (importJob && importJob.taskId === taskId && importJob.failed) throw new Error(importJob.error || '导入失败');
+    if (importJob && importJob.taskId === taskId && importJob.done) return { ok: true };
+    try {
+      const tasks = await api('/tasks').catch(() => []);
+      const t = Array.isArray(tasks) ? tasks.find(x => String(x.id) === String(taskId)) : null;
+      if (t) {
+        if (t.status === 'failed') throw new Error('后端导入失败（任务状态 failed）');
+        if (t.status !== 'importing') return { ok: true, status: t.status, task: t };
+        // poll progress for detail
+        const p = await api('/tasks/' + encodeURIComponent(taskId) + '/progress').catch(() => null);
+        if (p && p.stage === 'importing' && p.data) {
+          const d = p.data;
+          const done = Number(d.done || 0);
+          const total = Number(d.total || 0);
+          const pct = total > 0 ? (90 + (done / total) * 9) : 92;
+          lastStage = d.stage || lastStage;
+          setImportProgress({ stage: '后端导入', pct, detail: '后端导入中：' + (d.stage || '处理中') + '（' + done + '/' + total + '）', termStatus: termStatusHtml(d.stage, false, false) });
+        } else if (p && p.stage === 'imported') {
+          return { ok: true, status: 'imported' };
+        }
+      }
+    } catch (e) {
+      // keep polling unless clearly failed
+      if (String(e && e.message || '').includes('导入失败')) throw e;
+    }
+    await new Promise(r => setTimeout(r, 1200));
+  }
+  throw new Error('等待导入完成超时（可稍后在任务列表确认状态后手动运行）');
+}
+
+async function runTaskAfterImport(taskId) {
+  // only call run when import is truly finished
+  setImportProgress({ stage: '启动翻译', pct: 99, detail: '导入完成，正在启动翻译…', termStatus: termStatusHtml('done', true, false) });
+  const r = await api('/tasks/' + encodeURIComponent(taskId) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+  if (r && r.error) throw new Error('启动翻译失败：' + r.error + (r.message ? ('，' + r.message) : ''));
+  return r;
+}
+
+async function startImportFlow(file, existingPayload) {
+  if (importJob && !importJob.done && !importJob.failed) {
+    showToast('已有导入任务进行中，请等待完成', 'error');
+    return;
+  }
+  const btn = importUi.btn();
+  const skipTerm = document.getElementById('customSkipTerm').checked;
+  const base = document.getElementById('newTaskBase').value;
+  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
+  let payload = existingPayload;
+  setImportBusy(true);
+  importJob = { taskId: null, fileName: file ? file.name : (payload && payload.fileName) || '', payload: null, autoRun: false, skipTerm, done: false, failed: false, error: null };
+  try {
+    let entries;
+    if (payload && Array.isArray(payload.entries)) {
+      entries = payload.entries;
+      setImportProgress({ title: '导入：' + (payload.fileName || '重试任务'), stage: '复用解析结果', pct: 80, detail: '复用上次解析结果（' + entries.length + ' 条），准备提交…', error: '', termStatus: termStatusHtml('', false, false), done: false, failed: false, showRetry: false });
+    } else {
+      entries = await parseFileToEntries(file);
+      entries = entries.filter(e => e && e.source && String(e.source).trim().length > 0);
+    }
+    if (entries.length === 0) throw new Error('未解析到有效词条');
+    const effectiveSkipTerm = !!skipTerm || entries.every(e => !!e.target);
+    const name = (file ? file.name : (payload && payload.fileName) || 'import') + '-' + serialized;
+    payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
+    if (base) payload.baseTaskId = base;
+    importJob.payload = payload;
+    importJob.skipTerm = effectiveSkipTerm;
+    importJob.autoRun = effectiveSkipTerm; // 兼容旧行为：跳过术语分析/全已译时导入后自动开始翻译（但必须等导入完成）
+    setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交任务（' + entries.length + ' 条）…', termStatus: termStatusHtml('started', false, false) });
+    const res = await submitImportPayload(payload, payload.fileName);
+    importJob.taskId = res.id;
+    setImportProgress({ title: '导入：' + payload.fileName, stage: '后端导入', pct: 90, detail: '任务已创建（' + res.id + '），等待后端异步导入/术语分析…', termStatus: termStatusHtml('started', false, false), showRetry: false });
+    showToast('任务 ' + res.id + ' 已创建，正在后台导入…', 'ok');
+    await loadAll();
+    // wait for backend import to finish (WS will also update panel)
+    const done = await waitForImportCompletion(res.id, { timeoutMs: 30 * 60 * 1000 });
+    importJob.done = true;
+    setImportProgress({ stage: '导入完成', pct: 100, detail: '后端导入完成（任务 ' + res.id + '）。' + (importJob.autoRun ? ' 将自动启动翻译。' : ' 请确认术语后点击「开始翻译」。'), termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
+    if (importJob.autoRun) {
+      try {
+        await runTaskAfterImport(res.id);
+        showToast('任务 ' + res.id + ' 导入完成并已开始翻译', 'ok');
+      } catch (e) {
+        // import itself succeeded; run failed separately
+        showToast((e && e.message) ? e.message : '启动翻译失败', 'error');
+        setImportProgress({ stage: '导入完成', pct: 100, detail: '导入完成，但自动启动翻译失败：' + ((e && e.message) || e) + '。可在任务列表手动点击“开始翻译”。', termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
+      }
+    } else {
+      showToast('任务 ' + res.id + ' 导入完成，可确认术语后开始翻译', 'ok');
+    }
+    await loadAll();
+  } catch (e) {
+    const msg = (e && e.message) ? e.message : String(e);
+    if (importJob) { importJob.failed = true; importJob.error = msg; }
+    setImportProgress({ stage: '失败', pct: 100, detail: '导入失败。', error: msg, termStatus: termStatusHtml('error', false, true), failed: true, done: false, showRetry: true });
+    showToast('导入失败：' + msg, 'error');
+  } finally {
+    setImportBusy(false);
+  }
+}
+
 document.getElementById('importFileBtn').addEventListener('click', async () => {
   const input = document.getElementById('importFileInput');
   const file = input.files && input.files[0];
   if (!file) { alert('请选择文件'); return; }
-  const text = await file.text();
-  let entries = [];
-  const name = file.name.toLowerCase();
-  if (name.endsWith('.json')) {
-    let obj;
-    try { obj = JSON.parse(text); } catch (e) { alert('JSON 解析失败：' + e.message); return; }
-    if (Array.isArray(obj)) {
-      entries = obj.map((e, i) => {
-        if (typeof e === 'string') return { idx: i, source: e };
-        const src = e.source ?? e.text ?? e.src ?? '';
-        const tgt = e.target ?? e.translation ?? e.tgt;
-        return { idx: e.idx ?? i, source: src, target: (tgt && tgt !== src) ? tgt : undefined };
-      });
-    } else if (obj && typeof obj === 'object') {
-      let i = 0;
-      for (const [k, v] of Object.entries(obj)) {
-        const src = String(k);
-        const val = v == null ? '' : String(v);
-        entries.push({ idx: i++, source: src, target: (val && val !== src) ? val : undefined });
-      }
-    } else {
-      alert('JSON 格式不支持'); return;
-    }
-  } else {
-    const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    entries = lines.map((s, i) => {
-      const parts = s.split('|||');
-      if (parts.length >= 2) return { idx: i, source: parts[0].trim(), target: parts.slice(1).join('|||').trim() };
-      const tabParts = s.split('\t');
-      if (tabParts.length >= 2) return { idx: i, source: tabParts[0].trim(), target: tabParts.slice(1).join('\t').trim() };
-      return { idx: i, source: s };
-    });
-  }
-  entries = entries.filter(e => e.source && e.source.trim().length > 0);
-  if (entries.length === 0) { alert('未解析到有效词条'); return; }
-  const skipTerm = document.getElementById('customSkipTerm').checked || entries.every(e => !!e.target);
-  const base = document.getElementById('newTaskBase').value;
-  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
-   const body = { profile: 'default', entries, skipTermAnalysis: skipTerm, fileName: file.name, name: file.name + '-' + serialized };
-  if (base) body.baseTaskId = base;
-  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(()=>null);
-  if (res && res.id) {
-    if (skipTerm) {
-      await api('/tasks/' + encodeURIComponent(res.id) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) }).catch(()=>{});
-      showToast('任务 ' + res.id + ' 已创建并开始翻译', 'ok');
-    } else {
-      showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
-    }
-  }
-  loadAll();
+  await startImportFlow(file, null);
 });
-
+const _importRetry = document.getElementById('importRetryBtn');
+if (_importRetry) _importRetry.addEventListener('click', async () => {
+  if (!importJob || !importJob.payload) { showToast('没有可重试的导入任务', 'error'); return; }
+  // retry by resubmitting the same payload; new task id will be created
+  const payload = JSON.parse(JSON.stringify(importJob.payload));
+  // refresh name timestamp to avoid duplicate-id conflict
+  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
+  payload.name = (payload.fileName || 'import') + '-' + serialized;
+  await startImportFlow(null, payload);
+});
+const _importDismiss = document.getElementById('importDismissBtn');
+if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); });
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
 
 document.getElementById('proxyEditBtn').addEventListener('click', () => {
@@ -995,8 +1311,92 @@ try {
       if (msg.type === 'progress') {
         loadAll();
       } else if (msg.type === 'task-progress') {
-        const prog = document.getElementById('importProgress');
-        if (prog && msg.id) prog.textContent = '任务 ' + msg.id + ' 进度 ' + (msg.done||0) + '/' + (msg.total||0);
+        // 兼容旧字段：若后端仍广播 task-progress，显示简单进度
+        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+          const done = Number(msg.done || 0);
+          const total = Number(msg.total || 0);
+          const pct = total > 0 ? (90 + (done / total) * 9) : 92;
+          setImportProgress({ stage: '后端导入', pct, detail: '后端导入中：' + done + '/' + total, termStatus: termStatusHtml('ledger', false, false) });
+        }
+        loadAll();
+      } else if (msg.type === 'task-import-progress') {
+        // 后端合同：{type:'task-import-progress', id, stage, done, total}
+        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+          const done = Number(msg.done || 0);
+          const total = Number(msg.total || 0);
+          const stage = msg.stage || '处理中';
+          const pct = total > 0 ? (90 + (done / total) * 9) : (stage === 'started' ? 90 : 92);
+          const label = importStageZh(stage);
+          const termHtml = termStatusHtml(stage, false, false);
+          setImportProgress({
+            title: '导入：' + (importJob.fileName || msg.id),
+            stage: '后端导入',
+            pct,
+            detail: '后端导入中：' + label + '（' + done + '/' + total + '）',
+            termStatus: termHtml,
+            failed: false,
+            done: false,
+          });
+        } else {
+          // 非当前导入任务也给轻提示（不打断）
+          if (msg.id && msg.stage) {
+            // no-op: list refresh below will show status
+          }
+        }
+        loadAll();
+      } else if (msg.type === 'task-imported') {
+        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+          // 仅更新可见状态；完成收尾/自动启动由 startImportFlow 统一处理，避免重复 toast/重复 run
+          importJob.wsImported = true;
+          const terms = (msg.terms != null) ? msg.terms : null;
+          const termMsg = (terms === 0)
+            ? '术语分析完成（0 条候选；纯中文源可能无候选，属预期）'
+            : (terms != null ? ('术语分析完成（候选 ' + terms + ' 条）') : '术语分析完成');
+          setImportProgress({
+            stage: '导入完成',
+            pct: 100,
+            detail: '后端导入完成（任务 ' + msg.id + '）。' + (importJob.autoRun ? ' 正在启动翻译…' : ' 请确认术语后点击“开始翻译”。'),
+            termStatus: '<span class="status-badge status-completed">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : ''),
+            done: true,
+            failed: false,
+            showRetry: false,
+          });
+        }
+        loadAll();
+      } else if (msg.type === 'task-import-error') {
+        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+          // 标记失败供轮询/主流程感知；UI 立即反馈
+          importJob.failed = true;
+          importJob.error = msg.error || '导入失败';
+          setImportProgress({
+            stage: '失败',
+            pct: 100,
+            detail: '后端导入失败。',
+            error: String(msg.error || '未知错误'),
+            termStatus: termStatusHtml('import-error', false, true),
+            failed: true,
+            done: false,
+            showRetry: true,
+          });
+        }
+        loadAll();
+      } else if (msg.type === 'task-term-done') {
+        // t3 合同：task-term-done (含 terms=0; 纯中文源 candidates 为 0 系用户拍板不做CJK提取)
+        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+          const terms = (msg.terms != null) ? Number(msg.terms) : null;
+          const note = (terms === 0)
+            ? '术语生成完成：0 条候选（纯中文源候选为 0 属预期，不做 CJK 提取）'
+            : ('术语生成完成：' + terms + ' 条');
+          setImportProgress({ termStatus: '<span class="status-badge status-completed">术语完成</span> ' + esc(note) });
+        }
+        showToast('术语分析完成' + (msg.id ? ('：' + msg.id) : '') + ((msg.terms != null) ? ('（' + msg.terms + ' 条）') : ''), 'ok');
+        loadAll();
+      } else if (msg.type === 'task-term-error') {
+        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+          const err = msg.error || msg.message || '术语分析失败';
+          setImportProgress({ termStatus: '<span class="status-badge status-failed">术语失败</span> ' + esc(String(err)) });
+        }
+        showToast('术语分析失败：' + (msg.error || msg.message || '未知错误'), 'error');
         loadAll();
       } else if (msg.type === 'task-created' || msg.type === 'task-deleted' || msg.type.startsWith('task-')) {
         loadAll();

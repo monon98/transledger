@@ -3,12 +3,13 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
-import { enqueue, claimNext, markDone, markFailed } from '../../infrastructure/storage/queue.js';
+import { enqueueMany, claimNext, markDone, markFailed } from '../../infrastructure/storage/queue.js';
 import { appendLedger } from '../../infrastructure/storage/ledger.js';
+import { isNoTranslationText } from '../../domain/text/special.js';
 
 /** 队列服务接口。 */
 export interface QueueService {
-  enqueueAll(taskId: string, entries: { idx: number; sourceHash: string; preferredNode?: string | null; priority?: number; avoidNode?: string | null }[]): void;
+  enqueueAll(taskId: string, entries: { idx: number; sourceHash: string; source?: string | undefined; preferredNode?: string | null; priority?: number; avoidNode?: string | null }[]): void;
   processNext(taskId: string, handler: (idx: number, sourceHash: string, preferredNode?: string | null, avoidNode?: string | null) => Promise<{ ok: boolean; target?: string | undefined; source?: string | undefined; channel?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; retranslate?: boolean }>): Promise<boolean>;
 }
 
@@ -20,7 +21,11 @@ export interface QueueService {
 export function createQueueService(db: DatabaseSync): QueueService {
   return {
     enqueueAll(taskId, entries) {
-      for (const e of entries) enqueue(db, taskId, e.idx, e.sourceHash, e.preferredNode, e.priority, e.avoidNode);
+      // 提供 source 的调用方会过滤纯数字/编号（no-translation，不入队、不消耗节点，
+      // 与 POST /tasks 导入分流一致）；未提供 source 的旧调用方行为不变。
+      const filtered = entries.filter((e) => !(e.source !== undefined && isNoTranslationText(e.source)));
+      // 单条 prepared 语句 + 单事务批量入库（旧实现逐条 prepare 并自动提交，大批量时极慢）
+      enqueueMany(db, taskId, filtered);
     },
     async processNext(taskId, handler) {
       const c = claimNext(db, taskId);
