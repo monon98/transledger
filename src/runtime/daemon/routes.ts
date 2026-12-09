@@ -1209,6 +1209,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
            const t0 = Date.now();
             let results: { ok: boolean; text: string; error?: string }[] = [];
             let nodeSwitches = 0;
+            let usedProxy: string | null = null;
             const MAX_SWITCHES = 3;
             while (true) {
               const node = schedNodes.find(n => n.id === nodeId) as any;
@@ -1223,6 +1224,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               while (true) {
                 const proxy = proxyPool?.enabled ? proxyPool.pick() : undefined;
                 const proxyArg = proxy ? { host: proxy.host, port: proxy.port, protocol: proxy.protocol } : undefined;
+                usedProxy = proxy ? `${proxy.protocol ?? 'http'}://${proxy.host}:${proxy.port}` : null;
                 if (supportsBatch) {
                   const r = await adapter.translate({ text: combinedText, targetLang, proxy: proxyArg });
                   const parts = (r.text ?? '').split('\n');
@@ -1279,7 +1281,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               nodeId = next.id;
             }
 
-          log.info({ taskId: id, batchSize: batch.length, nodeId, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
+          log.info({ taskId: id, batchSize: batch.length, nodeId, proxy: usedProxy, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
           // 写入台账
           for (let i = 0; i < batch.length; i++) {
             const b = batch[i]!;

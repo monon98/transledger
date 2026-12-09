@@ -15,6 +15,7 @@ export class Scheduler {
   private pending: ScheduleItem[] = [];
   private cooldowns = new Map<string, number>(); // nodeId -> until timestamp
   private failureCounts = new Map<string, number>();
+  private rrCounter = 0; // 轮询计数：按优先级排序后的可用节点轮流选，避免最高优先级节点独占
 
   constructor(private config: SchedulerConfig) {}
 
@@ -67,7 +68,10 @@ export class Scheduler {
   pickNode(item: ScheduleItem, failedSources: Set<string> = new Set(), avoidNodeId?: string): SchedulableNode | null {
     const elig = this.eligibleNodes(item, failedSources, avoidNodeId);
     if (elig.length === 0) return null;
-    return this.sortNodes(elig)[0] ?? null;
+    const sorted = this.sortNodes(elig);
+    const node = sorted[this.rrCounter % sorted.length] ?? null;
+    if (node) this.rrCounter++;
+    return node;
   }
 
   /**

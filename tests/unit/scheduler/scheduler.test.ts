@@ -57,4 +57,12 @@ describe('scheduler', () => {
     // still cooling down within 30s
     expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' })).toBeNull();
   });
+
+  it('round-robins across eligible nodes in priority order', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    const mk = (id: string, priority: number, enabled = true) => ({ id, priority, batch: true, maxChars: 100, adult: false, enabled, failureRate: 0 });
+    s.setNodes([mk('a', 30), mk('b', 20), mk('c', 10), mk('off', 99, false)]);
+    const picks = Array.from({ length: 6 }, () => s.pickNode({ idx: 0, kind: 'plain', text: 'hi' })?.id);
+    expect(picks).toEqual(['a', 'b', 'c', 'a', 'b', 'c']);
+  });
 });
