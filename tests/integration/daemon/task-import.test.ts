@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, mkdirSync, unlinkSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, mkdirSync, unlinkSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
@@ -582,6 +582,38 @@ describe('async task import (POST /tasks)', () => {
         await new Promise((r) => setTimeout(r, 50));
       }
     } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /logs supports q search and level filter', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-logfilter-'));
+    const logPath = join(dir, 'daemon.log');
+    const lines = [
+      JSON.stringify({ level: 30, time: Date.now(), msg: 'alpha needle info line' }),
+      JSON.stringify({ level: 50, time: Date.now(), msg: 'beta needle error line' }),
+      JSON.stringify({ level: 30, time: Date.now(), msg: 'gamma other info line' }),
+      'plain text needle line',
+    ];
+    writeFileSync(logPath, lines.join('\n') + '\n');
+    const prevLogPath = process.env.LOG_PATH;
+    process.env.LOG_PATH = logPath;
+    const app = await buildServer(join(dir, 'logfilter.db'));
+    try {
+      const byQ = JSON.parse((await app.inject({ method: 'GET', url: '/logs?limit=100&q=needle' })).payload);
+      const qText = (byQ.lines ?? []).join('\n');
+      expect(qText).toContain('alpha needle');
+      expect(qText).toContain('beta needle');
+      expect(qText).toContain('plain text needle');
+      expect(qText).not.toContain('gamma other');
+      const byLevel = JSON.parse((await app.inject({ method: 'GET', url: '/logs?limit=100&level=error' })).payload);
+      const lText = (byLevel.lines ?? []).join('\n');
+      expect(lText).toContain('beta needle error line');
+      expect(lText).not.toContain('alpha needle');
+      expect(lText).not.toContain('plain text needle');
+    } finally {
+      if (prevLogPath === undefined) delete process.env.LOG_PATH; else process.env.LOG_PATH = prevLogPath;
       await app.close();
       rmSync(dir, { recursive: true, force: true });
     }

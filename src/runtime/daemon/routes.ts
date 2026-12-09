@@ -1890,7 +1890,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   app.get('/logs', async (req: any) => {
     const date = req.query?.date;
-    const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined;
+    const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined || req.query?.q !== undefined || req.query?.level !== undefined;
     const limit = Number(req.query?.limit ?? 100) || 100;
     const offset = Number(req.query?.offset ?? 0) || 0;
     try {
@@ -1900,7 +1900,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       if (date) {
         // 纯文本行含 ISO 日期字符串；pino JSON 行只有 epoch 毫秒 time 字段——两种都匹配当日（本地时区）
         const dayStart = new Date(`${date}T00:00:00`).getTime();
-        const dayEnd = dayStart + 86400000;
+        const dayEndDate = new Date(dayStart);
+        dayEndDate.setDate(dayEndDate.getDate() + 1);
+        const dayEnd = dayEndDate.getTime();
         lines = lines.filter(l => {
           if (l.includes(String(date))) return true;
           const m = l.match(/"time":(\d{10,})/);
@@ -1908,6 +1910,20 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           const t = Number(m[1]);
           return Number.isFinite(t) && t >= dayStart && t < dayEnd;
         });
+      }
+      const q = req.query?.q ? String(req.query.q).toLowerCase() : '';
+      if (q) lines = lines.filter(l => l.toLowerCase().includes(q));
+      const levelRaw = req.query?.level ? String(req.query.level).toLowerCase() : '';
+      if (levelRaw && levelRaw !== 'all') {
+        // pino 级别：trace10 debug20 info30 warn40 error50 fatal60；level 参数表示最低级别（及以上）
+        const levelMap: Record<string, number> = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
+        const minLevel = levelMap[levelRaw] ?? (Number.isFinite(Number(levelRaw)) ? Number(levelRaw) : NaN);
+        if (Number.isFinite(minLevel)) {
+          lines = lines.filter(l => {
+            const m = l.match(/"level":(\d{1,3})/);
+            return !!m && Number(m[1]) >= minLevel;
+          });
+        }
       }
       const total = lines.length;
       const page = lines.slice(offset, offset + limit);

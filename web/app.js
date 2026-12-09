@@ -498,7 +498,11 @@ async function loadLogs() {
   const page = pageState.logs;
   const pageSize = logsPageSize;
   const offset = (page - 1) * pageSize;
-  const url = '/logs?limit=' + pageSize + '&offset=' + offset + (date ? '&date=' + encodeURIComponent(date) : '');
+  const q = (document.getElementById('logSearch')?.value || '').trim();
+  const level = document.getElementById('logLevel')?.value || 'all';
+  let url = '/logs?limit=' + pageSize + '&offset=' + offset + (date ? '&date=' + encodeURIComponent(date) : '');
+  if (q) url += '&q=' + encodeURIComponent(q);
+  if (level && level !== 'all') url += '&level=' + encodeURIComponent(level);
   const data = await api(url).catch(() => ({ lines: [], total: 0 }));
   const lines = Array.isArray(data.lines) ? data.lines : (Array.isArray(data) ? data : []);
   document.getElementById('logTail').textContent = lines.join('\n');
@@ -1340,6 +1344,13 @@ const _logLoad = document.getElementById('logLoadBtn');
 if (_logLoad) _logLoad.addEventListener('click', () => { pageState.logs = 1; loadLogs(); });
 const _logDate = document.getElementById('logDate');
 if (_logDate) _logDate.addEventListener('change', () => { pageState.logs = 1; loadLogs(); });
+const _logSearch = document.getElementById('logSearch');
+if (_logSearch) {
+  _logSearch.addEventListener('change', () => { pageState.logs = 1; loadLogs(); });
+  _logSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') { pageState.logs = 1; loadLogs(); } });
+}
+const _logLevel = document.getElementById('logLevel');
+if (_logLevel) _logLevel.addEventListener('change', () => { pageState.logs = 1; loadLogs(); });
 const _logPageSize = document.getElementById('logPageSize');
 if (_logPageSize) _logPageSize.addEventListener('change', () => {
   logsPageSize = Number(_logPageSize.value) || 50;
