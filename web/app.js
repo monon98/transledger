@@ -220,6 +220,7 @@ async function loadTasks() {
          <button data-action="retry-failed" data-id="${t.id}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
          <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='importing'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
          <button data-action="terms" data-id="${t.id}">术语管理</button>
+         <button data-action="reterms" data-id="${t.id}" ${running||importing||t.status==='pending_delete'?'disabled':''}>术语分析</button>
          <button data-action="review" data-id="${t.id}">检查翻译管理</button>
          <button data-action="retranslate-mgmt" data-id="${t.id}">重译词条管理</button>
          <button data-action="export" data-id="${t.id}">下载</button>
@@ -232,6 +233,17 @@ async function loadTasks() {
       const id = btn.dataset.id;
       const action = btn.dataset.action;
       if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
+       if (action === 'reterms') {
+         btn.disabled = true;
+         try {
+           showToast('正在重新进行术语分析…', 'ok');
+           const r = await api('/tasks/' + id + '/terms/extract', { method: 'POST' });
+           if (r && r.error) { showToast('术语分析失败：' + (r.message || r.error), 'error'); }
+           else showToast('术语分析完成，共 ' + ((r && r.terms) ?? 0) + ' 个术语', 'ok');
+         } catch (e) { showToast('术语分析失败：' + (e && e.message ? e.message : e), 'error'); }
+         loadAll();
+         return;
+       }
        if (action === 'review') { location.hash = '#/review'; loadReview(id); return; }
        if (action === 'retranslate-mgmt') { location.hash = '#/retranslate'; loadRetranslate(id); return; }
        if (action === 'progress') {
@@ -302,7 +314,9 @@ async function loadTasks() {
   });
 }
 
+let glossaryNodesLoaded = false;
 async function loadGlossaryNodes() {
+  if (glossaryNodesLoaded) return;
   try {
     const nodes = await api('/nodes');
     const sel = document.getElementById('glossaryNode');
@@ -310,34 +324,39 @@ async function loadGlossaryNodes() {
     const cur = sel.value;
     sel.innerHTML = '<option value="">默认调度</option>' + (Array.isArray(nodes)?nodes:[]).filter(n=>n.enabled).map(n=>`<option value="${n.id}">${n.id}</option>`).join('');
     if (cur) sel.value = cur;
+    glossaryNodesLoaded = true;
   } catch {}
 }
 async function loadGlossary() {
   loadGlossaryNodes();
   const sel = document.getElementById('termScopeSelect');
-  const tasks = await api('/tasks').catch(() => []);
-  // populate options (keep current selection)
+  const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
+  const scopeParam = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : 'all';
+  const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(pageState.terms || 1), pageSize: String(PAGE_SIZE) });
+  // 范围选项与术语页并发加载；仅服务端分页返回当前页数据，翻页不再全量拉取 glossary
+  const [tasks, gRes] = await Promise.all([
+    (Array.isArray(allTasks) && allTasks.length) ? Promise.resolve(allTasks) : api('/tasks').catch(() => []),
+    api('/glossary?' + params.toString()).catch(() => null),
+  ]);
+  // populate options (keep current selection)，签名未变不重建 DOM
   const cur = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : (sel.value || 'global');
   const opts = ['<option value="global">全局</option>'];
   (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
-  sel.innerHTML = opts.join('');
+  const optsHtml = opts.join('');
+  if (sel.dataset.opts !== optsHtml) { sel.innerHTML = optsHtml; sel.dataset.opts = optsHtml; }
   if (!cur || cur === 'all') termScopeFilter = 'global';
   if (termScopeFilter) sel.value = termScopeFilter;
   if (sel.value) termScopeFilter = sel.value;
 
-  const g = await api('/glossary').catch(() => []);
   const tbody = document.getElementById('glossaryBody');
   tbody.innerHTML = '';
-  const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
-  const filtered = (Array.isArray(g) ? g : []).filter(x => {
-    if (termScopeFilter === 'global') { if ((x.task_id || '') !== '') return false; }
-    else if ((x.task_id || '') !== termScopeFilter) return false;
-    if (kindFilter !== 'all' && x.kind !== kindFilter) return false;
-    return true;
-  });
-  const pg = pageState.terms;
-  const start = (pg - 1) * PAGE_SIZE;
-  const pageRows = filtered.slice(start, start + PAGE_SIZE);
+  const pageRows = (gRes && Array.isArray(gRes.rows)) ? gRes.rows : [];
+  const total = (gRes && typeof gRes.total === 'number') ? gRes.total : pageRows.length;
+  // 删除后当前页可能为空但总数>0：回退到最后一页
+  if (!pageRows.length && total > 0 && pageState.terms > Math.max(1, Math.ceil(total / PAGE_SIZE))) {
+    pageState.terms = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    return loadGlossary();
+  }
   pageRows.forEach(x => {
     const tr = document.createElement('tr');
     const kindLabel = x.kind === 'keep' ? '保留原文' : x.kind === 'fixed' ? '固定译文' : '候选术语';
@@ -360,7 +379,7 @@ async function loadGlossary() {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('glossaryPager', filtered.length, pageState.terms, (p) => { pageState.terms = p; loadGlossary(); });
+  pager('glossaryPager', total, pageState.terms, (p) => { pageState.terms = p; loadGlossary(); });
   tbody.querySelectorAll('button[data-action=delete-term]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
@@ -371,9 +390,10 @@ async function loadGlossary() {
       const params = new URLSearchParams();
       params.set('taskId', scope);
       // 固定译文删除需要重译受影响词条；候选术语/保留原文删除不需要
-      if (kind === 'fixed') params.set('retranslateAffected','1');
+      if (kind === 'fixed') { params.set('retranslateAffected','1'); params.set('async','1'); }
+      row.remove();
+      showToast(kind === 'fixed' ? '术语已删除，受影响词条正在后台标记重译' : '术语已删除', 'ok');
       await api('/glossary/' + encodeURIComponent(term) + '?' + params.toString(), { method: 'DELETE' }).catch(()=>{});
-      showToast('术语已删除', 'ok');
       loadGlossary();
     });
   });
@@ -435,6 +455,27 @@ async function loadGlossary() {
 }
 document.getElementById('termScopeSelect').addEventListener('change', (e) => { termScopeFilter = e.target.value; pageState.terms = 1; loadGlossary(); });
 document.getElementById('termKindFilter').addEventListener('change', () => { pageState.terms = 1; loadGlossary(); });
+// 手动加入术语（写入当前范围）：复用 POST /glossary/:term 的 upsert，术语不存在时即新建
+document.getElementById('addTermBtn')?.addEventListener('click', async () => {
+  const input = document.getElementById('newTermText');
+  const term = (input?.value || '').trim();
+  if (!term) { showToast('请输入术语', 'error'); return; }
+  const kind = document.getElementById('newTermKind')?.value || 'candidate';
+  const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
+  const r = await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId }) }).catch(()=>null);
+  if (r && r.ok) { showToast('已加入术语：' + term, 'ok'); input.value = ''; pageState.terms = 1; loadGlossary(); }
+  else showToast('加入术语失败', 'error');
+});
+// 批量删除低频候选术语（当前范围、kind=candidate 且频次 ≤ 上限）
+document.getElementById('batchDeleteTermsBtn')?.addEventListener('click', async () => {
+  const maxCount = Number(document.getElementById('batchDeleteMaxCount')?.value);
+  if (!Number.isFinite(maxCount) || maxCount < 0) { showToast('频次上限无效', 'error'); return; }
+  if (!confirm(`确定批量删除当前范围频次 ≤ ${maxCount} 的候选术语？此操作不可恢复。`)) return;
+  const scope = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : 'all';
+  const r = await api('/glossary/batch-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, maxCount }) }).catch(()=>null);
+  if (r && r.ok) { showToast('已批量删除 ' + (r.deleted ?? 0) + ' 条低频术语', 'ok'); pageState.terms = 1; loadGlossary(); }
+  else showToast('批量删除失败', 'error');
+});
 document.getElementById('translateAllTermsBtn').addEventListener('click', async () => {
   const nodeId = document.getElementById('glossaryNode').value;
   const scope = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
@@ -1179,7 +1220,7 @@ async function startImportFlow(file, existingPayload) {
       entries = entries.filter(e => e && e.source && String(e.source).trim().length > 0);
     }
     if (entries.length === 0) throw new Error('未解析到有效词条');
-    const effectiveSkipTerm = !!skipTerm || entries.every(e => !!e.target);
+    const effectiveSkipTerm = !!skipTerm || !!base || entries.every(e => !!e.target);
     const name = (file ? file.name : (payload && payload.fileName) || 'import') + '-' + serialized;
     payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
     if (base) payload.baseTaskId = base;
@@ -1380,6 +1421,8 @@ try {
           });
         }
         loadAll();
+      } else if (msg.type === 'glossary-retranslate-done') {
+        showToast('已标记 ' + (msg.count ?? 0) + ' 条受影响词条需重译（术语：' + (msg.term || '') + '）', 'ok');
       } else if (msg.type === 'task-term-done') {
         // t3 合同：task-term-done (含 terms=0; 纯中文源 candidates 为 0 系用户拍板不做CJK提取)
         if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { registerRoutes, type RouteContext } from '../../../src/runtime/daemon/routes.js';
 import { createQueueService } from '../../../src/application/queue/queue-service.js';
+import { buildServer } from '../../../src/runtime/daemon/server.js';
 
 /**
  * POST /tasks 异步导入集成测试（fake app 捕获 handler + fake WebSocket 截获 broadcast）。
@@ -161,7 +162,7 @@ describe('async task import (POST /tasks)', () => {
     const db = storage.db as any;
     db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
       .run('alpha term', 'candidate', '阿尔法', '', 0, 1, Date.now(), 'alpha term');
-    const entries = [0, 1, 2].map((i) => ({ idx: i, source: `Machine learning model ${i} training pipeline` }));
+    const entries = [0, 1, 2].map((i) => ({ idx: i, source: `alpha term model ${i} training pipeline` }));
     await callPost({ id, entries }); // 不带 skipTerm：走后台术语阶段
     await ctx.whenImportSettled(id);
     expect(db.prepare('SELECT status FROM tasks WHERE id=?').get(id).status).toBe('pending');
@@ -352,5 +353,183 @@ describe('async task import (POST /tasks)', () => {
     ]);
     const idxs = db.prepare('SELECT idx FROM queue WHERE task_id=? ORDER BY idx').all('queue-notrans-task').map((r: any) => r.idx);
     expect(idxs).toEqual([1, 3]);
+  });
+
+  it('blocks /run when term analysis is incomplete and allows it after term re-extraction', async () => {
+    const id = `imp-term-gate-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = Array.from({ length: 60 }, (_, i) => ({
+      idx: i,
+      source: `DeepSeek database migration guide section ${i} explains DeepSeek database`,
+    }));
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+
+    // 模拟术语分析未完成（存量任务：无 checkpoint、无术语行）
+    db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
+    db.prepare('DELETE FROM glossary WHERE task_id=?').run(id);
+    const progressHandler = handlers.get('GET /tasks/:id/progress');
+    const before = await progressHandler({ params: { id } }, fakeReply());
+    expect(before.terms.complete).toBe(false);
+
+    const blocked = await runHandler()({ params: { id }, body: {} }, fakeReply());
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toBe('terms-not-ready');
+
+    // 重新术语分析后状态变为完成（不实际调用 /run 成功路径，避免启动真实翻译循环）
+    const extractHandler = handlers.get('POST /tasks/:id/terms/extract');
+    const ext = await extractHandler({ params: { id } }, fakeReply());
+    expect(ext.ok).toBe(true);
+    expect(ext.terms).toBeGreaterThan(0);
+
+    const ckpt = JSON.parse(db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id).data);
+    expect(ckpt.terms).toBe(ext.terms);
+    expect(ckpt.termSkipped).toBe(false);
+
+    const after = await progressHandler({ params: { id } }, fakeReply());
+    expect(after.terms.complete).toBe(true);
+    expect(after.terms.terms).toBe(ext.terms);
+  });
+
+  it('treats tasks without a completed checkpoint as term analysis incomplete', async () => {
+    const id = `imp-term-nockpt-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    await callPost({ id, entries: [{ idx: 0, source: 'entry text' }], skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
+    db.prepare('DELETE FROM glossary WHERE task_id=?').run(id);
+    db.prepare(
+      "INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('SomeTerm','candidate',NULL,?,0,3,?,'someterm')",
+    ).run(id, Date.now());
+    const progressHandler = handlers.get('GET /tasks/:id/progress');
+    const prog = await progressHandler({ params: { id } }, fakeReply());
+    expect(prog.terms.complete).toBe(false);
+    expect(prog.terms.terms).toBe(0);
+  });
+
+  it('derives only global glossary terms that actually appear in the task text', async () => {
+    const id = `imp-global-derive-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    // 全局术语：PresentTerm 在文本中以小写词元出现；AbsentTerm 不出现；Appear 仅是 Apples 的子串（非词元），不应误派生
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('PresentTerm','fixed','已出现术语','',0,1,?,'presentterm')").run(Date.now());
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('AbsentTerm','fixed','未出现术语','',0,1,?,'absentterm')").run(Date.now());
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('Appear','fixed','子串','',0,1,?,'appear')").run(Date.now());
+    const entries = Array.from({ length: 30 }, (_, i) => ({ idx: i, source: `the presentterm and Apples occupy entry ${i}` }));
+    await callPost({ id, entries });
+    await ctx.whenImportSettled(id);
+    const terms = db.prepare('SELECT term FROM glossary WHERE task_id=?').all(id).map((r: any) => r.term);
+    expect(terms).toContain('PresentTerm');
+    expect(terms).not.toContain('AbsentTerm');
+    expect(terms).not.toContain('Appear');
+  });
+
+  it('skips term analysis and inherits glossary when creating from a base task', async () => {
+    const baseId = `imp-base-${Date.now()}`;
+    const id = `imp-from-base-${Date.now()}`;
+    trackFile(baseId);
+    trackFile(id);
+    const db = storage.db as any;
+    const baseEntries = [0, 1, 2].map((i) => ({ idx: i, source: `base entry ${i} Zephyr`, target: `基译 ${i}` }));
+    await callPost({ id: baseId, entries: baseEntries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(baseId);
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm')").run(baseId, Date.now());
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedKeep','keep',NULL,?,0,2,?,'inheritedkeep')").run(baseId, Date.now());
+
+    const entries = [0, 1, 2].map((i) => ({ idx: i, source: `base entry ${i} Zephyr` }));
+    await callPost({ id, entries, baseTaskId: baseId });
+    await ctx.whenImportSettled(id);
+
+    const terms = db.prepare('SELECT term, target FROM glossary WHERE task_id=? ORDER BY term').all(id);
+    expect(terms.map((r: any) => r.term)).toEqual(['InheritedKeep', 'InheritedTerm']);
+    expect(terms.find((r: any) => r.term === 'InheritedTerm')?.target).toBe('继承术语');
+    const ckpt = JSON.parse(db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id).data);
+    expect(ckpt.termSkipped).toBe(true);
+    expect(ckpt.terms).toBe(2);
+    // 增量复用仍生效：相同 source_hash 的条目复用基任务译文
+    const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
+    expect(reused).toBe(3);
+  });
+
+  it('async glossary delete marks affected entries in the background', async () => {
+    const id = `imp-del-async-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [0, 1].map((i) => ({ idx: i, source: `fixedterm entry ${i}` }));
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('FixedTerm','fixed','固定译','',0,1,?,'fixedterm')").run(Date.now());
+    const delHandler = handlers.get('DELETE /glossary/:term');
+    const res = await delHandler({ params: { term: 'FixedTerm' }, query: { taskId: id, retranslateAffected: '1', async: '1' }, body: {} }, fakeReply());
+    expect(res.ok).toBe(true);
+    expect(res.async).toBe(true);
+    // 术语行已同步删除，后台标记稍后完成（轮询等待）
+    expect(db.prepare("SELECT COUNT(*) c FROM glossary WHERE term='FixedTerm' AND task_id=?").get(id).c).toBe(0);
+    const deadline = Date.now() + 5000;
+    let marked = 0;
+    while (Date.now() < deadline) {
+      marked = db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=? AND retranslate=1').get(id).c;
+      if (marked === 2) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(marked).toBe(2);
+  });
+
+  it('glossary pagination slices pages and batch-delete removes low-count candidates only', async () => {
+    const id = `imp-gloss-page-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [{ idx: 0, source: 'pagination entry' }];
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    const ins = db.prepare('INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,0,?,978307200000,?)');
+    ins.run('LowFive', 'candidate', '', id, 5, 'lowfive');
+    ins.run('LowTen', 'candidate', '', id, 10, 'lowten');
+    ins.run('HighFifty', 'candidate', '', id, 50, 'highfifty');
+    ins.run('ManualLow', 'fixed', '手工', id, 3, 'manuallow');
+    const getHandler = handlers.get('GET /glossary');
+    const page1 = await getHandler({ query: { scope: id, page: '1', pageSize: '2' } });
+    expect(page1.total).toBe(4);
+    expect(page1.rows.map((r: any) => r.term)).toEqual(['HighFifty', 'LowTen']);
+    const page2 = await getHandler({ query: { scope: id, page: '2', pageSize: '2' } });
+    expect(page2.rows.map((r: any) => r.term)).toEqual(['LowFive', 'ManualLow']);
+    const batch = handlers.get('POST /glossary/batch-delete');
+    const res = await batch({ body: { scope: id, maxCount: 20 } });
+    expect(res.ok).toBe(true);
+    expect(res.deleted).toBe(2);
+    const remaining = db.prepare('SELECT term FROM glossary WHERE task_id=? ORDER BY term').all(id).map((r: any) => r.term);
+    expect(remaining).toEqual(['HighFifty', 'ManualLow']);
+    // 手动加入术语：POST /glossary/:term 对不存在的术语即新建并可指定类型
+    const postTerm = handlers.get('POST /glossary/:term');
+    const addRes = await postTerm({ params: { term: 'Julia' }, body: { kind: 'keep', target: null, taskId: id } });
+    expect(addRes.ok).toBe(true);
+    const julia = db.prepare('SELECT kind FROM glossary WHERE term=? AND task_id=?').get('Julia', id);
+    expect(julia.kind).toBe('keep');
+  });
+
+  it('real Fastify routing: POST /glossary/batch-delete is not captured by /glossary/:term', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-route-'));
+    const app = await buildServer(join(dir, 'route.db'));
+    try {
+      // 经真实路由手动加入一个全局低频候选术语
+      const add = await app.inject({ method: 'POST', url: '/glossary/LowRoute', payload: { kind: 'candidate' } });
+      expect(add.statusCode).toBe(200);
+      expect(JSON.parse(add.payload).ok).toBe(true);
+      // 批量删除全局 ≤20：应命中静态 batch-delete 路由删除 LowRoute，而不是把 batch-delete 插入为术语
+      const del = await app.inject({ method: 'POST', url: '/glossary/batch-delete', payload: { scope: 'global', maxCount: 20 } });
+      expect(del.statusCode).toBe(200);
+      const delBody = JSON.parse(del.payload);
+      expect(delBody.ok).toBe(true);
+      expect(delBody.deleted).toBeGreaterThanOrEqual(1);
+      const page = await app.inject({ method: 'GET', url: '/glossary?scope=global&page=1&pageSize=10' });
+      const pageBody = JSON.parse(page.payload);
+      expect(pageBody.rows.map((r: any) => r.term)).not.toContain('batch-delete');
+      expect(pageBody.rows.map((r: any) => r.term)).not.toContain('LowRoute');
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

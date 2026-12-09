@@ -91,3 +91,44 @@ describe('cross-chunk frequency aggregation', () => {
     expect(staged).toEqual(direct);
   });
 });
+
+describe('function-word stopwords', () => {
+  it('excludes common pronouns/prepositions even when capitalized at sentence start', () => {
+    // 句首大写的常见词此前会作为术语混入（如 She 在大文件里出现上万次）；he/she/we/so/it 等代词/介词/连词一律不入术语
+    const words = ['He', 'She', 'We', 'So', 'It', 'Him', 'His', 'Her', 'Us', 'Them', 'They', 'At', 'By', 'In', 'Of', 'On', 'To', 'Up', 'As', 'Or', 'If', 'An', 'My', 'Me'];
+    const suffixes = ['runs fast', 'walks home', 'talks loud', 'jumps high', 'sings well'];
+    const texts = words.flatMap((w) => suffixes.map((s) => `${w} ${s}`));
+    const terms = extractCandidateTerms(texts).map((t) => t.term.toLowerCase());
+    for (const w of words) expect(terms).not.toContain(w.toLowerCase());
+    // 对照：非常见词在同等频次下仍可入选
+    const withZephyr = [...texts, ...suffixes.map((s) => `Zephyr ${s}`)];
+    expect(extractCandidateTerms(withZephyr).map((t) => t.term)).toContain('Zephyr');
+  });
+
+  it('excludes phrases headed by function words (Do I, Like I) and interjections (Oh)', () => {
+    const heads = ['Do', 'Like', 'Oh', 'She', 'He', 'So', 'It', 'We', 'Well'];
+    const tails = ['I Run', 'Run Fast Home', 'Go Home Now'];
+    const texts = heads.flatMap((h) => tails.flatMap((t) => Array.from({ length: 5 }, () => `${h} ${t} Today`)));
+    const terms = extractCandidateTerms(texts).map((t) => t.term.toLowerCase());
+    for (const h of heads) {
+      expect(terms.some((term) => term.split(/\s+/)[0] === h.toLowerCase())).toBe(false);
+    }
+    expect(terms).not.toContain('oh');
+  });
+
+  it('excludes adverbs (Always, Neither) and phrases with a function word mid-phrase (XXX I)', () => {
+    const texts = [
+      ...Array.from({ length: 5 }, () => 'Always Runs Fast'),
+      ...Array.from({ length: 5 }, () => 'Neither Runs Fast'),
+      ...Array.from({ length: 5 }, () => 'Zephyr I Run Fast'),
+      ...Array.from({ length: 5 }, () => 'Julia You Said That'),
+      ...Array.from({ length: 5 }, () => 'Zephyr Quantum Leap'),
+    ];
+    const terms = extractCandidateTerms(texts).map((t) => t.term.toLowerCase());
+    expect(terms).not.toContain('always');
+    expect(terms).not.toContain('neither');
+    expect(terms.some((term) => term.split(/\s+/).includes('i'))).toBe(false);
+    expect(terms.some((term) => term.split(/\s+/).includes('you'))).toBe(false);
+    expect(terms).toContain('zephyr quantum leap');
+  });
+});

@@ -38,7 +38,20 @@ function classifyKind(term: string): 'keep' | 'fixed' | 'candidate' {
  * @param minCount 最小出现次数。若为 0 或未传入，使用自适应策略。
  * @returns 候选术语列表。
  */
-const STOP = new Set(['the','and','for','are','but','not','you','all','can','her','was','one','our','out','this','that','with','have','from','they','will','your','said','each','which','their','time','about','would','there','could','other','into','more','some','than','then','when','what','where','who','how','why','also','just','only','even','back','after','before','between','through','during','without','under','over','again','further','once','here','there','any','both','few','most','such','nor','too','very','should','now']);
+const STOP = new Set(['the','and','for','are','but','not','you','all','can','her','was','one','our','out','this','that','with','have','from','they','will','your','said','each','which','their','time','about','would','there','could','other','into','more','some','than','then','when','what','where','who','how','why','also','just','only','even','back','after','before','between','through','during','without','under','over','again','further','once','here','there','any','both','few','most','such','nor','too','very','should','now','he','she','we','so','it','him','his','himself','herself','its','itself','us','me','my','mine','myself','them','theirs','themselves','an','at','by','in','of','on','to','up','upon','via','per','as','off','against','along','among','around','behind','below','beneath','beside','beyond','down','inside','like','near','outside','past','since','until','within','across','or','if','else','while','although','though','because','is','were','been','being','am','do','does','did','has','had','having','shall','may','might','must','ought','no','yes','oh','i','a','ah','eh','um','uh','wow','hey','yeah','yep','nope','okay','ok','please','thanks','thank','sorry','hello','hi','hmm','ooh','well','always','neither','never','ever','often','usually','sometimes','already','still','yet','either','none','nothing','something','anything','everything','everyone','somebody','anybody','nobody','everybody','anyway','anyhow','besides','however','therefore','thus','hence','moreover','furthermore','nevertheless','nonetheless','instead','otherwise','meanwhile','actually','basically','really','quite','rather','pretty','simply','mainly','mostly','hardly','barely','suddenly','finally','recently','currently','previously','originally','generally','particularly','especially','exactly','probably','possibly','certainly','definitely','hopefully']);
+
+/**
+ * 核心功能词（代词/介词/连词/冠词/助动词/指示词）：多词短语中任意位置出现这类词，
+ * 即句子碎片而非术语（XXX I、Something You Said、Zephyr I Run 等），整短语丢弃。
+ * 与 STOP 的分工：STOP 管单词与首词，FUNCTION_WORDS 管短语任意位置。
+ */
+const FUNCTION_WORDS = new Set([
+  'i','me','my','mine','myself','you','your','yours','yourself','he','him','his','himself','she','her','hers','herself','it','its','itself','we','us','our','ours','ourselves','they','them','their','theirs','themselves',
+  'who','whom','what','which','that','this','these','those','either','neither','both','none',
+  'am','is','are','was','were','be','been','being','do','does','did','have','has','had','having','shall','will','would','can','could','may','might','must','should',
+  'a','an','the','and','or','but','so','if','then','else','when','while','although','though','because','as','than','until','till',
+  'at','by','for','from','in','into','of','on','off','over','under','to','up','upon','with','without','about','above','after','before','behind','below','beneath','beside','between','beyond','during','except','inside','like','near','outside','past','per','since','through','within','across','against','along','among','around','down','via',
+]);
 
 /**
  * 根据文本量计算自适应最小频次阈值。
@@ -70,6 +83,11 @@ export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[
       const key = m.toLowerCase().replace(/\s+/g, ' ');
       if (STOP.has(key)) continue;
       if (words.every(w => STOP.has(w.toLowerCase()))) continue;
+      // 首词为功能词（代词/介词/连词/助动词/感叹词）的短语不是术语（Do I、Like I、She Said 等句首碎片）
+      const firstWord = words[0]?.toLowerCase();
+      if (firstWord && STOP.has(firstWord)) continue;
+      // 短语任意位置含核心功能词 → 句子碎片非术语（XXX I、Something You Said 等）
+      if (words.length > 1 && words.some((w) => FUNCTION_WORDS.has(w.toLowerCase()))) continue;
       if (!canonical.has(key)) canonical.set(key, m);
       freq.set(key, (freq.get(key) ?? 0) + 1);
     }

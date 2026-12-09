@@ -514,7 +514,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     } catch {}
     let noTranslation = 0;
     try { noTranslation = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='no-translation'").get(id) as any)?.c ?? 0; } catch {}
-    return { stage, data, done, total, noTranslation };
+    return { stage, data, done, total, noTranslation, terms: getTermAnalysisState(id) };
   });
 
   app.post('/tasks/:id/retry-failed', async (req: any) => {
@@ -774,6 +774,141 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (cancelledImports.has(id) || !taskExists(id)) throw IMPORT_ABORTED;
   };
   /**
+   * 术语分析状态（/run 门禁与前端确认提示共用）：
+   * - 新导入任务以 checkpoint data 为准：stage='done' 且无 termsError → 完成（termSkipped 视为完成，表示主动跳过/无待译文本）；
+   * - 存量任务（无 done checkpoint）：任务已 done 或 glossary 已有该任务术语 → 视为分析已跑过（完成），由开始翻译前的确认提示兜底人工核对；
+   * - 其余（分析失败 termsError、无任何术语、尚在导入）→ 未完成。
+   */
+  const getTermAnalysisState = (id: string): { complete: boolean; skipped: boolean; terms: number; error: string | null } => {
+    let data: any = null;
+    try {
+      const r = storage.db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id) as any;
+      if (r?.data) { try { data = JSON.parse(r.data); } catch {} }
+    } catch {}
+    if (data?.stage === 'done') {
+      if (data.termsError) return { complete: false, skipped: false, terms: Number(data.terms ?? 0) || 0, error: String(data.termsError) };
+      return { complete: true, skipped: !!data.termSkipped, terms: Number(data.terms ?? 0) || 0, error: null };
+    }
+    return { complete: false, skipped: false, terms: 0, error: data?.termsError ? String(data.termsError) : null };
+  };
+  /**
+   * 术语提取管线（导入与「重新术语分析」端点共用）：分片收集频次跨片归并 → 全量阈值过滤/聚类 →
+   * 规模化上限 → 复用已有译文/按预算并发抓取译文 → 批量入库 + 全局术语派生。
+   * shouldAbort 为真时抛 IMPORT_ABORTED（仅导入路径传入，删除任务等中止信号必须穿透）。
+   */
+  const runTermExtraction = async (
+    id: string,
+    sources: string[],
+    onProgress?: (done: number, total: number) => void,
+    shouldAbort?: () => boolean,
+  ): Promise<{ termCount: number; derivedCount: number }> => {
+    const { collectCandidateFrequencies, processTermsFromFrequencies } = await import('../../application/term/term-normalizer.js');
+    // 先分片收集未过滤频次并跨片归并，最后按全量文本数统一阈值收尾：
+    // 旧实现逐片 processTerms 会丢掉跨片频次（每片 3 次、全量 120 次的术语在每片都被阈值过滤掉）。
+    const freqMerged = new Map<string, { term: string; count: number; kind: string }>();
+    const TERM_CHUNK = 200;
+    for (let k = 0; k < sources.length; k += TERM_CHUNK) {
+      if (shouldAbort?.()) throw IMPORT_ABORTED;
+      const slice = sources.slice(k, k + TERM_CHUNK);
+      for (const f of collectCandidateFrequencies(slice)) {
+        const key = f.term.toLowerCase();
+        const existing = freqMerged.get(key);
+        if (existing) existing.count += f.count;
+        else freqMerged.set(key, { term: f.term, count: f.count, kind: f.kind });
+      }
+      onProgress?.(Math.min(k + TERM_CHUNK, sources.length), sources.length);
+      await yieldToLoop();
+    }
+    const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()] as any, sources.length, 0);
+    // 候选上限规模化（替代旧实现固定 candidates.slice(0, 50)）：50 下限、按文本数 5% 线性增长、上限 500，
+    // 避免大文件下绝大多数候选被截断、同时保证入库行数与（可选）自动翻译抓取量有界。
+    const TERM_CANDIDATE_CAP_MAX = 500;
+    const candidateCap = Math.min(TERM_CANDIDATE_CAP_MAX, Math.max(50, Math.ceil(sources.length / 20)));
+    const candidates = [...normalizedTerms].sort((a: any, b: any) => b.count - a.count).slice(0, candidateCap);
+    // 术语自动生成译文开关（config/default.json: termAutoTranslate），沿用旧读取顺序
+    let autoTranslate = false;
+    try { const cfg = (globalThis as any).__config ?? {}; autoTranslate = cfg.termAutoTranslate === true; } catch {}
+    try { const cfg = JSON.parse(readFileSync('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
+    const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
+    let hasEnabledNode = false;
+    try { hasEnabledNode = (importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all() as any[]).length > 0; } catch {}
+    const fetchTermTarget = async (term: string): Promise<string> => {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(term)}`;
+      const timeout = (AbortSignal as any)?.timeout?.(10000) as AbortSignal | undefined;
+      const r = await fetch(url, timeout ? { signal: timeout } : undefined);
+      const j = await r.json();
+      if (Array.isArray(j) && Array.isArray(j[0])) return j[0].map((x: any) => x[0]).join('');
+      return '';
+    };
+    // 先批量复用已有译文；缺失译文需要自动翻译时以并发上限 5 抓取（旧代码逐个 await，50 个术语可挂数分钟）。
+    // 抓取预算 100：上限外术语仅复用已有译文/留空，避免大文件下数百次网络等待拖慢导入完成（后台阶段，非响应路径）。
+    const TERM_FETCH_BUDGET = 100;
+    const targets = new Map<string, string | null>();
+    const needFetch: any[] = [];
+    for (const c of candidates) {
+      let existing: string | null = null;
+      try { const row = lookupStmt.get(c.term, c.normalizedKey) as any; if (row?.target) existing = row.target; } catch {}
+      targets.set(c.normalizedKey, existing);
+      if (autoTranslate && !existing && hasEnabledNode && needFetch.length < TERM_FETCH_BUDGET) needFetch.push(c);
+    }
+    for (let k = 0; k < needFetch.length; k += 5) {
+      if (shouldAbort?.()) throw IMPORT_ABORTED;
+      await Promise.all(needFetch.slice(k, k + 5).map(async (c) => {
+        try {
+          const t = await fetchTermTarget(c.term);
+          if (t) targets.set(c.normalizedKey, t);
+        } catch {} // 单个术语翻译失败不阻断导入（与旧行为一致）
+      }));
+    }
+    // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
+    const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`);
+    runInTransaction(() => {
+      for (const c of candidates) {
+        glossaryStmt.run(c.term, c.kind, targets.get(c.normalizedKey) ?? null, id, 0, c.count, Date.now(), c.normalizedKey);
+      }
+    });
+    // 全局术语派生：仅派生在本任务文本中实际出现的全局术语（旧 INSERT...SELECT 无条件全量派生，
+    // 与本任务无关的全局术语也会被塞进每个任务）。单 token 用词元集合精确匹配，多词/非 ASCII 短语退回全文子串匹配。
+    let derivedCount = 0;
+    try {
+      const globalRows = importDb.prepare(
+        "SELECT term, kind, target, normalized_key FROM glossary WHERE task_id IS NULL OR task_id=''",
+      ).all() as any[];
+      if (globalRows.length) {
+        const tokenSet = new Set<string>();
+        for (let si = 0; si < sources.length; si++) {
+          const m = (sources[si] ?? '').toLowerCase().match(/[a-z0-9][a-z0-9'-]*/g);
+          if (m) for (const w of m) tokenSet.add(w);
+          if (si % 5000 === 4999) { if (shouldAbort?.()) throw IMPORT_ABORTED; await yieldToLoop(); }
+        }
+        const haystack = sources.join('\n').toLowerCase();
+        const matched: any[] = [];
+        for (let gi = 0; gi < globalRows.length; gi++) {
+          if (gi > 0 && gi % 200 === 0) { if (shouldAbort?.()) throw IMPORT_ABORTED; await yieldToLoop(); }
+          const g = globalRows[gi];
+          const needle = String(g.normalized_key || g.term || '').toLowerCase().trim();
+          if (!needle) continue;
+          const needleWords = needle.split(/\s+/).filter(Boolean);
+          const appears = needleWords.length === 1 && /^[\x00-\x7f]+$/.test(needle)
+            ? tokenSet.has(needle)
+            : haystack.includes(needle);
+          if (appears) matched.push(g);
+        }
+        if (matched.length) {
+          const deriveStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,0,1,?,?)`);
+          runInTransaction(() => {
+            for (const g of matched) {
+              const r = deriveStmt.run(g.term, g.kind, g.target, id, Date.now(), g.normalized_key);
+              derivedCount += (r as any)?.changes ?? 0;
+            }
+          });
+        }
+      }
+    } catch (e) { if (e === IMPORT_ABORTED) throw e; }
+    log.info({ taskId: id, candidateCount: candidates.length, derived: derivedCount, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
+    return { termCount: candidates.length, derivedCount };
+  };
+  /**
    * 后台导入一个已建任务：术语提取（分片让出事件循环、fetch 并发上限）→
    * 增量复用 → ledger/queue 分批事务写入 → 异步写 pending 文件。
    * 任意失败都会把任务置 failed 并 broadcast task-import-error，不再静默吞错
@@ -805,95 +940,39 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       //  ③ 无词条。跳过时不做提取、也不做全局术语派生；termSkipped 写入 checkpoint 并随 task-imported 广播。
       // 术语阶段独立 try/catch：提取/入库失败只记录并广播 task-term-error，不拖垮整个导入（翻译仍可进行）；
       // 导入中止信号（删除任务）必须向上穿透，不能被吞。
-      const skipTerm = body?.skipTermAnalysis === true || work.every((e) => !!e.target);
+      const baseTaskIdEarly = body?.baseTaskId ?? body?.base_task_id;
+      const hasBaseTask = !!baseTaskIdEarly && String(baseTaskIdEarly) !== id && taskExists(String(baseTaskIdEarly));
+      const skipTerm = body?.skipTermAnalysis === true || hasBaseTask || work.every((e) => !!e.target);
       const termSkipped = skipTerm || work.length === 0;
       let termCount = 0;
       let termError: string | null = null;
       if (!termSkipped) {
         broadcastImportProgress(id, 'terms', 0, total);
         try {
-          const { collectCandidateFrequencies, processTermsFromFrequencies } = await import('../../application/term/term-normalizer.js');
-          // 先分片收集未过滤频次并跨片归并，最后按全量文本数统一阈值收尾：
-          // 旧实现逐片 processTerms 会丢掉跨片频次（每片 3 次、全量 120 次的术语在每片都被阈值过滤掉）。
-          const freqMerged = new Map<string, { term: string; count: number; kind: string }>();
-          const TERM_CHUNK = 200;
-          for (let k = 0; k < work.length; k += TERM_CHUNK) {
-            throwIfImportAborted(id);
-            const slice = work.slice(k, k + TERM_CHUNK).map((e) => e.source);
-            for (const f of collectCandidateFrequencies(slice)) {
-              const key = f.term.toLowerCase();
-              const existing = freqMerged.get(key);
-              if (existing) existing.count += f.count;
-              else freqMerged.set(key, { term: f.term, count: f.count, kind: f.kind });
-            }
-            broadcastImportProgress(id, 'terms', Math.min(k + TERM_CHUNK, work.length), total);
-            await yieldToLoop();
-          }
-          const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()] as any, work.length, 0);
-          // 候选上限规模化（替代旧实现固定 candidates.slice(0, 50)）：50 下限、按词条数 5% 线性增长、上限 500，
-          // 避免大文件下绝大多数候选被截断、同时保证入库行数与（可选）自动翻译抓取量有界。
-          const TERM_CANDIDATE_CAP_MAX = 500;
-          const candidateCap = Math.min(TERM_CANDIDATE_CAP_MAX, Math.max(50, Math.ceil(work.length / 20)));
-          const candidates = [...normalizedTerms].sort((a: any, b: any) => b.count - a.count).slice(0, candidateCap);
-          // 术语自动生成译文开关（config/default.json: termAutoTranslate），沿用旧读取顺序
-          let autoTranslate = false;
-          try { const cfg = (globalThis as any).__config ?? {}; autoTranslate = cfg.termAutoTranslate === true; } catch {}
-          try { const cfg = JSON.parse(readFileSync('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
-          const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
-          let hasEnabledNode = false;
-          try { hasEnabledNode = (importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all() as any[]).length > 0; } catch {}
-          const fetchTermTarget = async (term: string): Promise<string> => {
-            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(term)}`;
-            const timeout = (AbortSignal as any)?.timeout?.(10000) as AbortSignal | undefined;
-            const r = await fetch(url, timeout ? { signal: timeout } : undefined);
-            const j = await r.json();
-            if (Array.isArray(j) && Array.isArray(j[0])) return j[0].map((x: any) => x[0]).join('');
-            return '';
-          };
-          // 先批量复用已有译文；缺失译文需要自动翻译时以并发上限 5 抓取（旧代码逐个 await，50 个术语可挂数分钟）。
-          // 抓取预算 100：上限外术语仅复用已有译文/留空，避免大文件下数百次网络等待拖慢导入完成（后台阶段，非响应路径）。
-          const TERM_FETCH_BUDGET = 100;
-          const targets = new Map<string, string | null>();
-          const needFetch: any[] = [];
-          for (const c of candidates) {
-            let existing: string | null = null;
-            try { const row = lookupStmt.get(c.term, c.normalizedKey) as any; if (row?.target) existing = row.target; } catch {}
-            targets.set(c.normalizedKey, existing);
-            if (autoTranslate && !existing && hasEnabledNode && needFetch.length < TERM_FETCH_BUDGET) needFetch.push(c);
-          }
-          for (let k = 0; k < needFetch.length; k += 5) {
-            throwIfImportAborted(id);
-            await Promise.all(needFetch.slice(k, k + 5).map(async (c) => {
-              try {
-                const t = await fetchTermTarget(c.term);
-                if (t) targets.set(c.normalizedKey, t);
-              } catch {} // 单个术语翻译失败不阻断导入（与旧行为一致）
-            }));
-          }
-          // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
-          const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`);
-          runInTransaction(() => {
-            for (const c of candidates) {
-              glossaryStmt.run(c.term, c.kind, targets.get(c.normalizedKey) ?? null, id, 0, c.count, Date.now(), c.normalizedKey);
-            }
-          });
-          termCount = candidates.length;
-          // 任务术语派生：一条 INSERT...SELECT 替代全量拉取 + 逐条 INSERT
-          let derivedCount = 0;
-          try {
-            const r = importDb.prepare(
-              `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
-               SELECT term, kind, target, ?, 0, 1, ?, normalized_key FROM glossary WHERE task_id IS NULL OR task_id=''`,
-            ).run(id, Date.now());
-            derivedCount = (r as any)?.changes ?? 0;
-          } catch {}
-          log.info({ taskId: id, candidateCount: candidates.length, derived: derivedCount, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
+          const { termCount: extractedCount, derivedCount } = await runTermExtraction(
+            id,
+            work.map((e) => e.source),
+            (doneCount, tot) => broadcastImportProgress(id, 'terms', doneCount, tot),
+            () => { throwIfImportAborted(id); return false; },
+          );
+          termCount = extractedCount;
           broadcast({ type: 'task-term-done', id, terms: termCount, derived: derivedCount });
         } catch (e: any) {
           if (e === IMPORT_ABORTED) throw e;
           termError = String(e?.message ?? e);
           log.error({ taskId: id, error: termError }, 'term extraction failed; continuing import without generated terms');
           broadcast({ type: 'task-term-error', id, error: termError });
+        }
+      } else if (hasBaseTask) {
+        // 基于已有翻译任务创建：跳过术语分析（与基任务共用术语），直接继承基任务的术语行（含其全局派生行）
+        try {
+          importDb.prepare(
+            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
+             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key FROM glossary WHERE task_id=?`,
+          ).run(id, Date.now(), String(baseTaskIdEarly));
+          termCount = (importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as any)?.c ?? 0;
+        } catch (e: any) {
+          log.warn({ taskId: id, error: String(e?.message ?? e) }, 'failed to inherit glossary from base task');
         }
       }
 
@@ -1008,6 +1087,39 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return { id, name, importing: true };
   });
 
+  // 重新术语分析：对存量任务（旧导入阈值等问题导致术语过少/缺失）按当前提取器重新生成术语，并更新 checkpoint 术语状态
+  app.post('/tasks/:id/terms/extract', async (req: any) => {
+    const id = sanitizeName(req.params?.id);
+    if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再进行术语分析' };
+    if (runningTasks.has(id)) return { ok: false, error: 'already running', message: '任务正在翻译，请先暂停后再重新进行术语分析' };
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    if (!cur) return { ok: false, error: 'not found' };
+    const rows = storage.db.prepare("SELECT source FROM ledger WHERE task_id=? AND source IS NOT NULL AND TRIM(source) <> ''").all(id) as any[];
+    const sources = rows.map((r: any) => r.source as string);
+    if (!sources.length) return { ok: false, error: 'no-entries', message: '任务没有可分析的源文本，无法进行术语分析' };
+    // 先保留既有 checkpoint（done 时含导入计数）；提取过程中的进度广播会临时覆盖，结束后合并写回
+    let prevData: any = null;
+    try { const r = storage.db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id) as any; if (r?.data) prevData = JSON.parse(r.data); } catch {}
+    try {
+      broadcastImportProgress(id, 'terms', 0, sources.length);
+      const { termCount, derivedCount } = await runTermExtraction(id, sources, (doneCount, tot) => broadcastImportProgress(id, 'terms', doneCount, tot));
+      const data: any = prevData && prevData.stage === 'done' ? { ...prevData } : { stage: 'done', done: sources.length, total: sources.length };
+      data.stage = 'done';
+      data.terms = termCount;
+      data.termSkipped = false;
+      delete data.termsError;
+      setImportCheckpoint(id, 'imported', data);
+      log.info({ taskId: id, terms: termCount, derived: derivedCount }, 'term re-extraction done');
+      broadcast({ type: 'task-term-done', id, terms: termCount, derived: derivedCount });
+      return { ok: true, terms: termCount, derived: derivedCount };
+    } catch (e: any) {
+      const message = String(e?.message ?? e);
+      log.error({ taskId: id, error: message }, 'term re-extraction failed');
+      broadcast({ type: 'task-term-error', id, error: message });
+      return { ok: false, error: 'term-extract-failed', message };
+    }
+  });
+
   app.post('/tasks/:id/run', async (req: any) => {
     const id = sanitizeName(req.params?.id);
     const body = req.body as any;
@@ -1015,6 +1127,9 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
     // 导入未完成时禁止运行：ledger/queue 尚未写全，直接运行会读到空/残缺数据
     if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再运行' };
+    // 术语分析未完成禁止开始翻译：避免术语尚未生成/确认就开译导致译名不一致（前端确认提示之外再加一道服务端门禁）
+    const termState = getTermAnalysisState(id);
+    if (!termState.complete) return { ok: false, error: 'terms-not-ready', message: '术语分析未完成，请先完成术语分析后再开始翻译（可点击任务行的「术语分析」重新分析）', terms: termState };
     runningTasks.add(id);
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
     log.info({ taskId: id, targetLang }, 'task started');
@@ -1322,6 +1437,23 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return { ok: true };
   });
 
+  // 批量删除低频候选术语：仅 kind=candidate 且 count<=maxCount，按 scope（global/任务id/all）限定。
+  // 注册在 /glossary/:term 之前，避免参数路由捕获 batch-delete。
+  app.post('/glossary/batch-delete', async (req: any) => {
+    const body = req.body as any;
+    const maxCount = Number(body?.maxCount ?? body?.max_count);
+    if (!Number.isFinite(maxCount) || maxCount < 0) return { ok: false, error: 'maxCount 无效' };
+    const scope = body?.scope ?? body?.taskId ?? body?.task_id;
+    const where: string[] = ["kind='candidate'", 'COALESCE(count,1)<=?'];
+    const params: any[] = [Math.floor(maxCount)];
+    if (scope === 'global' || scope === '') where.push("(task_id IS NULL OR task_id='')");
+    else if (scope && scope !== 'all') { where.push('task_id=?'); params.push(String(scope)); }
+    const info = storage.db.prepare(`DELETE FROM glossary WHERE ${where.join(' AND ')}`).run(...params) as any;
+    const deleted = info?.changes ?? 0;
+    if (deleted) log.info({ deleted, maxCount, scope: scope ?? 'all' }, 'glossary batch delete by count');
+    return { ok: true, deleted, maxCount };
+  });
+
   app.post('/glossary/:term', async (req: any) => {
     const { term } = req.params;
     const body = req.body as any;
@@ -1472,14 +1604,27 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       if (taskId) storage.db.prepare('DELETE FROM glossary WHERE term=? AND task_id=?').run(term, taskId);
       else storage.db.prepare('DELETE FROM glossary WHERE term=? AND (task_id IS NULL OR task_id=\'\')').run(term);
       if (retranslateAffected) {
-        const rows = taskId
-          ? storage.db.prepare('SELECT task_id, idx, source FROM ledger WHERE task_id=?').all(taskId) as any[]
-          : storage.db.prepare('SELECT task_id, idx, source FROM ledger').all() as any[];
-        for (const r of rows) {
-          if (r.source && String(r.source).includes(term)) {
-            storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
+        // 异步标记受影响词条：SQL 侧 LIKE 过滤 + 分片让出事件循环，避免大 ledger 全表同步扫描阻塞删除响应（此前删除卡顿主因）
+        void (async () => {
+          try {
+            const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
+            const targets = taskId
+              ? storage.db.prepare("SELECT task_id, idx FROM ledger WHERE task_id=? AND source LIKE ? ESCAPE '\\'").all(taskId, like) as any[]
+              : storage.db.prepare("SELECT task_id, idx FROM ledger WHERE source LIKE ? ESCAPE '\\'").all(like) as any[];
+            let marked = 0;
+            const upd = storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?');
+            for (let i = 0; i < targets.length; i += 500) {
+              const batch = targets.slice(i, i + 500);
+              runInTransaction(() => { for (const r of batch) { upd.run(r.task_id, r.idx); marked++; } });
+              await yieldToLoop();
+            }
+            log.info({ term, marked }, 'async glossary retranslate marking done');
+            broadcast({ type: 'glossary-retranslate-done', term, count: marked });
+          } catch (e: any) {
+            log.warn({ term, error: String(e?.message ?? e) }, 'async glossary retranslate marking failed');
           }
-        }
+        })();
+        return { ok: true, async: true };
       }
       return { ok: true };
     } catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
@@ -1697,7 +1842,24 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
 
 
-  app.get('/glossary', async () => { try { return storage.db.prepare('SELECT * FROM glossary').all(); } catch { return []; } });
+  app.get('/glossary', async (req: any) => {
+    try {
+      const q = (req?.query ?? {}) as Record<string, unknown>;
+      const scope = q.scope === undefined ? 'all' : String(q.scope);
+      const kind = q.kind === undefined ? 'all' : String(q.kind);
+      const pageSize = Math.min(200, Math.max(1, Number.parseInt(String(q.pageSize ?? '10'), 10) || 10));
+      const page = Math.max(1, Number.parseInt(String(q.page), 10) || 1);
+      const where: string[] = [];
+      const params: any[] = [];
+      if (scope === 'global') where.push("(task_id IS NULL OR task_id='')");
+      else if (scope !== 'all' && scope !== '') { where.push('task_id=?'); params.push(scope); }
+      if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
+      const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const total = (storage.db.prepare(`SELECT COUNT(*) c FROM glossary${whereSql}`).get(...params) as any)?.c ?? 0;
+      const rows = storage.db.prepare(`SELECT * FROM glossary${whereSql} ORDER BY COALESCE(count,1) DESC, term ASC LIMIT ? OFFSET ?`).all(...params, pageSize, (page - 1) * pageSize);
+      return { rows, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+    } catch { return { rows: [], total: 0, page: 1, pageSize: 10, totalPages: 1 }; }
+  });
 
   return { broadcast, importingTasks, whenImportSettled };
 }

@@ -98,6 +98,11 @@
         <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
         <label>翻译节点（全局） <select id="glossaryNode"><option value="">默认调度</option></select></label>
          <button id="translateAllTermsBtn" class="btn">一键翻译</button>
+        <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" style="width:100px;"></label>
+        <select id="newTermKind"><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
+        <button id="addTermBtn" class="btn">加入术语</button>
+        <label>频次 ≤ <input id="batchDeleteMaxCount" type="number" value="20" min="0" style="width:64px;"></label>
+        <button id="batchDeleteTermsBtn" class="btn">批量删除低频</button>
       </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>范围</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
       <div id="glossaryPager" style="margin-top:6px;"></div>
