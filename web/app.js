@@ -1,12 +1,14 @@
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 const routes = ['tasks','terms','review','retranslate','artifacts','nodes','proxy','logs','audit'];
-let termScopeFilter = 'global';
+let termScopeFilter = 'all';
 const PAGE_SIZE = 10;
 const pageState = { tasks:1, terms:1, review:1, retranslate:1, nodes:1, subs:1, cand:1, full:1, artifacts:1, logs:1 };
+const pageSizes = { terms: 10, review: 10, retranslate: 10 };
+function pageSizeFor(key) { const v = parseInt(pageSizes[key], 10); return Number.isFinite(v) && v >= 1 ? Math.min(200, v) : 10; }
 let logsPageSize = 50;
 let proxyEditing = false;
-function pager(id, total, page, onChange, size) {
-  const ps = size || PAGE_SIZE;
+function pager(id, total, page, onChange, size, sizeKey) {
+  const ps = sizeKey ? pageSizeFor(sizeKey) : (size || PAGE_SIZE);
   const pages = Math.max(1, Math.ceil(total / ps));
   const el = document.getElementById(id);
   if (!el) return;
@@ -17,6 +19,9 @@ function pager(id, total, page, onChange, size) {
   }
   if (pages > 1) {
     html += '<span style="margin-left:6px;">跳转到 <input type="text" inputmode="numeric" value="' + page + '" data-jump="1" style="width:52px;"/> <button data-p="jump">GO</button></span>';
+    if (sizeKey) {
+      html += ' 每页 <select data-pagesize="1">' + [10, 20, 50, 100].map(v => '<option value="' + v + '"' + (v === ps ? ' selected' : '') + '>' + v + '</option>').join('') + '</select>';
+    }
   }
   el.innerHTML = html;
   el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
@@ -33,6 +38,8 @@ function pager(id, total, page, onChange, size) {
       onChange(v);
     }
   }));
+  const sizeSel = el.querySelector('select[data-pagesize]');
+  if (sizeSel) sizeSel.addEventListener('change', () => { pageSizes[sizeKey] = parseInt(sizeSel.value, 10) || 10; onChange(1); });
   const inp = el.querySelector('input[data-jump]');
   if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const btn = el.querySelector('button[data-p="jump"]'); if (btn) btn.click(); } });
 }
@@ -332,16 +339,16 @@ async function loadGlossary() {
   loadGlossaryNodes();
   const sel = document.getElementById('termScopeSelect');
   const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
-  const scopeParam = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : 'global';
-  const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(pageState.terms || 1), pageSize: String(PAGE_SIZE) });
+  const scopeParam = termScopeFilter || 'all';
+  const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(pageState.terms || 1), pageSize: String(pageSizeFor('terms')) });
   // 范围选项与术语页并发加载；仅服务端分页返回当前页数据，翻页不再全量拉取 glossary
   const [tasks, gRes] = await Promise.all([
     api('/tasks').catch(() => []),
     api('/glossary?' + params.toString()).catch(() => null),
   ]);
   // populate options (keep current selection)，签名未变不重建 DOM
-  const cur = termScopeFilter || sel.value || 'global';
-  const opts = ['<option value="global">全局</option>'];
+  const cur = termScopeFilter || sel.value || 'all';
+  const opts = ['<option value="all">全部</option>', '<option value="global">全局</option>'];
   (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
   const optsHtml = opts.join('');
   if (sel.dataset.opts !== optsHtml) { sel.innerHTML = optsHtml; sel.dataset.opts = optsHtml; }
@@ -354,8 +361,8 @@ async function loadGlossary() {
   const pageRows = (gRes && Array.isArray(gRes.rows)) ? gRes.rows : [];
   const total = (gRes && typeof gRes.total === 'number') ? gRes.total : pageRows.length;
   // 删除后当前页可能为空但总数>0：回退到最后一页
-  if (!pageRows.length && total > 0 && pageState.terms > Math.max(1, Math.ceil(total / PAGE_SIZE))) {
-    pageState.terms = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (!pageRows.length && total > 0 && pageState.terms > Math.max(1, Math.ceil(total / pageSizeFor('terms')))) {
+    pageState.terms = Math.max(1, Math.ceil(total / pageSizeFor('terms')));
     return loadGlossary();
   }
   pageRows.forEach(x => {
@@ -380,7 +387,7 @@ async function loadGlossary() {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('glossaryPager', total, pageState.terms, (p) => { pageState.terms = p; loadGlossary(); });
+  pager('glossaryPager', total, pageState.terms, (p) => { pageState.terms = p; loadGlossary(); }, pageSizeFor('terms'), 'terms');
   tbody.querySelectorAll('button[data-action=delete-term]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
@@ -789,8 +796,9 @@ async function loadReview(taskId) {
     return hay.includes(kw);
   });
   const pg = pageState.review;
-  const start = (pg - 1) * PAGE_SIZE;
-  filtered.slice(start, start + PAGE_SIZE).forEach(r => {
+  const reviewPs = pageSizeFor('review');
+  const start = (pg - 1) * reviewPs;
+  filtered.slice(start, start + reviewPs).forEach(r => {
     const tr = document.createElement('tr');
     const st = reviewStatusOf(r);
     const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
@@ -804,7 +812,7 @@ async function loadReview(taskId) {
     tbody.appendChild(tr);
   });
 
-  pager('reviewPager', filtered.length, pg, (p) => { pageState.review = p; loadReview(); });
+  pager('reviewPager', filtered.length, pg, (p) => { pageState.review = p; loadReview(); }, pageSizeFor('review'), 'review');
   const summary = document.getElementById('reviewSummary');
   if (summary) {
     const counts = { untranslated:0, needs_retranslate:0, retranslated:0, failed:0, completed:0, no_translate:0 };
@@ -863,8 +871,9 @@ async function loadRetranslate(taskId) {
   const tbody = document.getElementById('rtBody');
   tbody.innerHTML = '';
   const pg = pageState.retranslate;
-  const start = (pg - 1) * PAGE_SIZE;
-  entries.slice(start, start + PAGE_SIZE).forEach(e => {
+  const rtPs = pageSizeFor('retranslate');
+  const start = (pg - 1) * rtPs;
+  entries.slice(start, start + rtPs).forEach(e => {
     const tr = document.createElement('tr');
     const versionsHtml = (e.versions || []).map((v, i) => {
       const selMark = v.selected ? ' ✓' : '';
@@ -891,7 +900,7 @@ async function loadRetranslate(taskId) {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('rtPager', entries.length, pg, (p) => { pageState.retranslate = p; loadRetranslate(); });
+  pager('rtPager', entries.length, pg, (p) => { pageState.retranslate = p; loadRetranslate(); }, pageSizeFor('retranslate'), 'retranslate');
 
   tbody.querySelectorAll('button[data-action=select-version]').forEach(btn => {
     btn.addEventListener('click', async () => {
