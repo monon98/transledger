@@ -736,7 +736,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       broadcast({ type: 'task-deleted', id });
       return { ok: true, deleted: true, immediate: true };
     }
-    const rows = storage.db.prepare('SELECT idx, COALESCE(source, (SELECT b.source FROM ledger b WHERE b.source_hash = ledger.source_hash AND b.source IS NOT NULL LIMIT 1)) AS source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
     const resolveTargetDel = (idx: number, fallback: string) => {
       try {
         const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
@@ -1478,7 +1478,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         } else {
         // 完成后生成最终输出文件
         try {
-          const rows = storage.db.prepare('SELECT idx, COALESCE(source, (SELECT b.source FROM ledger b WHERE b.source_hash = ledger.source_hash AND b.source IS NOT NULL LIMIT 1)) AS source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+          const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
           mkdirSync('data/output', { recursive: true });
           writeFileSync(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
         } catch {}
@@ -1743,9 +1743,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   app.get('/ledger', async (req: any) => {
     const taskId = req.query?.taskId ?? req.query?.task_id;
     try {
-      const cols = "task_id, idx, source_hash, COALESCE(source, (SELECT b.source FROM ledger b WHERE b.source_hash = ledger.source_hash AND b.source IS NOT NULL LIMIT 1)) AS source, target, channel, node_id, attempts, ok, error, duration_ms, created_at, retranslate, retranslated";
-      if (taskId) return storage.db.prepare(`SELECT ${cols} FROM ledger WHERE task_id=? ORDER BY idx`).all(taskId);
-      return storage.db.prepare(`SELECT ${cols} FROM ledger ORDER BY task_id, idx LIMIT 500`).all();
+      if (taskId) return storage.db.prepare('SELECT * FROM ledger WHERE task_id=? ORDER BY idx').all(taskId);
+      return storage.db.prepare('SELECT * FROM ledger ORDER BY task_id, idx LIMIT 500').all();
     } catch { return []; }
   });
   app.post('/ledger/:taskId/:idx/retranslate', async (req: any) => {
