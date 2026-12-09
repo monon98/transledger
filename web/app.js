@@ -1277,7 +1277,7 @@ if (_importRetry) _importRetry.addEventListener('click', async () => {
   await startImportFlow(null, payload);
 });
 const _importDismiss = document.getElementById('importDismissBtn');
-if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); });
+if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); if (importJob) { importJob.dismissed = true; if (importJob.done || importJob.failed) importJob = null; } });
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
 
 document.getElementById('proxyEditBtn').addEventListener('click', () => {
@@ -1352,8 +1352,8 @@ try {
       if (msg.type === 'progress') {
         loadAll();
       } else if (msg.type === 'task-progress') {
-        // 兼容旧字段：若后端仍广播 task-progress，显示简单进度
-        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+        // 兼容旧字段：若后端仍广播 task-progress，显示简单进度（仅导入进行中才更新面板；导入完成后的翻译进度不得再弹出导入面板）
+        if (importJob && !importJob.done && !importJob.failed && !importJob.dismissed && msg.id && String(msg.id) === String(importJob.taskId)) {
           const done = Number(msg.done || 0);
           const total = Number(msg.total || 0);
           const pct = total > 0 ? (90 + (done / total) * 9) : 92;
@@ -1362,7 +1362,7 @@ try {
         loadAll();
       } else if (msg.type === 'task-import-progress') {
         // 后端合同：{type:'task-import-progress', id, stage, done, total}
-        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+        if (importJob && !importJob.done && !importJob.failed && !importJob.dismissed && msg.id && String(msg.id) === String(importJob.taskId)) {
           const done = Number(msg.done || 0);
           const total = Number(msg.total || 0);
           const stage = msg.stage || '处理中';
@@ -1386,7 +1386,7 @@ try {
         }
         // 进度 tick 只刷新导入面板，不重建任务列表（避免导入中反复清空列表闪烁）；完成时由 task-imported 一次性刷新
       } else if (msg.type === 'task-imported') {
-        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+        if (importJob && !importJob.done && !importJob.wsImported && msg.id && String(msg.id) === String(importJob.taskId)) {
           // 仅更新可见状态；完成收尾/自动启动由 startImportFlow 统一处理，避免重复 toast/重复 run
           importJob.wsImported = true;
           const terms = (msg.terms != null) ? msg.terms : null;
@@ -1405,7 +1405,7 @@ try {
         }
         loadAll();
       } else if (msg.type === 'task-import-error') {
-        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+        if (importJob && !importJob.done && msg.id && String(msg.id) === String(importJob.taskId)) {
           // 标记失败供轮询/主流程感知；UI 立即反馈
           importJob.failed = true;
           importJob.error = msg.error || '导入失败';
@@ -1425,7 +1425,7 @@ try {
         showToast('已标记 ' + (msg.count ?? 0) + ' 条受影响词条需重译（术语：' + (msg.term || '') + '）', 'ok');
       } else if (msg.type === 'task-term-done') {
         // t3 合同：task-term-done (含 terms=0; 纯中文源 candidates 为 0 系用户拍板不做CJK提取)
-        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+        if (importJob && !importJob.done && !importJob.failed && !importJob.dismissed && msg.id && String(msg.id) === String(importJob.taskId)) {
           const terms = (msg.terms != null) ? Number(msg.terms) : null;
           const note = (terms === 0)
             ? '术语生成完成：0 条候选（纯中文源候选为 0 属预期，不做 CJK 提取）'
@@ -1434,9 +1434,9 @@ try {
         }
         showToast('术语分析完成' + (msg.id ? ('：' + msg.id) : '') + ((msg.terms != null) ? ('（' + msg.terms + ' 条）') : ''), 'ok');
         // 导入中的术语完成不重建列表（task-imported 时统一刷新一次）；手动重分析则立即刷新
-        if (!(importJob && msg.id && String(msg.id) === String(importJob.taskId))) loadAll();
+        if (!(importJob && !importJob.done && !importJob.failed && !importJob.dismissed && msg.id && String(msg.id) === String(importJob.taskId))) loadAll();
       } else if (msg.type === 'task-term-error') {
-        if (importJob && msg.id && String(msg.id) === String(importJob.taskId)) {
+        if (importJob && !importJob.done && !importJob.failed && !importJob.dismissed && msg.id && String(msg.id) === String(importJob.taskId)) {
           const err = msg.error || msg.message || '术语分析失败';
           setImportProgress({ termStatus: '<span class="status-badge status-failed">术语失败</span> ' + esc(String(err)) });
         }
