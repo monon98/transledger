@@ -525,7 +525,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const total = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as any)?.c ?? 0;
       const done = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(t.id) as any)?.c ?? 0;
       const noTranslation = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND channel='no-translation'").get(t.id) as any)?.c ?? 0;
-      return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation };
+      const st = runStats.get(t.id);
+      return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0) } : {}) };
     });
   });
 
@@ -578,7 +579,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     } catch {}
     let noTranslation = 0;
     try { noTranslation = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='no-translation'").get(id) as any)?.c ?? 0; } catch {}
-    return { stage, data, done, total, noTranslation, terms: getTermAnalysisState(id) };
+    const st = runStats.get(id);
+    return { stage, data, done, total, noTranslation, terms: getTermAnalysisState(id), ...(st ? { runStats: st } : {}) };
   });
 
   app.post('/tasks/:id/retry-failed', async (req: any) => {
@@ -783,6 +785,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   const runningTasks = new Set<string>();
   // 协作式停止标记：pause/cancel 置位后，worker 跑完在手批次、于批次边界退出；行尾不再覆盖为 done/failed
   const taskStopFlags = new Map<string, 'paused' | 'cancelled'>();
+  // 运行态统计（供进度/任务列表展示使用条数与在用节点，及备选封顶提示）
+  const runStats = new Map<string, { inFlight: number; cap: number; totalSlots: number; byNode: Record<string, number> }>();
 
   // ── 异步导入（POST /tasks 快速返回后在后台执行）────────────────────────────
   // 重活（术语提取、逐条入库、写文件、入队）全部移出响应路径；分批事务写入，
@@ -1249,7 +1253,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count FROM nodes').all() as any[];
         const schedNodes = dbNodes
           .filter(n => !!n.enabled)
-          .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10, priority: n.priority ?? 0 }));
+          .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, maxConcurrent: Math.max(1, Number(n.max_concurrent ?? 5) || 5), batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10, priority: n.priority ?? 0 }));
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
@@ -1433,15 +1437,27 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           try { const done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0; const total = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total }); } catch {}
         };
 
-        // 并发处理：maxParallel 个 worker
-        const concurrency = Math.max(1, proxyPool?.maxParallel ?? 3);
+        // 条目级派发：一条对应一个代理节点；并发上限按节点各自条数，worker 数 = 启用节点条数总和
+        const nodeSlots = new Map<string, number>(schedNodes.map((n: any) => [String(n.id), Math.max(1, Number(n.maxConcurrent ?? 5) || 5)]));
+        const concurrency = Math.max(1, [...nodeSlots.values()].reduce((a, b) => a + b, 0));
+        // 代理备选可用数低于条数总和时以备选为上限并提示
+        const activeProxies = proxyPool?.enabled ? proxyPool.activeCount() : Infinity;
+        if (proxyPool?.enabled && activeProxies < concurrency) {
+          log.warn({ taskId: id, totalSlots: concurrency, activeProxies }, 'active proxies below requested concurrency, capped');
+          broadcast({ type: 'concurrency-capped', id, totalSlots: concurrency, activeProxies });
+        }
+        const effectiveConcurrency = Math.max(1, Math.min(concurrency, proxyPool?.enabled ? activeProxies : concurrency));
+        runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: concurrency, byNode: {} });
+        const inFlightByNode = new Map<string, number>();
         const claimBatch = () => {
-          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as any[];
+          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1").all(id) as any[];
           if (rows.length === 0) return [];
-          // 选取第一个节点决定 maxChars
           const firstEntry = byIdx.get(rows[0].idx) ?? { source: '' };
           const firstItem = { idx: rows[0].idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
-          const failedSources = new Set<string>();
+          const fullNodes = new Set<string>();
+          for (const [nid, cap] of nodeSlots) {
+            if ((inFlightByNode.get(nid) ?? 0) >= cap) fullNodes.add(nid);
+          }
           // 重译避开上次节点：与 processOne 旧逻辑一致（有历史版本避开最新版本节点，否则 ledger 重译标记避开上次节点）
           let avoidNodeId: string | null = rows[0].avoid_node ?? null;
           if (!avoidNodeId) {
@@ -1457,37 +1473,38 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             } catch {}
           }
           let nodeId = rows[0].preferred_node || '';
-          if (!nodeId) { const picked = sched.pickNode(firstItem, failedSources, avoidNodeId ?? undefined); nodeId = picked?.id ?? 'google-free'; }
-          const node = schedNodes.find(n => n.id === nodeId) as any;
-          const maxChars = node?.maxChars ?? 5000;
-          const target = Math.floor(maxChars * TARGET_RATIO);
-          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string }[] = [];
-          let chars = 0;
-          for (const r of rows) {
-            const e = byIdx.get(r.idx) ?? { source: '' };
-            const text = e.source ?? '';
-            if (batch.length > 0 && chars + text.length > target) break;
-            // mark claimed
-            storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, r.idx);
-            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? nodeId, avoidNode: r.avoid_node ?? null, text });
-            chars += text.length;
-            if (chars >= target) break;
-            if (batch.length >= 20) break;
+          if (!nodeId) {
+            const picked = sched.pickNode(firstItem, fullNodes, avoidNodeId ?? undefined);
+            if (!picked) return [];
+            nodeId = picked.id;
           }
-          return batch;
+          inFlightByNode.set(nodeId, (inFlightByNode.get(nodeId) ?? 0) + 1);
+          { const st = runStats.get(id); if (st) { st.inFlight++; st.byNode[nodeId] = (st.byNode[nodeId] ?? 0) + 1; } }
+          storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, rows[0].idx);
+          return [{ idx: rows[0].idx, sourceHash: rows[0].source_hash, preferredNode: nodeId, avoidNode: rows[0].avoid_node ?? null, text: firstEntry.source ?? '' }];
         };
+        const totalInFlight = () => [...inFlightByNode.values()].reduce((a, b) => a + b, 0);
 
-        const workers = Array.from({ length: concurrency }, async () => {
+        const workers = Array.from({ length: effectiveConcurrency }, async () => {
           while (true) {
             const stopReq = taskStopFlags.get(id);
             if (stopReq) { log.info({ taskId: id, stop: stopReq }, 'run worker stopping at batch boundary'); break; }
             const batch = claimBatch();
-            if (batch.length === 0) break;
+            if (batch.length === 0) {
+              if (totalInFlight() > 0) { await new Promise((r) => setTimeout(r, 50)); continue; }
+              break;
+            }
+            const nid = String(batch[0]!.preferredNode ?? '');
             try { await processOne(batch); }
             catch (e) { log.error({ taskId: id, error: String(e) }, 'batch failed'); }
+            finally {
+              inFlightByNode.set(nid, Math.max(0, (inFlightByNode.get(nid) ?? 1) - 1));
+              const st = runStats.get(id); if (st) { st.inFlight = Math.max(0, st.inFlight - 1); st.byNode[nid] = Math.max(0, (st.byNode[nid] ?? 1) - 1); }
+            }
           }
         });
         await Promise.all(workers);
+        runStats.delete(id);
         const stopFlagC = taskStopFlags.get(id);
         if (stopFlagC) {
           try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch {}

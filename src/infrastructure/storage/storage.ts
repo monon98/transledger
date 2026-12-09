@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS nodes (
   enabled INTEGER NOT NULL DEFAULT 0,
   priority INTEGER NOT NULL DEFAULT 0,
   max_chars INTEGER NOT NULL DEFAULT 500,
+  max_concurrent INTEGER NOT NULL DEFAULT 5,
   batch INTEGER NOT NULL DEFAULT 1,
   adult INTEGER NOT NULL DEFAULT 0,
   config TEXT,
@@ -177,7 +178,7 @@ export function createStorage(dbPath: string): Storage {
   const db = openDb(dbPath);
   db.exec(MIGRATION_SQL);
   // 兼容旧库：为 nodes 表补齐熔断相关列
-  for (const col of ["circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0']) {
+  for (const col of ["circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0', 'max_concurrent INTEGER NOT NULL DEFAULT 5']) {
     try { db.exec(`ALTER TABLE nodes ADD COLUMN ${col}`); } catch {}
   }
   // 兼容旧库：术语表补齐 task_id（区分全局/单任务）

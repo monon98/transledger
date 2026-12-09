@@ -107,6 +107,7 @@ async function loadNodes() {
       <td>${n.id}</td><td>${n.type}</td>
       <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
       <td><input type="text" inputmode="numeric" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>
+      <td><input type="text" inputmode="numeric" value="${n.max_concurrent ?? 5}" data-id="${n.id}" data-field="max_concurrent" style="width:52px"/></td>
       <td>${n.max_chars ?? '-'}</td>
       <td>${n.batch ? '✓' : '✗'}</td>
       <td>${n.adult ? '✓' : '✗'}</td>`;
@@ -216,7 +217,8 @@ async function loadTasks() {
     const noTr = Number(t.noTranslation ?? t.no_translation ?? 0) || 0;
     const progressText = (t.progress || '-')
       + (noTr > 0 ? ` <span class="status-badge status-no_translate" title="纯数字/编号等无需翻译条目">无需翻译 ${noTr}</span>` : '')
-      + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '');
+      + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
+      + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数与节点">并行 ${t.inFlight}/${t.cap}（${esc((t.activeNodes || []).join('、'))}）</span>` : '');
     tr.innerHTML = `
       <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
@@ -525,7 +527,6 @@ async function loadProxy() {
   try { p = await api('/proxy'); }
   catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle').checked = !!p.enabled;
-  if (p.maxParallel) document.getElementById('proxyMaxParallel').value = p.maxParallel;
   if (p.maxActive) document.getElementById('proxyMaxActive').value = p.maxActive;
   if (p.maxProxyRetries !== undefined) document.getElementById('proxyMaxProxyRetries').value = p.maxProxyRetries;
   if (p.refreshIntervalMs) document.getElementById('proxyRefreshIntervalMin').value = Math.round(p.refreshIntervalMs / 60000);
@@ -636,7 +637,7 @@ async function loadProxy() {
   }));
 
   // proxyToggle / autoRefresh / refreshInterval are independent controls (not gated by edit mode)
-  const configIds = ['proxyMaxParallel','proxyMaxActive','proxyMaxProxyRetries','proxyPingIntervalMs','pingDegradedThreshold','pingUnhealthyThreshold','pingRemoveThreshold','subscriptionFailRemoveThreshold'];
+  const configIds = ['proxyMaxActive','proxyMaxProxyRetries','proxyPingIntervalMs','pingDegradedThreshold','pingUnhealthyThreshold','pingRemoveThreshold','subscriptionFailRemoveThreshold'];
   configIds.forEach(id => { const el = document.getElementById(id); if (el) el.disabled = !proxyEditing; });
   const autoEl = document.getElementById('proxyAutoRefresh');
   const autoMin = document.getElementById('proxyRefreshIntervalMin');
@@ -701,18 +702,6 @@ document.getElementById('proxyToggle').addEventListener('change', async (e) => {
     e.target.checked = !e.target.checked;
   }
   loadProxy();
-});
-document.getElementById('proxyMaxParallel').addEventListener('change', async (e) => {
-  const v = Number(e.target.value);
-  if (!Number.isFinite(v) || v < 1) { showToast('并行数需 ≥1', 'error'); loadProxy(); return; }
-  try {
-    const r = await api('/proxy/max-parallel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxParallel: v }) });
-    if (r.error) throw new Error(r.error);
-    showToast(`并行代理数已保存（${r.maxParallel}），下次开始翻译时生效`, 'ok');
-  } catch (err) {
-    showToast('设置失败：' + err.message, 'error');
-    loadProxy();
-  }
 });
 document.getElementById('proxyMaxActive').addEventListener('change', async (e) => {
   const v = Number(e.target.value);
@@ -1311,12 +1300,11 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
     pingRemove: Number(document.getElementById('pingRemoveThreshold').value),
     subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold').value),
   };
-  const maxParallel = Number(document.getElementById('proxyMaxParallel').value);
   const maxActive = Number(document.getElementById('proxyMaxActive').value);
-  const _proxyNums = [pingIntervalMs, maxProxyRetries, maxParallel, maxActive, thresholds.pingDegraded, thresholds.pingUnhealthy, thresholds.pingRemove, thresholds.subscriptionFailRemove];
+  const _proxyNums = [pingIntervalMs, maxProxyRetries, maxActive, thresholds.pingDegraded, thresholds.pingUnhealthy, thresholds.pingRemove, thresholds.subscriptionFailRemove];
   if (_proxyNums.some((v) => !Number.isFinite(v))) { showToast('代理参数必须是数字', 'error'); return; }
   try {
-    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxParallel, maxActive }) });
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxActive }) });
     if (r.error) throw new Error(r.error);
     showToast('设置已保存，下次开始翻译时生效', 'ok');
   } catch (e) { showToast('保存失败：' + e.message, 'error'); }
