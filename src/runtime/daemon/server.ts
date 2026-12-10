@@ -4,7 +4,7 @@
 
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
-import { mkdirSync, appendFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
@@ -18,11 +18,10 @@ import { env } from '../../infrastructure/config/env.js';
  */
 export async function buildServer(dbPath: string) {
   mkdirSync('data', { recursive: true });
-  const logPath = env.LOG_PATH;
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
   await app.register(websocket);
   const storage = createStorage(dbPath);
-  const log = (msg: string) => { try { appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`); } catch {} };
+  const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch {} };
   log('daemon starting');
 
   // 安全：内存令牌带过期时间（默认 24h），定期清理；登录限流防暴力破解。
@@ -270,7 +269,7 @@ if (isMain) {
   buildServer(env.DB_PATH).then(app => {
     app.listen({ port, host: '0.0.0.0' }).then(() => {
       logger.info({ port }, `daemon listening on ${port}; UI at http://localhost:${port}/ui`);
-      try { appendFileSync(env.LOG_PATH, `[${new Date().toISOString()}] daemon listening on ${port}\n`); } catch {}
+      try { logger.info({ scope: 'daemon' }, `daemon listening on ${port}`); } catch {}
     });
     // 优雅停机：SIGTERM/SIGINT → 完成当前批次 → checkpoint → 退出
     const shutdown = async (signal: string) => {
