@@ -82,9 +82,9 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
     if (!fp) { reply.code(400); return { error: 'invalid path' }; }
-    const fs = await import('node:fs');
-    if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
-    const stat = fs.statSync(fp);
+    const fsPromises = await import('node:fs/promises');
+    try { await fsPromises.access(fp); } catch { reply.code(404); return { error: 'not found' }; }
+    const stat = await fsPromises.stat(fp);
     const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
     const createdAt = typeof rec.created_at === 'number' ? rec.created_at : stat.mtimeMs;
     if (typeof rec.expires_at === 'number' && rec.expires_at <= Date.now()) { reply.code(410); return { error: 'expired' }; }
@@ -141,7 +141,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
     let sizeBytes: unknown = body?.sizeBytes ?? body?.size_bytes;
     if (sizeBytes == null) {
-      try { const fs = await import('node:fs'); sizeBytes = fs.statSync(filePath).size; } catch { sizeBytes = 0; }
+      try { const { stat } = await import('node:fs/promises'); sizeBytes = (await stat(filePath)).size; } catch { sizeBytes = 0; }
     }
     const id = sanitizeName(body?.id ?? `artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -156,8 +156,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const fileName = rec ? sanitizeName(rec.file_name ?? dec) : dec;
     const fp = rec ? safeOutputPath(rec.file_path ?? fileName) : safeOutputPath(fileName);
     if (fp) {
-      const fs = await import('node:fs');
-      try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
+      try { const { unlink } = await import('node:fs/promises'); await unlink(fp); } catch {}
     }
     try { storage.db.prepare('UPDATE artifacts SET deleted_at=? WHERE id=? OR file_name=?').run(Date.now(), dec, dec); } catch {}
     try { storage.db.prepare('DELETE FROM artifacts WHERE id=? OR file_name=?').run(dec, dec); } catch {}
