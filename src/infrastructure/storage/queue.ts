@@ -50,10 +50,11 @@ export function enqueueMany(db: DatabaseSync, taskId: string, entries: EnqueueEn
  * @returns 条目信息或 undefined。
  */
 export function claimNext(db: DatabaseSync, taskId: string): { idx: number; sourceHash: string; preferredNode: string | null; avoidNode: string | null } | undefined {
-  const row = db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1").get(taskId) as any;
+  const row = db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1").get(taskId) as unknown as { idx?: unknown; source_hash?: unknown; preferred_node?: unknown; avoid_node?: unknown } | undefined;
   if (!row) return undefined;
-  db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(taskId, row.idx);
-  return { idx: row.idx, sourceHash: row.source_hash, preferredNode: row.preferred_node ?? null, avoidNode: row.avoid_node ?? null };
+  const rowIdx = Number(row.idx ?? 0);
+  db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(taskId, rowIdx);
+  return { idx: rowIdx, sourceHash: String(row.source_hash ?? ''), preferredNode: row.preferred_node != null ? String(row.preferred_node) : null, avoidNode: row.avoid_node != null ? String(row.avoid_node) : null };
 }
 
 /**

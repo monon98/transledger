@@ -135,13 +135,13 @@ export function createProxyPool(
   };
 
   const importYaml = (yamlText: string, upstreamSubscription: string | null = null): number => {
-    const doc = parse(yamlText) as any;
+    const doc = parse(yamlText) as unknown as { proxies?: { server?: unknown; port?: unknown; type?: unknown; name?: unknown }[] } | null | undefined;
     const proxies = doc?.proxies ?? [];
     let added = 0;
     for (const p of proxies) {
       if (!p?.server || !p?.port) continue;
       const proto = p.type === 'socks5' ? 'socks5' : 'http';
-      const host = p.server;
+      const host = String(p.server);
       const port = Number(p.port);
       const existing = endpoints.find(e => e.host === host && e.port === port && e.protocol === proto);
       if (existing) {
@@ -149,7 +149,7 @@ export function createProxyPool(
         // preserve state
         continue;
       }
-      const id = p.name ?? `${host}:${port}`;
+      const id = p.name != null ? String(p.name) : `${host}:${port}`;
       endpoints.push({
         id, host, port, protocol: proto, healthy: true, latency: -1, lastCheck: 0,
         lastSuccessAt: 0, pingFailCount: 0, failCount: 0, priority: 100, active: false,
@@ -300,11 +300,11 @@ export function createProxyPool(
       }
       // count endpoints
       return imported;
-    } catch (e: any) {
+    } catch (e) {
       if (sub) {
         sub.failCount++;
         sub.lastRefreshAt = Date.now();
-        sub.lastError = String(e?.message ?? e);
+        sub.lastError = e instanceof Error ? e.message : String(e);
         sub.status = sub.failCount >= thresholds.subscriptionFailRemove ? 'failing' : 'failing';
         if (sub.failCount >= thresholds.subscriptionFailRemove) {
           // auto remove
@@ -360,8 +360,8 @@ export function createProxyPool(
     set maxProxyRetries(v: number) { maxProxyRetries = Math.max(0, Number(v) || 0); },
     thresholds,
     endpoints,
-    get subscriptions() { return subscriptions; },
-    set subscriptions(v: any) { /* no-op */ },
+    get subscriptions(): ProxySubscription[] { return subscriptions; },
+    set subscriptions(_v: unknown) { /* no-op */ },
     get refreshInProgress() { return refreshInProgress; },
     set refreshInProgress(v: boolean) { refreshInProgress = v; },
     removedSubscriptions,

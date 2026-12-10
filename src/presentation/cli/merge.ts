@@ -16,12 +16,12 @@ async function main() {
   if (!taskId) { console.error('--task required'); process.exit(1); }
 
   const storage = createStorage(dbPath);
-  const rows = storage.db.prepare('SELECT idx, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(taskId) as any[];
+  const rows = storage.db.prepare('SELECT idx, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(taskId) as unknown as { target?: unknown; ok?: unknown }[];
   storage.close();
 
   if (rows.length === 0) { console.error('No ledger rows for task'); process.exit(1); }
   mkdirSync(dirname(outputPath), { recursive: true });
-  const out = rows.map(r => (r.ok ? r.target : '')).join('\n');
+  const out = rows.map(r => (r.ok ? String(r.target ?? '') : '')).join('\n');
   writeFileSync(outputPath, out + '\n');
   const okCount = rows.filter(r => r.ok).length;
   console.log(`Merged ${rows.length} entries (${okCount} ok) -> ${outputPath}`);

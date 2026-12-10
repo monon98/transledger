@@ -39,12 +39,12 @@ export interface NodeService {
  * @returns 节点服务实例。
  */
 export function createNodeService(db: DatabaseSync): NodeService {
-  const rowToRecord = (r: any): NodeRecord => ({
-    id: r.id, type: r.type, enabled: !!r.enabled, priority: r.priority, maxChars: r.max_chars,
-    batch: !!r.batch, adult: !!r.adult, config: r.config ? JSON.parse(r.config) : {},
-    circuit: (r.circuit as CircuitState) ?? 'CLOSED',
-    cooldownUntil: r.cooldown_until ?? 0,
-    failureCount: r.failure_count ?? 0,
+  const rowToRecord = (r: { id: unknown; type: unknown; enabled: unknown; priority: unknown; max_chars: unknown; batch: unknown; adult: unknown; config: unknown; circuit?: unknown; cooldown_until?: unknown; failure_count?: unknown }): NodeRecord => ({
+    id: String(r.id), type: String(r.type), enabled: !!r.enabled, priority: Number(r.priority ?? 0), maxChars: Number(r.max_chars ?? 0),
+    batch: !!r.batch, adult: !!r.adult, config: r.config ? JSON.parse(String(r.config)) as Record<string, unknown> : {},
+    circuit: (r.circuit as CircuitState | undefined) ?? 'CLOSED',
+    cooldownUntil: Number(r.cooldown_until ?? 0),
+    failureCount: Number(r.failure_count ?? 0),
   });
   return {
     upsert(n) {
@@ -55,12 +55,12 @@ export function createNodeService(db: DatabaseSync): NodeService {
         .run(n.id, n.type, n.enabled ? 1 : 0, n.priority, n.maxChars, n.batch ? 1 : 0, n.adult ? 1 : 0, JSON.stringify(n.config), n.circuit, n.cooldownUntil, n.failureCount);
     },
     get(id) {
-      const r = db.prepare('SELECT * FROM nodes WHERE id=?').get(id) as any;
+      const r = db.prepare('SELECT * FROM nodes WHERE id=?').get(id) as unknown as Parameters<typeof rowToRecord>[0] | undefined;
       if (!r) return undefined;
       return rowToRecord(r);
     },
     list() {
-      return (db.prepare('SELECT * FROM nodes').all() as any[]).map(rowToRecord);
+      return (db.prepare('SELECT * FROM nodes').all() as unknown as Parameters<typeof rowToRecord>[0][]).map(rowToRecord);
     },
     setEnabled(id, enabled) {
       db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(enabled ? 1 : 0, id);

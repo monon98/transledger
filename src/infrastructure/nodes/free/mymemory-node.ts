@@ -21,8 +21,9 @@ export class MyMemoryNode implements TranslationNode {
     try {
       const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(req.text)}&langpair=auto|${req.targetLang}`;
       const res = await proxyFetch(url, undefined, req.proxy);
-      const data = await res.json() as any;
-      return { text: data?.responseData?.translatedText ?? '', ok: res.ok && (data?.translatedText ?? data?.translation ?? data?.result ?? data?.responseData?.translatedText ?? "").length > 0 };
+      const data = await res.json() as unknown as { responseData?: { translatedText?: unknown }; translatedText?: unknown; translation?: unknown; result?: unknown };
+      const text = String(data?.translatedText ?? data?.translation ?? data?.result ?? data?.responseData?.translatedText ?? '');
+      return { text: String(data?.responseData?.translatedText ?? ''), ok: res.ok && text.length > 0 };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }
 }

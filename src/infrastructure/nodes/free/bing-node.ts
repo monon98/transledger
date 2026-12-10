@@ -71,8 +71,9 @@ export class BingNode implements TranslationNode {
         },
         body: body.toString(),
       }, req.proxy);
-      const data = await res.json() as any;
-      const text = Array.isArray(data) ? (data[0]?.translations?.[0]?.text ?? '') : (data?.translations?.[0]?.text ?? '');
+      const data = await res.json() as unknown;
+      const firstText = (v: unknown): string => { if (v && typeof v === 'object' && 'translations' in v) { const tr = (v as { translations?: unknown }).translations; if (Array.isArray(tr) && tr[0] && typeof tr[0] === 'object' && 'text' in tr[0]) return String((tr[0] as { text?: unknown }).text ?? ''); } return ''; };
+      const text = Array.isArray(data) ? firstText(data[0]) : firstText(data);
       return { text, ok: res.ok && text.length > 0 };
     } catch (e) {
       cachedConfig = null;

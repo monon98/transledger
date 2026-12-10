@@ -3,7 +3,7 @@
  */
 
 /** 阶段执行结果。 */
-export interface StageResult { stage: string; ok: boolean; data?: any; }
+export interface StageResult { stage: string; ok: boolean; data?: unknown; }
 
 /**
  * 流水线编排器。
@@ -14,7 +14,7 @@ export class Orchestrator {
    * @param input 包含条目列表与翻译函数。
    * @returns 各阶段结果列表。
    */
-  async run(input: { entries: any[]; translate: (e: any) => Promise<any> }): Promise<StageResult[]> {
+  async run<T, R>(input: { entries: T[]; translate: (e: T) => Promise<R> }): Promise<StageResult[]> {
     const results: StageResult[] = [];
     // 准备阶段
     results.push({ stage: 'prepare', ok: true, data: { count: input.entries.length } });

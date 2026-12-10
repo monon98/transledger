@@ -39,8 +39,8 @@ export function createAuditService(db: DatabaseSync): AuditService {
       // 按 task 过滤或全量查询，按时间倒序并限制条数
       const rows = (taskId
         ? db.prepare('SELECT * FROM audit_log WHERE task_id=? ORDER BY ts DESC LIMIT ?').all(taskId, limit)
-        : db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?').all(limit)) as any[];
-      return rows.map(r => ({ id: r.id, taskId: r.task_id, actor: r.actor, action: r.action, target: r.target, result: r.result, ts: r.ts, meta: r.meta ? JSON.parse(r.meta) : undefined }));
+        : db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?').all(limit)) as unknown as { id: unknown; task_id: unknown; actor: unknown; action: unknown; target: unknown; result: unknown; ts: unknown; meta: unknown }[];
+      return rows.map(r => ({ id: String(r.id), ...(r.task_id != null ? { taskId: String(r.task_id) } : {}), actor: String(r.actor), action: String(r.action), ...(r.target != null ? { target: String(r.target) } : {}), ...(r.result != null ? { result: String(r.result) } : {}), ts: Number(r.ts), ...(r.meta ? { meta: JSON.parse(String(r.meta)) as Record<string, unknown> } : {}) }));
     },
     exportReport(taskId) {
       const entries = this.query(taskId, 10000);

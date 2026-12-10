@@ -186,8 +186,8 @@ export function createStorage(dbPath: string): Storage {
   try { db.exec('ALTER TABLE glossary ADD COLUMN task_id TEXT'); } catch {}
   // 兼容旧库：术语表主键升级为 (term, task_id)，支持范围隔离
   try {
-    const cols = db.prepare('PRAGMA table_info(glossary)').all() as any[];
-    const tk = cols.find((c: any) => c.name === 'task_id');
+    const cols = db.prepare('PRAGMA table_info(glossary)').all() as unknown as { name?: unknown; notnull?: unknown }[];
+    const tk = cols.find((c) => String(c.name ?? '') === 'task_id');
     if (tk && tk.notnull === 0) {
       db.exec(`CREATE TABLE glossary_new (
         term TEXT NOT NULL,
@@ -242,7 +242,7 @@ export function createStorage(dbPath: string): Storage {
     try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('artifactRetentionDays', '7', Date.now()); } catch {}
     try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('logRetentionDays', '30', Date.now()); } catch {}
   // 种子：首次启动时写入默认节点，便于节点管理页面与调度器使用
-  const count = (db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as any)?.c ?? 0;
+  const count = Number((db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as { c?: unknown } | undefined)?.c ?? 0);
   if (count === 0) {
     const stmt = db.prepare('INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config) VALUES (?,?,?,?,?,?,?,?)');
     for (const n of DEFAULT_NODES) stmt.run(n.id, n.type, n.enabled, n.priority, n.maxChars, n.batch, n.adult, '{}');

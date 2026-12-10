@@ -53,8 +53,8 @@ async function main() {
   })) { done++; process.stdout.write(`\r${done}/${entries.length}`); }
   process.stdout.write('\n');
 
-  const results = storage.db.prepare('SELECT idx, target FROM ledger WHERE task_id=? ORDER BY idx').all(taskId) as any[];
-  const out = results.map(r => r.target).join('\n');
+  const results = storage.db.prepare('SELECT idx, target FROM ledger WHERE task_id=? ORDER BY idx').all(taskId) as unknown as { target?: unknown }[];
+  const out = results.map(r => String(r.target ?? '')).join('\n');
   writeFileSync(outputPath, out + '\n');
   console.log(`Done. Output: ${outputPath}`);
   storage.close();

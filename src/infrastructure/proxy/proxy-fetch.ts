@@ -17,13 +17,13 @@ function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxP
   try {
     if (!existsSync(dbPath)) return { enabled: false, endpoints: [], maxParallel: 3 };
     const db = new DatabaseSync(dbPath);
-    const enabledRow = db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
-    const mpRow = db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as any;
-    const endpoints = db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
+    const enabledRow = db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as { value?: unknown } | undefined;
+    const mpRow = db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as { value?: unknown } | undefined;
+    const endpoints = db.prepare('SELECT * FROM proxy_endpoints').all() as unknown as { id?: unknown; host?: unknown; port?: unknown; protocol?: unknown; healthy?: unknown }[];
     db.close();
     return {
       enabled: enabledRow?.value === '1',
-      endpoints: endpoints.map(r => ({ id: r.id, host: r.host, port: r.port, protocol: r.protocol, healthy: !!r.healthy })),
+      endpoints: endpoints.map(r => ({ id: String(r.id ?? ''), host: String(r.host ?? ''), port: Number(r.port ?? 0), protocol: (r.protocol === 'socks5' ? 'socks5' : 'http') as 'http' | 'socks5', healthy: !!r.healthy })),
       maxParallel: mpRow ? Number(mpRow.value) || 3 : 3,
     };
   } catch {
@@ -64,34 +64,34 @@ function releaseProxy(ep: ProxyEndpoint | undefined) {
 }
 
 /** 代理感知 fetch：启用时自动选取健康端点并走代理；每个 IP 串行，多 IP 并行。 */
-export async function proxyFetch(input: any, init?: RequestInit, proxy?: { host: string; port: number; protocol: 'http' | 'socks5' }): Promise<Response> {
+export async function proxyFetch(input: string | URL | Request, init?: RequestInit, proxy?: { host: string; port: number; protocol: 'http' | 'socks5' }): Promise<Response> {
   if (proxy) {
     const proxyUrl = `${proxy.protocol}://${proxy.host}:${proxy.port}`;
     const agent = proxy.protocol === 'socks5'
       ? new SocksProxyAgent(proxyUrl)
       : new HttpsProxyAgent(proxyUrl);
-    const urlStr = typeof input === 'string' ? input : (input as any)?.url ?? String(input);
+    const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
     try { (await import('node:fs')).appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
-    return fetch(input, { ...init, agent } as any);
+    return fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
   }
   const cfg = loadProxyConfig();
   const endpoints = cfg.endpoints.filter(e => e.healthy);
   if (!cfg.enabled || endpoints.length === 0) {
-    return fetch(input, init);
+    return fetch(input as string, init);
   }
   const ep = await acquireProxy({ endpoints, maxParallel: cfg.maxParallel });
   if (!ep) {
     // 无可用代理，直连
-    return fetch(input, init);
+    return fetch(input as string, init);
   }
   const proxyUrl = `${ep.protocol}://${ep.host}:${ep.port}`;
   const agent = ep.protocol === 'socks5'
     ? new SocksProxyAgent(proxyUrl)
     : new HttpsProxyAgent(proxyUrl);
-  const urlStr = typeof input === 'string' ? input : (input as any)?.url ?? String(input);
+  const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
   try { (await import('node:fs')).appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
   try {
-    return await fetch(input, { ...init, agent } as any);
+    return await fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
   } finally {
     releaseProxy(ep);
   }

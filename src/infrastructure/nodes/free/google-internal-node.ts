@@ -38,13 +38,13 @@ export class GoogleInternalNode implements TranslationNode {
         body: payload,
       }, req.proxy);
       if (!res.ok) return { text: '', ok: false, error: `HTTP ${res.status}` };
-      const data = await res.json() as any;
+      const data = await res.json() as unknown;
       // 尝试多种响应结构提取译文
       let text = '';
       if (Array.isArray(data)) {
         if (Array.isArray(data[0]) && Array.isArray(data[0][0])) {
-          const arr = data[0][0] as any[];
-          text = arr.map((x: any) => (typeof x === 'string' ? x : '')).join('');
+          const arr = data[0][0] as unknown[];
+          text = arr.map((x: unknown) => (typeof x === 'string' ? x : '')).join('');
         } else if (typeof data[0] === 'string') {
           text = data[0];
         } else if (data[0] && typeof data[0][0] === 'string') {
