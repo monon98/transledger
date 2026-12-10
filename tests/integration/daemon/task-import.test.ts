@@ -439,6 +439,9 @@ describe('async task import (POST /tasks)', () => {
     // 基任务条目重译标记应透传到复用行，而不是清零（idx0 待重译、idx1 已重译）
     db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=0').run(baseId);
     db.prepare('UPDATE ledger SET retranslate=1, retranslated=1 WHERE task_id=? AND idx=1').run(baseId);
+    // 基任务原词条状态：翻译节点/次数/耗时与历史版本应透传到复用行
+    db.prepare("UPDATE ledger SET node_id='bing', attempts=2, duration_ms=1234 WHERE task_id=? AND idx=0").run(baseId);
+    db.prepare("INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,0,'基译 0','bing',1,978307200000)").run(baseId);
 
     const entries = [0, 1, 2].map((i) => ({ idx: i, source: `base entry ${i} Zephyr` }));
     await callPost({ id, entries, baseTaskId: baseId });
@@ -454,8 +457,15 @@ describe('async task import (POST /tasks)', () => {
     const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
     expect(reused).toBe(3);
     // 复用行须带原文（检查翻译/导出按原文展示，否则原文为空）
-    const reusedRow0 = db.prepare("SELECT source FROM ledger WHERE task_id=? AND idx=0").get(id);
+    const reusedRow0 = db.prepare("SELECT source, node_id, attempts, duration_ms FROM ledger WHERE task_id=? AND idx=0").get(id);
     expect(reusedRow0.source).toBe('base entry 0 Zephyr');
+    // 原词条状态透传：翻译节点/次数/耗时与历史版本一并继承
+    expect(reusedRow0.node_id).toBe('bing');
+    expect(reusedRow0.attempts).toBe(2);
+    expect(reusedRow0.duration_ms).toBe(1234);
+    const copiedVers = db.prepare('SELECT target, node_id, selected FROM entry_versions WHERE task_id=? AND idx=0').all(id);
+    expect(copiedVers.length).toBe(1);
+    expect(copiedVers[0].node_id).toBe('bing');
     // 重译标记透传：retranslate/retranslated 与基任务一致，无标记条目保持 0
     const r0 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=0').get(id);
     expect(r0.retranslate).toBe(1);
@@ -466,6 +476,13 @@ describe('async task import (POST /tasks)', () => {
     const r2 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=2').get(id);
     expect(r2.retranslate).toBe(0);
     expect(r2.retranslated).toBe(0);
+    // 重译标记端点给复用词条补 queue 行（此前无 queue 行则 UPDATE 0 行、/run 直接停止）
+    const markedHandler = handlers.get('POST /tasks/:id/retranslate-marked');
+    const markedRes = await markedHandler({ params: { id } }, fakeReply());
+    expect(markedRes.ok).toBe(true);
+    const q0 = db.prepare("SELECT status, avoid_node FROM queue WHERE task_id=? AND idx=0").get(id);
+    expect(q0?.status).toBe('pending');
+    expect(q0?.avoid_node).toBe('bing');
   });
 
   it('async glossary delete marks affected entries in the background', async () => {

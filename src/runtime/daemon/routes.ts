@@ -608,12 +608,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
     if (!cur) return { ok: false, error: 'not found' };
     if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
-    const rows = storage.db.prepare("SELECT idx, target, node_id FROM ledger WHERE task_id=? AND retranslate=1").all(id) as any[];
+    const rows = storage.db.prepare("SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND retranslate=1").all(id) as any[];
     const idxs = rows.map((r: any) => r.idx);
     if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
     for (const r of rows) {
       // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
       // 保留 source 字段，仅重置 target，避免原文丢失
+      // 复用/导入已译词条从未入队，先补 queue 行（否则 UPDATE 影响0行、/run 无 pending 可领直接停止）
+      try { storage.db.prepare("INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?, ?, ?, 'pending', NULL, 0, ?)").run(id, r.idx, r.source_hash ?? '', r.node_id ?? null); } catch {}
        storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL, avoid_node=? WHERE task_id=? AND idx=?").run(r.node_id ?? null, id, r.idx);
       // 保留原译文，仅重置重译标记；新译文成功后由 run loop 覆盖
       try { storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
@@ -1065,16 +1067,18 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       }
 
       // ---------- 增量复用（基于已有任务） ----------
-      let reusedRows: Array<{ idx: number; sourceHash: string; target?: string; retranslate?: number; retranslated?: number }> = [];
+      let reusedRows: Array<{ idx: number; sourceHash: string; target?: string; retranslate?: number; retranslated?: number; nodeId?: string | null; attempts?: number; durationMs?: number; baseIdx?: number }> = [];
       let pendingWork = work;
       const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
       if (baseTaskId && work.length) {
         try {
-          const oldRows = importDb.prepare('SELECT source_hash, target, ok, retranslate, retranslated FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
+          const oldRows = importDb.prepare('SELECT idx, source_hash, target, ok, retranslate, retranslated, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
           const oldEntries = oldRows.map((r: any) => ({ idx: 0, source: '', sourceHash: r.source_hash, target: r.ok ? r.target : undefined, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 }));
           const { matchIncremental } = await import('../../application/incremental/matcher.js');
           const res = matchIncremental(oldEntries as any, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })) as any);
-          reusedRows = res.reused.map((r: any) => ({ idx: r.idx, sourceHash: r.sourceHash, target: r.target, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 }));
+          const oldByHash = new Map<string, any>();
+          for (const r of oldRows) { if (!oldByHash.has(r.source_hash)) oldByHash.set(r.source_hash, r); }
+          reusedRows = res.reused.map((r: any) => { const o = oldByHash.get(r.sourceHash); return { idx: r.idx, sourceHash: r.sourceHash, target: r.target, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0, nodeId: o?.node_id ?? null, attempts: o?.attempts ?? 0, durationMs: o?.duration_ms ?? 0, baseIdx: o?.idx }; });
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
         } catch (e: any) {
@@ -1091,10 +1095,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const noTranslationWork = pendingWork.filter((e) => !e.target && isNoTranslationText(e.source));
       const noTranslationIdx = new Set(noTranslationWork.map((e) => e.idx));
       const pendingEntries = pendingWork.filter((e) => !e.target && !noTranslationIdx.has(e.idx));
-      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string; ok: number; retranslate?: number; retranslated?: number };
+      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string; ok: number; retranslate?: number; retranslated?: number; nodeId?: string | null; attempts?: number; durationMs?: number };
       const rows: LedgerRow[] = [];
       const workByIdx = new Map(work.map((e) => [e.idx, e]));
-      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: workByIdx.get(r.idx)?.source ?? null, target: r.target ?? null, channel: 'reused', ok: 1, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 });
+      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: workByIdx.get(r.idx)?.source ?? null, target: r.target ?? null, channel: 'reused', ok: 1, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0, nodeId: r.nodeId ?? null, attempts: r.attempts ?? 0, durationMs: r.durationMs ?? 0 });
       for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, channel: 'imported', ok: 1 });
       for (const e of noTranslationWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), channel: 'no-translation', ok: 1 });
       for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, channel: 'pending', ok: 0 });
@@ -1108,12 +1112,26 @@ export function registerRoutes(app: any, storage: any): RouteContext {
         const batch = rows.slice(i, i + IMPORT_BATCH);
         runInTransaction(() => {
           for (const r of batch) {
-            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, null, 0, r.ok, null, 0, now, r.retranslate ?? 0, r.retranslated ?? 0);
+            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, r.nodeId ?? null, r.attempts ?? 0, r.ok, null, r.durationMs ?? 0, now, r.retranslate ?? 0, r.retranslated ?? 0);
             if (r.channel === 'pending') queueStmt.run(id, r.idx, r.sourceHash, 'pending', null, 0, null);
           }
         });
         broadcastImportProgress(id, 'ledger', Math.min(i + IMPORT_BATCH, rows.length), total);
         await yieldToLoop(); // 每批后让出事件循环，HTTP/WS 不再被同步循环占满
+      }
+
+      // 复用词条继承基任务历史版本（按 source_hash 映射的基 idx 复制，含原节点/选中标记）
+      if (baseTaskId && reusedRows.length) {
+        try {
+          const verStmt = importDb.prepare('INSERT OR IGNORE INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)');
+          runInTransaction(() => {
+            for (const r of reusedRows) {
+              if (r.baseIdx === undefined) continue;
+              const vers = importDb.prepare('SELECT target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx=?').all(baseTaskId, r.baseIdx) as any[];
+              for (const v of vers) verStmt.run(id, r.idx, v.target, v.node_id ?? null, v.selected ?? 0, v.created_at ?? now);
+            }
+          });
+        } catch (e: any) { log.warn({ taskId: id, error: String(e?.message ?? e) }, 'copying entry versions from base task failed'); }
       }
 
       // ---------- 写 pending 文件（异步 IO，移出响应路径） ----------
