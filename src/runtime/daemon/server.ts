@@ -4,7 +4,7 @@
 
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
-import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
+import { mkdirSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
@@ -100,10 +100,10 @@ export async function buildServer(dbPath: string) {
   });
   app.get('/health', async () => ({ ok: true }));
   const pathMod = await import('node:path');
-  const fs = await import('node:fs');
+  const { readFile } = await import('node:fs/promises');
   const serveWeb = async (_req: import('fastify').FastifyRequest, reply: import('fastify').FastifyReply) => {
     for (const p of ['web/index.html', 'dist-web/index.html']) {
-      try { const html = fs.readFileSync(p, 'utf8'); reply.type('text/html').send(html); return; } catch { /* try next */ }
+      try { const html = await readFile(p, 'utf8'); reply.type('text/html').send(html); return; } catch { /* try next */ }
     }
     reply.code(404).send({ error: 'web app not found' });
   };
@@ -120,7 +120,7 @@ export async function buildServer(dbPath: string) {
       return;
     }
     try {
-      const data = fs.readFileSync(fp);
+      const data = await readFile(fp);
       const ext = pathMod.extname(fp).toLowerCase();
       const type = ext === '.css' ? 'text/css' : ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.json' ? 'application/json' : 'application/octet-stream';
       reply.type(type).send(data);
@@ -246,16 +246,18 @@ export async function buildServer(dbPath: string) {
 
   // WebSocket 实时推送：定时广播任务进度、节点健康与日志尾部
   const pushInterval = setInterval(() => {
-    try {
-      const tasks = storage.db.prepare('SELECT id, profile, status, updated_at FROM tasks').all();
-      const nodes = storage.db.prepare('SELECT id, type, enabled FROM nodes').all();
-      let logs: string[] = [];
+    void (async () => {
       try {
-        const content = readFileSync(env.LOG_PATH, 'utf8');
-        logs = content.split('\\n').slice(-20);
+        const tasks = storage.db.prepare('SELECT id, profile, status, updated_at FROM tasks').all();
+        const nodes = storage.db.prepare('SELECT id, type, enabled FROM nodes').all();
+        let logs: string[] = [];
+        try {
+          const content = await readFile(env.LOG_PATH, 'utf8');
+          logs = content.split('\\n').slice(-20);
+        } catch {}
+        broadcast({ type: 'progress', tasks, nodes, logs, ts: Date.now() });
       } catch {}
-      broadcast({ type: 'progress', tasks, nodes, logs, ts: Date.now() });
-    } catch {}
+    })();
   }, 3000);
 
   app.addHook('onClose', async () => { clearInterval(pushInterval); clearInterval(cleanupInterval); clearInterval(tokenCleanup); storage.close(); });
