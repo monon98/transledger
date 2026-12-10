@@ -1,11 +1,11 @@
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 const routes = ['tasks','terms','review','retranslate','artifacts','nodes','proxy','logs','audit'];
-let termScopeFilter = 'all';
+let termScopeFilter = 'global';
 const PAGE_SIZE = 10;
 const pageState = { tasks:1, terms:1, review:1, retranslate:1, nodes:1, subs:1, cand:1, full:1, artifacts:1, logs:1 };
 const pageSizes = { terms: 10, review: 10, retranslate: 10 };
 function pageSizeFor(key) { const v = parseInt(pageSizes[key], 10); return Number.isFinite(v) && v >= 1 ? Math.min(200, v) : 10; }
-let logsPageSize = 50;
+let logsPageSize = 20;
 let proxyEditing = false;
 function pager(id, total, page, onChange, size, sizeKey) {
   const ps = sizeKey ? pageSizeFor(sizeKey) : (size || PAGE_SIZE);
@@ -69,6 +69,7 @@ function renderRoute() {
   document.querySelectorAll('nav a').forEach(a => {
     a.classList.toggle('active', a.dataset.route === r);
   });
+  if (r !== 'logs') { try { stopLogsRealtime(); } catch (_) {} }
   if (r === 'retranslate') loadRetranslate();
   if (r === 'artifacts') loadArtifacts();
   if (r === 'logs') loadLogs();
@@ -215,24 +216,31 @@ async function loadTasks() {
     const importing = t.status === 'importing';
     const canPause = running || importing || t.status === 'pending';
     const noTr = Number(t.noTranslation ?? t.no_translation ?? 0) || 0;
+    const rtTotal = Number(t.retranslateTotal ?? 0) || 0;
+    const rtDone = Number(t.retranslateDone ?? 0) || 0;
+    const rtTodo = Math.max(0, rtTotal - rtDone);
     const progressText = (t.progress || '-')
       + (noTr > 0 ? ` <span class="status-badge status-no_translate" title="纯数字/编号等无需翻译条目">无需翻译 ${noTr}</span>` : '')
       + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
-      + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数与节点">并行 ${t.inFlight}/${t.cap}（${esc((t.activeNodes || []).join('、'))}）</span>` : '');
+      + (rtTotal > 0 ? ` <span class="status-badge status-needs_retranslate" title="需重译 ${rtTodo}，已重译 ${rtDone}/${rtTotal}">重译 ${rtDone}/${rtTotal}</span>` : '')
+      + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数（并行 ${t.inFlight}/${t.cap}）与各节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '节点：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');
     tr.innerHTML = `
       <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
+        <span><span style="font-size:11px;color:#888;">跳转：</span>
+        <button data-action="terms" data-id="${t.id}">术语管理</button>
+        <button data-action="review" data-id="${t.id}">检查翻译管理</button>
+        <button data-action="retranslate-mgmt" data-id="${t.id}">重译词条</button></span>
+        <span style="margin-left:8px;"><span style="font-size:11px;color:#888;">状态变更：</span>
         <button data-action="pause" data-id="${t.id}" ${canPause?'':'disabled'}>暂停</button>
-        <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button>
-        <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>删除</button>
+        <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button></span>
+        <span style="margin-left:8px;"><span style="font-size:11px;color:#888;">任务操作：</span>
          <button data-action="run" data-id="${t.id}" ${running||importing||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>${importing ? '导入中…' : '开始翻译'}</button>
          <button data-action="retry-failed" data-id="${t.id}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
          <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='importing'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
-         <button data-action="terms" data-id="${t.id}">术语管理</button>
          <button data-action="reterms" data-id="${t.id}" ${running||importing||t.status==='pending_delete'?'disabled':''}>术语分析</button>
-         <button data-action="review" data-id="${t.id}">检查翻译管理</button>
-         <button data-action="retranslate-mgmt" data-id="${t.id}">重译词条管理</button>
          <button data-action="export" data-id="${t.id}">下载</button>
+        <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>删除</button></span>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -241,7 +249,7 @@ async function loadTasks() {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.id;
       const action = btn.dataset.action;
-      if (action === 'terms') { location.hash = '#/terms'; termScopeFilter = id; loadGlossary(); return; }
+      if (action === 'terms') { termScopeFilter = id; pageState.terms = 1; location.hash = '#/terms'; loadGlossary(); return; }
        if (action === 'reterms') {
          btn.disabled = true;
          try {
@@ -263,10 +271,11 @@ async function loadTasks() {
        if (action === 'export') {
          const ex = await api('/tasks/' + id + '/export').catch(()=>null);
          if (ex) {
-           const blob = new Blob([JSON.stringify(ex, null, 2)], { type: 'application/json' });
-           const url = URL.createObjectURL(blob);
-           const a = document.createElement('a'); a.href = url; a.download = id + '.json'; a.click(); URL.revokeObjectURL(url);
-           showToast('已导出 ' + (Array.isArray(ex) ? ex.length : Object.keys(ex).length) + ' 条', 'ok');
+           const a = document.createElement('a');
+           a.href = '/artifacts/' + encodeURIComponent(id + '.json') + '/download';
+           a.download = id + '.json';
+           document.body.appendChild(a); a.click(); a.remove();
+           showToast('已生成产物 ' + (Array.isArray(ex) ? ex.length : Object.keys(ex).length) + ' 条', 'ok');
          }
          return;
        }
@@ -323,24 +332,10 @@ async function loadTasks() {
   });
 }
 
-let glossaryNodesLoaded = false;
-async function loadGlossaryNodes() {
-  if (glossaryNodesLoaded) return;
-  try {
-    const nodes = await api('/nodes');
-    const sel = document.getElementById('glossaryNode');
-    if (!sel) return;
-    const cur = sel.value;
-    sel.innerHTML = '<option value="">默认调度</option>' + (Array.isArray(nodes)?nodes:[]).filter(n=>n.enabled).map(n=>`<option value="${n.id}">${n.id}</option>`).join('');
-    if (cur) sel.value = cur;
-    glossaryNodesLoaded = true;
-  } catch {}
-}
 async function loadGlossary() {
-  loadGlossaryNodes();
   const sel = document.getElementById('termScopeSelect');
   const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
-  const scopeParam = termScopeFilter || 'all';
+  const scopeParam = termScopeFilter || 'global';
   const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(pageState.terms || 1), pageSize: String(pageSizeFor('terms')) });
   // 范围选项与术语页并发加载；仅服务端分页返回当前页数据，翻页不再全量拉取 glossary
   const [tasks, gRes] = await Promise.all([
@@ -348,8 +343,8 @@ async function loadGlossary() {
     api('/glossary?' + params.toString()).catch(() => null),
   ]);
   // populate options (keep current selection)，签名未变不重建 DOM
-  const cur = termScopeFilter || sel.value || 'all';
-  const opts = ['<option value="all">全部</option>', '<option value="global">全局</option>'];
+  const cur = termScopeFilter || sel.value || 'global';
+  const opts = ['<option value="global">全局</option>'];
   (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
   const optsHtml = opts.join('');
   if (sel.dataset.opts !== optsHtml) { sel.innerHTML = optsHtml; sel.dataset.opts = optsHtml; }
@@ -378,7 +373,6 @@ async function loadGlossary() {
         </select>
       </td>
       <td>${x.target || '-'}</td>
-      <td>${(x.task_id || '') === '' ? '全局' : ('任务 ' + x.task_id)}</td>
       <td>${x.count ?? 1}</td>
       <td>
         <button data-action="edit-target" data-term="${esc(x.term)}">译文</button>
@@ -426,7 +420,7 @@ async function loadGlossary() {
       const target = row.querySelector('td:nth-child(3)').textContent.trim();
       const targetVal = target === '-' ? null : target;
       const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
-      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: targetVal, taskId }) }).catch(()=>{});
+      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) }).catch(()=>{});
       showToast('类型已更新', 'ok');
     });
   });
@@ -449,12 +443,19 @@ async function loadGlossary() {
   tbody.querySelectorAll('button[data-action=translate-term]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
-      const tid = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
-      const sel = document.getElementById('glossaryNode');
-      const nodeId = (sel && sel.value) ? sel.value : null;
-      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId }) }).catch(()=>null);
+      const first = await api('/glossary/' + encodeURIComponent(term) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }).catch(()=>null);
+      if (!first || !first.ok) { showToast('翻译失败：' + (first?.error || 'unknown'), 'error'); return; }
+      const cands = Array.isArray(first.candidates) ? first.candidates : [];
+      if (!cands.length) { showToast('无可用翻译节点', 'error'); return; }
+      const list = cands.map((c, i) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated).join('\n');
+      const pick = prompt('选择翻译节点（输入序号）：\n' + list, '1');
+      if (pick === null) return;
+      const idx = parseInt(pick, 10) - 1;
+      if (!Number.isFinite(idx) || idx < 0 || idx >= cands.length) { showToast('序号无效，已取消', 'error'); return; }
+      const chosen = cands[idx];
+      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: chosen.nodeId }) }).catch(()=>null);
       if (res && res.ok) {
-        showToast('术语已翻译：' + (res.translated || ''), 'ok');
+        showToast('术语已翻译（' + chosen.nodeId + '）：' + (res.translated || chosen.translated || ''), 'ok');
       } else {
         showToast('翻译失败：' + (res?.error || 'unknown'), 'error');
       }
@@ -471,7 +472,7 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
   if (!term) { showToast('请输入术语', 'error'); return; }
   const kind = document.getElementById('newTermKind')?.value || 'candidate';
   const taskId = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
-  const r = await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId }) }).catch(()=>null);
+  const r = await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId, source: 'manual' }) }).catch(()=>null);
   if (r && r.ok) { showToast('已加入术语：' + term, 'ok'); input.value = ''; pageState.terms = 1; loadGlossary(); }
   else showToast('加入术语失败', 'error');
 });
@@ -480,15 +481,14 @@ document.getElementById('batchDeleteTermsBtn')?.addEventListener('click', async 
   const maxCount = Number(document.getElementById('batchDeleteMaxCount')?.value);
   if (!Number.isFinite(maxCount) || maxCount < 0) { showToast('频次上限无效', 'error'); return; }
   if (!confirm(`确定批量删除当前范围频次 ≤ ${maxCount} 的候选术语？此操作不可恢复。`)) return;
-  const scope = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : 'all';
+  const scope = (termScopeFilter && termScopeFilter !== 'all') ? termScopeFilter : 'global';
   const r = await api('/glossary/batch-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, maxCount }) }).catch(()=>null);
   if (r && r.ok) { showToast('已批量删除 ' + (r.deleted ?? 0) + ' 条低频术语', 'ok'); pageState.terms = 1; loadGlossary(); }
   else showToast('批量删除失败', 'error');
 });
 document.getElementById('translateAllTermsBtn').addEventListener('click', async () => {
-  const nodeId = document.getElementById('glossaryNode').value;
   const scope = (termScopeFilter && termScopeFilter !== 'all' && termScopeFilter !== 'global') ? termScopeFilter : null;
-  const r = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId, taskId: scope }) }).catch(()=>null);
+  const r = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: scope }) }).catch(()=>null);
   if (r && r.ok) showToast('一键翻译完成：成功 ' + r.okCount + ' / 失败 ' + r.failCount, 'ok');
   else showToast('一键翻译失败', 'error');
   loadGlossary();
@@ -499,22 +499,32 @@ async function loadAudit() {
   document.getElementById('auditLog').textContent = (Array.isArray(a) ? a : []).map(x => `[${new Date(x.ts).toLocaleString()}] ${x.actor} ${x.action} ${x.target || ''}`).join('\n');
 }
 
+let logsRealtimeTimer = null;
+function stopLogsRealtime() {
+  if (logsRealtimeTimer) { clearInterval(logsRealtimeTimer); logsRealtimeTimer = null; }
+}
+function logsRealtimeOn() {
+  const el = document.getElementById('logRealtime');
+  return !!(el && el.checked);
+}
 async function loadLogs() {
   const dateInput = document.getElementById('logDate');
   if (dateInput && !dateInput.value) dateInput.value = todayStr();
   const date = dateInput?.value || '';
-  const page = pageState.logs;
+  const realtime = logsRealtimeOn();
+  const page = realtime ? 1 : pageState.logs;
   const pageSize = logsPageSize;
-  const offset = (page - 1) * pageSize;
+  const offset = realtime ? 0 : (page - 1) * pageSize;
   const q = (document.getElementById('logSearch')?.value || '').trim();
   const level = document.getElementById('logLevel')?.value || 'all';
   let url = '/logs?limit=' + pageSize + '&offset=' + offset + (date ? '&date=' + encodeURIComponent(date) : '');
   if (q) url += '&q=' + encodeURIComponent(q);
   if (level && level !== 'all') url += '&level=' + encodeURIComponent(level);
+  if (realtime) url += '&tail=1';
   const data = await api(url).catch(() => ({ lines: [], total: 0 }));
   const lines = Array.isArray(data.lines) ? data.lines : (Array.isArray(data) ? data : []);
   document.getElementById('logTail').textContent = lines.join('\n');
-  pager('logsPager', (data.total ?? lines.length), page, (p) => { pageState.logs = p; loadLogs(); }, pageSize);
+  pager('logsPager', (data.total ?? lines.length), realtime ? 1 : page, (p) => { pageState.logs = p; if (!logsRealtimeOn()) loadLogs(); }, pageSize);
 }
 
 function epStatus(e) {
@@ -773,16 +783,33 @@ async function loadReview(taskId) {
   const pg = pageState.review;
   const reviewPs = pageSizeFor('review');
   const start = (pg - 1) * reviewPs;
-  filtered.slice(start, start + reviewPs).forEach(r => {
+  const pageEntries = filtered.slice(start, start + reviewPs);
+  const markBtn = document.getElementById('reviewMarkPageBtn');
+  if (markBtn) {
+    markBtn.disabled = !pageEntries.length;
+    markBtn.onclick = async () => {
+      if (!pageEntries.length) return;
+      if (!confirm('将当前分页 ' + pageEntries.length + ' 条全部置为重翻译？')) return;
+      markBtn.disabled = true;
+      try {
+        const res = await api('/ledger/batch-retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: pageEntries.map(r => ({ taskId: r.task_id, idx: r.idx })) }) });
+        showToast('已置为重翻译 ' + ((res && res.affected) ?? pageEntries.length) + ' 条', 'ok');
+      } catch (e) { showToast('批量标记失败', 'error'); }
+      loadReview(); loadRetranslate();
+    };
+  }
+  pageEntries.forEach(r => {
     const tr = document.createElement('tr');
     const st = reviewStatusOf(r);
     const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translate';
-    tr.innerHTML = `<td>${esc(r.task_id)}</td><td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
+    tr.innerHTML = `<td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
       <td>
-        <button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${(!r.retranslate && canMark)?'':'disabled'}>${canMark ? '置为重翻译' : '无需翻译'}</button>
+        <button data-action="keep-original" data-task="${r.task_id}" data-idx="${r.idx}">不翻译</button>
+        ${canMark ? `<button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${!r.retranslate ? '' : 'disabled'}>置为重翻译</button>` : ''}
         <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
+        ${st === 'no_translate' ? `<button data-action="manual-translate" data-task="${r.task_id}" data-idx="${r.idx}">翻译</button> <button data-action="manual-target" data-task="${r.task_id}" data-idx="${r.idx}">手动译文</button>` : ''}
       </td>`;
     tbody.appendChild(tr);
   });
@@ -817,8 +844,48 @@ async function loadReview(taskId) {
       loadRetranslate();
     });
   });
+  tbody.querySelectorAll('button[data-action=manual-target]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task; const idx = btn.dataset.idx;
+      const text = prompt('请输入译文');
+      if (text === null) return;
+      if (!text.trim()) { showToast('译文不能为空', 'error'); return; }
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/apply-translation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }).catch(()=>{});
+      showToast('译文已保存', 'ok'); loadReview(); loadRetranslate();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=manual-translate]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task; const idx = btn.dataset.idx;
+      btn.disabled = true; btn.textContent = '翻译中…';
+      try {
+        const r = await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/translate-candidates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const cands = (r && Array.isArray(r.candidates)) ? r.candidates : [];
+        const missing = (r && Array.isArray(r.missingNodes)) ? r.missingNodes : [];
+        if (missing.length) { showToast('未全部输出译文，缺失节点：' + missing.join('、') + '（保持原文）', 'error'); loadReview(); return; }
+        if (!cands.length) { showToast('无可用翻译候选（保持原文）', 'error'); loadReview(); return; }
+        const lines = cands.map((c, i) => (i + 1) + '. [' + c.nodeId + '] ' + c.text);
+        const pick = prompt('请选择译文（输入序号，取消则保持原文）：\n' + lines.join('\n'));
+        if (pick === null || !pick.trim()) { showToast('已取消，保持原文', 'ok'); loadReview(); return; }
+        const n = parseInt(pick, 10);
+        if (!Number.isFinite(n) || n < 1 || n > cands.length) { showToast('序号无效，保持原文', 'error'); loadReview(); return; }
+        const chosen = cands[n - 1];
+        await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/apply-translation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: chosen.text, nodeId: chosen.nodeId }) });
+        showToast('已选用 ' + chosen.nodeId + ' 译文', 'ok');
+      } catch (e) { showToast('翻译失败：' + (e && e.message ? e.message : e), 'error'); }
+      loadReview(); loadRetranslate();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=keep-original]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task; const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) }).catch(()=>{});
+      showToast('已标记为无需翻译（译文回退原文）', 'ok');
+      loadReview(); loadRetranslate();
+    });
+  });
 }
-document.getElementById('reviewLoadBtn').addEventListener('click', loadReview);
+document.getElementById('reviewLoadBtn').addEventListener('click', () => { pageState.review = 1; loadReview(); });
 document.getElementById('reviewKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') { pageState.review = 1; loadReview(); } });
 document.getElementById('reviewStatusFilter').addEventListener('change', () => { pageState.review = 1; loadReview(); });
 document.getElementById('reviewTaskSelect')?.addEventListener('change', () => { pageState.review = 1; loadReview(); });
@@ -869,7 +936,7 @@ async function loadRetranslate(taskId) {
     const statusLabel = reviewStatusZh(st);
     tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
       <td>
-        <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;" ${e.retranslate ? 'disabled' : ''}>需重译</button>
+        <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">需重译</button>
         <button data-action="keep-original" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">保持原文</button>
         <span style="font-size:11px;color:#999;" title="选择版本后自动替换当前译文并删除其他版本">选择即应用</span>
       </td>`;
@@ -915,7 +982,7 @@ async function loadRetranslate(taskId) {
     });
   });
 }
-document.getElementById('rtLoadBtn').addEventListener('click', () => loadRetranslate());
+document.getElementById('rtLoadBtn').addEventListener('click', () => { pageState.retranslate = 1; loadRetranslate(); });
 // init task select on first show
 // add rtTaskSelect change handler
 document.getElementById('rtTaskSelect').addEventListener('change', () => { pageState.retranslate = 1; loadRetranslate(); });
@@ -1316,9 +1383,9 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
 
 document.getElementById('entryConcurrencySaveBtn')?.addEventListener('click', async () => {
   const v = Number(document.getElementById('entryConcurrency')?.value);
-  if (!Number.isFinite(v) || v < 1) { showToast('全局条数必须是数字', 'error'); return; }
+  if (!Number.isFinite(v) || v < 1) { showToast('全局并发数必须是数字', 'error'); return; }
   const r = await api('/settings/entry-concurrency', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }) }).catch(() => null);
-  if (r && r.ok) showToast('全局条数已保存：' + r.value + '（下次开始翻译时生效）', 'ok'); else showToast('保存失败', 'error');
+  if (r && r.ok) showToast('全局并发数已保存：' + r.value + '（下次开始翻译时生效）', 'ok'); else showToast('保存失败', 'error');
 });
 const _artSave = document.getElementById('artifactRetentionSaveBtn');
 if (_artSave) _artSave.addEventListener('click', async () => {
@@ -1352,9 +1419,20 @@ if (_logSearch) {
 }
 const _logLevel = document.getElementById('logLevel');
 if (_logLevel) _logLevel.addEventListener('change', () => { pageState.logs = 1; loadLogs(); });
+const _logRealtime = document.getElementById('logRealtime');
+if (_logRealtime) _logRealtime.addEventListener('change', () => {
+  stopLogsRealtime();
+  if (_logRealtime.checked) {
+    pageState.logs = 1;
+    loadLogs();
+    logsRealtimeTimer = setInterval(() => { if (logsRealtimeOn()) loadLogs(); else stopLogsRealtime(); }, 3000);
+  } else {
+    loadLogs();
+  }
+});
 const _logPageSize = document.getElementById('logPageSize');
 if (_logPageSize) _logPageSize.addEventListener('change', () => {
-  logsPageSize = Number(_logPageSize.value) || 50;
+  logsPageSize = Number(_logPageSize.value) || 20;
   pageState.logs = 1;
   loadLogs();
 });

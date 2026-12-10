@@ -38,21 +38,17 @@ export function createTermService(terms: TermEntry[]): TermService {
   };
 }
 
-/** whole-word / CJK 安全包含检查。 */
+/** 原文精确包含检查（词条不转义）。 */
 function containsTerm(text: string, term: string): boolean {
-  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  try {
-    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu');
-    return re.test(text);
-  } catch {
-    return text.includes(term);
-  }
+  // 词条必须按原文精确匹配：不得转义、不得作为正则模式解释（特殊字符按字面量比对）
+  if (!text || !term) return false;
+  return text.includes(term);
 }
 
 /**
  * 术语门禁：校验翻译保留 keep 术语与 fixed 译文。
  * - 仅 fixed/keep 参与；candidate 不参与。
- * - whole-word 匹配，避免子串误判；长术语优先于其子术语。
+ * - 原文精确匹配（词条不转义）；长术语优先于其子术语。
  * - fixed 仅在 translation != term 且未被 keep 覆盖时生效。
  * @param source 源文本。
  * @param target 目标文本。

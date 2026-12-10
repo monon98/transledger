@@ -5,5 +5,6 @@ export default defineConfig({
     include: ['tests/**/*.test.ts'],
     exclude: ['tests/perf/**'],
     globals: true,
+    setupFiles: ['./tests/setup.ts'],
   },
 });

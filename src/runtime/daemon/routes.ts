@@ -1,14 +1,14 @@
+
 /**
  * 守护进程 HTTP/WebSocket 路由注册：任务、节点、术语、审计、日志、调试、鉴权、代理相关路由。
  */
 
-import Fastify from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { childLogger } from '../../infrastructure/logging/logger.js';
 const log = childLogger('daemon');
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, statSync } from 'node:fs';
 import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import { join, resolve, sep, isAbsolute } from 'node:path';
-import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import { classifyTranslationFailure, isProxyRetryable, isProviderSwitch } from '../../application/translation/failure-classifier.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
 import { GoogleInternalNode } from '../../infrastructure/nodes/free/google-internal-node.js';
@@ -24,6 +24,11 @@ import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
 import { isNoTranslationText } from '../../domain/text/special.js';
 import { createHash } from 'node:crypto';
+import { registerNodesRoutes } from './nodes-routes.js';
+import { registerLedgerRoutes } from './ledger-routes.js';
+import { registerOpsRoutes } from './ops-routes.js';
+import type { Storage } from '../../infrastructure/storage/storage.js';
+import { registerProxyRoutes } from './proxy-routes.js';
 
 export interface RouteContext {
   broadcast: (msg: any) => void;
@@ -39,7 +44,7 @@ export interface RouteContext {
  * @param storage 存储层实例。
  * @returns 路由上下文（含 broadcast）。
  */
-export function registerRoutes(app: any, storage: any): RouteContext {
+export function registerRoutes(app: FastifyInstance, storage: Storage): RouteContext {
   const wsClients = new Set<any>();
   const broadcast = (msg: any) => {
     const data = JSON.stringify(msg);
@@ -53,7 +58,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
   const setSetting = (key: string, value: string) => {
     storage.db.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').run(key, value, Date.now());
   };
-  const getRetentionDays = (storage: any, key: string, def: number) => {
+  const getRetentionDays = (storage: Storage, key: string, def: number) => {
     const v = getSetting(key);
     const n = v != null ? Number(v) : NaN;
     return Number.isFinite(n) && n > 0 ? n : def;
@@ -72,433 +77,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     return null;
   };
 
-  // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
-  const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
-  // 代理池配置一次性下发：保存只写待应用快照，下次开始翻译（/run）时统一应用到池，运行中再改保存不影响当前运行。
-  let pendingProxySettings: { refreshIntervalMs: number; autoRefresh: boolean; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number } | null = null;
-  function effectiveProxySettings() {
-    const p = pendingProxySettings;
-    return {
-      refreshIntervalMs: p?.refreshIntervalMs ?? proxyPool.refreshIntervalMs,
-      autoRefresh: p?.autoRefresh ?? proxyPool.autoRefresh,
-      pingIntervalMs: p?.pingIntervalMs ?? proxyPool.pingIntervalMs,
-      maxProxyRetries: p?.maxProxyRetries ?? proxyPool.maxProxyRetries,
-      thresholds: p?.thresholds ?? proxyPool.thresholds,
-      maxParallel: p?.maxParallel ?? proxyPool.maxParallel,
-      maxActive: p?.maxActive ?? proxyPool.maxActive,
-    };
-  }
-  function ensurePendingProxySettings() {
-    if (!pendingProxySettings) {
-      pendingProxySettings = {
-        refreshIntervalMs: proxyPool.refreshIntervalMs,
-        autoRefresh: proxyPool.autoRefresh,
-        pingIntervalMs: proxyPool.pingIntervalMs,
-        maxProxyRetries: proxyPool.maxProxyRetries,
-        thresholds: { ...proxyPool.thresholds },
-        maxParallel: proxyPool.maxParallel,
-        maxActive: proxyPool.maxActive,
-      };
-    }
-    return pendingProxySettings;
-  }
-  function applyProxySettingsSnapshot() {
-    if (!pendingProxySettings) return;
-    const p = pendingProxySettings;
-    proxyPool.refreshIntervalMs = p.refreshIntervalMs;
-    proxyPool.autoRefresh = p.autoRefresh;
-    proxyPool.pingIntervalMs = p.pingIntervalMs;
-    proxyPool.maxProxyRetries = p.maxProxyRetries;
-    proxyPool.thresholds = { ...p.thresholds };
-    proxyPool.maxParallel = p.maxParallel;
-    proxyPool.maxActive = p.maxActive;
-    proxyPool.maxActive = proxyPool.maxActive; // 触发 setter 按新上限裁剪激活池
-    pendingProxySettings = null;
-    try { saveProxy(); } catch {}
-    try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] settings applied at run start: ${JSON.stringify(p)}\n`); } catch {}
-  }
-  // 启动时从数据库恢复已保存的代理配置
-  try {
-    const enabledRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
-    if (enabledRow) proxyPool.enabled = enabledRow.value === '1';
-    const mpRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as any;
-    if (mpRow) proxyPool.maxParallel = Number(mpRow.value) || 5;
-    const maRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_active'").get() as any;
-    if (maRow) proxyPool.maxActive = Number(maRow.value) || 10;
-    const rifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='refresh_interval_ms'").get() as any;
-    if (rifRow) proxyPool.refreshIntervalMs = Number(rifRow.value) || 86400000;
-    const arRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='auto_refresh'").get() as any;
-    if (arRow) proxyPool.autoRefresh = arRow.value === '1';
-    const pifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_interval_ms'").get() as any;
-    if (pifRow) proxyPool.pingIntervalMs = Number(pifRow.value) || 600000;
-    const mprRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_proxy_retries'").get() as any;
-    if (mprRow) proxyPool.maxProxyRetries = Number(mprRow.value) || 3;
-    const pdRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_degraded_threshold'").get() as any;
-    if (pdRow) proxyPool.thresholds.pingDegraded = Number(pdRow.value) || 3;
-    const puRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_unhealthy_threshold'").get() as any;
-    if (puRow) proxyPool.thresholds.pingUnhealthy = Number(puRow.value) || 6;
-    const prRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_remove_threshold'").get() as any;
-    if (prRow) proxyPool.thresholds.pingRemove = Number(prRow.value) || 9;
-    const sfrRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='subscription_fail_remove_threshold'").get() as any;
-    if (sfrRow) proxyPool.thresholds.subscriptionFailRemove = Number(sfrRow.value) || 5;
-    const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
-    for (const r of rows) proxyPool.endpoints.push({
-      id: r.id, host: r.host, port: r.port, protocol: r.protocol,
-      healthy: !!r.healthy, latency: r.latency, lastCheck: r.last_check,
-      lastSuccessAt: r.last_success_at ?? 0, pingFailCount: r.ping_fail_count ?? 0,
-      failCount: r.fail_count, priority: r.priority ?? 100, active: !!r.active,
-      upstreamSubscription: r.upstream_subscription ?? null,
-    });
-    // 端点加载完成后重新应用上限，裁剪超限的激活节点
-    proxyPool.maxActive = proxyPool.maxActive;
-    const subs = storage.db.prepare('SELECT * FROM proxy_subscriptions').all() as any[];
-    for (const s of subs) {
-      proxyPool.addSubscription(s.url, s.id ?? undefined);
-      const sub = proxyPool.subscriptions.find(x => x.url === s.url);
-      if (sub) {
-        if (s.id) sub.id = s.id;
-        sub.failCount = s.fail_count ?? 0;
-        sub.lastRefreshAt = s.last_refresh_at ?? 0;
-        sub.lastError = s.last_error ?? null;
-        sub.status = s.status ?? 'active';
-        sub.removedAt = s.removed_at ?? null;
-      }
-    }
-    for (const e of proxyPool.endpoints) {
-      if (e.upstreamSubscription) {
-        const sub = proxyPool.subscriptions.find(x => x.url === e.upstreamSubscription || x.id === e.upstreamSubscription);
-        if (sub) e.upstreamSubscription = sub.id;
-      }
-    }
-    // 一次性迁移：旧 proxy.json → 数据库
-    try {
-      const proxyFile = join(process.cwd(), 'data', 'proxy.json');
-      if (proxyPool.endpoints.length === 0 && proxyPool.subscriptions.length === 0 && existsSync(proxyFile)) {
-        const saved = JSON.parse(readFileSync(proxyFile, 'utf8'));
-        if (saved && typeof saved === 'object') {
-          if (Array.isArray(saved.endpoints)) for (const e of saved.endpoints) proxyPool.endpoints.push(e);
-          if (Array.isArray(saved.subscriptions)) for (const u of saved.subscriptions) proxyPool.addSubscription(typeof u === 'string' ? u : (u?.url ?? String(u)));
-          else if (saved.subscriptionUrl) proxyPool.addSubscription(saved.subscriptionUrl);
-          if (saved.enabled !== undefined) proxyPool.enabled = !!saved.enabled;
-          saveProxy();
-        }
-      }
-    } catch {}
-  } catch {}
-  function saveProxy() {
-    try {
-      const db = storage.db;
-      db.exec('DELETE FROM proxy_endpoints; DELETE FROM proxy_subscriptions; DELETE FROM proxy_settings;');
-      const insEp = db.prepare('INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active,upstream_subscription,ping_fail_count,priority,last_success_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
-      for (const e of proxyPool.endpoints) insEp.run(e.id, e.host, e.port, e.protocol, e.healthy ? 1 : 0, e.latency, e.lastCheck, e.failCount, e.active ? 1 : 0, e.upstreamSubscription, e.pingFailCount, e.priority, e.lastSuccessAt);
-      const insSub = db.prepare('INSERT INTO proxy_subscriptions (id,url,fail_count,last_refresh_at,last_error,status,removed_at) VALUES (?,?,?,?,?,?,?)');
-      for (const s of proxyPool.subscriptions) insSub.run(s.id, s.url, s.failCount, s.lastRefreshAt, s.lastError, s.status, s.removedAt);
-      // settings 写有效值（待应用快照优先）：ping/refresh 定时路径也会调 saveProxy，若写回池现值会把待应用草稿冲回旧值
-      const eff = effectiveProxySettings();
-      const settings: [string,string][] = [
-        ['enabled', proxyPool.enabled ? '1' : '0'],
-        ['max_parallel', String(eff.maxParallel)],
-        ['max_active', String(eff.maxActive)],
-        ['refresh_interval_ms', String(eff.refreshIntervalMs)],
-        ['auto_refresh', eff.autoRefresh ? '1' : '0'],
-        ['ping_interval_ms', String(eff.pingIntervalMs)],
-        ['max_proxy_retries', String(eff.maxProxyRetries)],
-        ['ping_degraded_threshold', String(eff.thresholds.pingDegraded)],
-        ['ping_unhealthy_threshold', String(eff.thresholds.pingUnhealthy)],
-        ['ping_remove_threshold', String(eff.thresholds.pingRemove)],
-        ['subscription_fail_remove_threshold', String(eff.thresholds.subscriptionFailRemove)],
-      ];
-      const insSet = db.prepare("INSERT INTO proxy_settings (key,value) VALUES (?,?)");
-      for (const [k,v] of settings) insSet.run(k,v);
-    } catch {}
-  };
-  const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
-  // 备选池定时 ping（按 pingIntervalMs），仅在代理启用时执行
-  const runPingLoop = async () => {
-    if (proxyPool.enabled) {
-      try {
-        const before = proxyPool.endpoints.length;
-        await proxyPool.healthCheck();
-        for (const id of (proxyPool.removedEndpoints ?? [])) {
-          try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'endpoint_removed_ping_failed', id, 'removed', Date.now(), '{}'); } catch {}
-        }
-        if (proxyPool.removedEndpoints) proxyPool.removedEndpoints.length = 0;
-        saveProxy();
-        const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
-        const active = proxyPool.endpoints.filter(e => e.active).length;
-        proxyLog(`auto-ping: ${healthy}/${proxyPool.endpoints.length} healthy, active ${active}/${proxyPool.maxActive}`);
-      } catch (e: any) {
-        proxyLog(`auto-ping failed: ${e?.message ?? e}`);
-      }
-    }
-    setTimeout(runPingLoop, proxyPool.pingIntervalMs);
-  };
-  setTimeout(runPingLoop, proxyPool.pingIntervalMs);
-  // 订阅定时刷新（按 refreshIntervalMs），仅在代理启用时执行
-  const runRefreshLoop = async () => {
-    if (proxyPool.enabled && proxyPool.autoRefresh) {
-      try {
-        const beforeUrls = new Set(proxyPool.subscriptionUrls);
-        const beforeMeta = new Map(proxyPool.subscriptions.map((s: any) => [s.url, { failCount: s.failCount, lastError: s.lastError, lastRefreshAt: s.lastRefreshAt, status: s.status }]));
-        const n = await proxyPool.refreshAll();
-        const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
-        for (const u of removed) {
-          proxyLog(`subscription auto-removed (refresh failures): ${u}`);
-          const meta = beforeMeta.get(u) ?? {};
-          try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: (meta as any).failCount ?? null, lastError: (meta as any).lastError ?? null, lastRefreshAt: (meta as any).lastRefreshAt ?? null, status: (meta as any).status ?? null })); } catch {}
-        }
-        saveProxy();
-        proxyLog(`auto-refresh: imported ${n} (total ${proxyPool.endpoints.length}, subs ${proxyPool.subscriptions.length})`);
-      } catch (e: any) {
-        proxyLog(`auto-refresh failed: ${e?.message ?? e}`);
-      }
-    }
-    setTimeout(runRefreshLoop, proxyPool.refreshIntervalMs);
-  };
-  setTimeout(runRefreshLoop, proxyPool.refreshIntervalMs);
-  const fetchSubscription = async (url: string) => {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const text = await res.text();
-    proxyPool.addSubscription(url);
-    const sub = proxyPool.subscriptions.find((s: any) => s.url === url);
-    const n = proxyPool.importFromClashYaml(text, sub?.id ?? url);
-    saveProxy();
-    return n;
-  };
-  const sortSubs = (subs: any[]) => subs.map((s: any) => ({
-    id: s.id,
-    url: s.url,
-    endpointCount: proxyPool.endpoints.filter(e => e.upstreamSubscription === s.id || e.upstreamSubscription === s.url).length,
-    failCount: s.failCount,
-    lastRefreshAt: s.lastRefreshAt,
-    lastError: s.lastError,
-    status: s.status,
-    removedAt: s.removedAt,
-  }));
-  const sortEndpoints = () => proxyPool.endpoints.slice().sort((a: any, b: any) => {
-    if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
-    if (a.priority !== b.priority) return b.priority - a.priority;
-    const la = a.latency < 0 ? 99999 : a.latency;
-    const lb = b.latency < 0 ? 99999 : b.latency;
-    return la - lb;
-  });
-  app.get('/proxy', async () => ({
-    enabled: proxyPool.enabled,
-    maxParallel: proxyPool.maxParallel,
-    maxActive: proxyPool.maxActive,
-    refreshIntervalMs: proxyPool.refreshIntervalMs,
-    autoRefresh: effectiveProxySettings().autoRefresh,
-    pingIntervalMs: proxyPool.pingIntervalMs,
-    thresholds: proxyPool.thresholds,
-    endpoints: sortEndpoints(),
-    subscriptions: sortSubs(proxyPool.subscriptions),
-    subscriptionUrls: proxyPool.subscriptionUrls,
-  }));
-  app.post('/proxy/enabled', async (req: any) => {
-    const body = req.body as any;
-    proxyPool.enabled = !!body?.enabled;
-    saveProxy();
-    proxyLog(`proxy ${proxyPool.enabled ? 'enabled' : 'disabled'}`);
-    return { enabled: proxyPool.enabled };
-  });
-  app.post('/proxy/max-parallel', async (req: any) => {
-    const body = req.body as any;
-    const v = Number(body?.maxParallel);
-    if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxParallel' };
-    const pendingMp = ensurePendingProxySettings();
-    pendingMp.maxParallel = v;
-    saveProxy();
-    proxyLog(`proxy maxParallel saved (pending apply at next run): ${pendingMp.maxParallel}`);
-    return { ok: true, applied: false, maxParallel: pendingMp.maxParallel };
-  });
-  app.post('/proxy/max-active', async (req: any) => {
-    const body = req.body as any;
-    const v = Number(body?.maxActive);
-    if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxActive' };
-    const pendingMa = ensurePendingProxySettings();
-    pendingMa.maxActive = v;
-    saveProxy();
-    proxyLog(`proxy maxActive saved (pending apply at next run): ${pendingMa.maxActive}`);
-    return { ok: true, applied: false, maxActive: pendingMa.maxActive };
-  });
-  app.post('/proxy/import', async (req: any) => {
-    const body = req.body as any;
-    const subUrl = body?.subscriptionUrl ?? null;
-    if (subUrl) proxyPool.addSubscription(subUrl);
-    const sub = subUrl ? proxyPool.subscriptions.find((s: any) => s.url === subUrl) : null;
-    const n = proxyPool.importFromClashYaml(body?.yaml ?? '', sub?.id ?? subUrl);
-    saveProxy();
-    proxyLog(`imported ${n} endpoints from YAML (total ${proxyPool.endpoints.length})`);
-    return { imported: n, total: proxyPool.endpoints.length, subscription: subUrl ? { id: sub?.id ?? null, url: subUrl, endpointCount: proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === (sub?.id ?? subUrl)).length } : null };
-  });
-  app.post('/proxy/import-url', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
-    if (!url) return { error: 'url required' };
-    try {
-      const n = await fetchSubscription(url);
-      proxyLog(`imported ${n} endpoints from URL ${url} (total ${proxyPool.endpoints.length})`);
-      const sub = proxyPool.subscriptions.find((s: any) => s.url === url);
-      const sid = sub?.id ?? url;
-      const epCount = proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === sid || e.upstreamSubscription === url).length;
-      return { imported: n, updated: Math.max(0, epCount - n), total: proxyPool.endpoints.length, subscription: sub ? { id: sub.id, url: sub.url, endpointCount: epCount, failCount: sub.failCount, lastRefreshAt: sub.lastRefreshAt, lastError: sub.lastError, status: sub.status } : null };
-    } catch (e: any) {
-      proxyLog(`import-url failed: ${e?.message ?? e}`);
-      return { error: String(e?.message ?? e) };
-    }
-  });
-  app.post('/proxy/remove-subscription', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
-    if (!url) return { error: 'url required' };
-    const __sub = proxyPool.subscriptions.find((s: any) => s.url === url || s.id === url);
-    const __sid = __sub?.id ?? url;
-    const affectedEndpointsList = proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === __sid);
-    const affected = affectedEndpointsList.length;
-    const removeEndpoints = !!body?.removeEndpoints;
-    proxyPool.removeSubscription(__sid);
-    if (removeEndpoints) {
-      for (const e of affectedEndpointsList) proxyPool.deleteEndpoint(e.id);
-    }
-    saveProxy();
-    proxyLog(`removed subscription ${url} (affected endpoints ${affected})`);
-    try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-remove-${Date.now()}`, null, 'user', 'subscription_removed', url, 'ok', Date.now(), JSON.stringify({ affectedEndpoints: affected, removeEndpoints })); } catch {}
-    return { removedSubscription: url, affectedEndpoints: affected, removedEndpoints: removeEndpoints ? affected : 0, subscriptions: sortSubs(proxyPool.subscriptions) };
-  });
-  app.post('/proxy/refresh', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
-    try {
-      let imported = 0;
-      const beforeUrls = new Set(proxyPool.subscriptionUrls);
-      // capture subscription metadata before refresh/auto-remove (F5)
-      const beforeMeta = new Map(proxyPool.subscriptions.map((s: any) => [s.url, { failCount: s.failCount, lastError: s.lastError, lastRefreshAt: s.lastRefreshAt, status: s.status }]));
-      if (url) {
-        imported = await proxyPool.refreshSubscription(url);
-      } else {
-        if (proxyPool.subscriptions.length === 0) return { error: 'no subscription url saved' };
-        imported = await proxyPool.refreshAll();
-      }
-      const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
-      for (const u of removed) {
-        proxyLog(`subscription auto-removed (refresh failures): ${u}`);
-        const meta = beforeMeta.get(u) ?? {};
-        try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: (meta as any).failCount ?? null, lastError: (meta as any).lastError ?? null, lastRefreshAt: (meta as any).lastRefreshAt ?? null, status: (meta as any).status ?? null })) } catch {}
-      }
-      const __sub = url ? proxyPool.subscriptions.find((s: any) => s.url === url || s.id === url) : null;
-      const __sid = __sub?.id ?? url;
-      const updated = url
-        ? Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription === __sid).length - imported)
-        : Math.max(0, proxyPool.endpoints.filter((e: any) => e.upstreamSubscription !== null).length - imported);
-      saveProxy();
-      proxyLog(`refreshed ${url ?? 'all'}: imported ${imported} (total ${proxyPool.endpoints.length})`);
-      return { imported, updated, removedSubscriptions: removed, total: proxyPool.endpoints.length };
-    } catch (e: any) {
-      proxyLog(`refresh failed: ${e?.message ?? e}`);
-      return { error: String(e?.message ?? e) };
-    }
-  });
-  app.post('/proxy/refresh-subscription', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
-    if (!url) return { error: 'url required' };
-    try {
-      const beforeUrls = new Set(proxyPool.subscriptionUrls);
-      const n = await proxyPool.refreshSubscription(url);
-      const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
-      saveProxy();
-      return { url, imported: n, removed: removed.length > 0, removedSubscriptions: removed, total: proxyPool.endpoints.length };
-    } catch (e: any) {
-      return { error: String(e?.message ?? e) };
-    }
-  });
-  app.post('/proxy/settings', async (req: any) => {
-    const body = req.body as any;
-    const pending = ensurePendingProxySettings();
-    if (body?.refreshIntervalMs !== undefined) {
-      const v = Number(body.refreshIntervalMs);
-      if (!Number.isFinite(v) || v < 60000 || v > 86400000) return { error: 'invalid refreshIntervalMs' };
-      pending.refreshIntervalMs = v;
-    }
-    if (body?.autoRefresh !== undefined) {
-      pending.autoRefresh = !!body.autoRefresh;
-    }
-    if (body?.pingIntervalMs !== undefined) {
-      const v = Number(body.pingIntervalMs);
-      if (!Number.isFinite(v) || v < 10000) return { error: 'invalid pingIntervalMs' };
-      pending.pingIntervalMs = v;
-    }
-    if (body?.maxProxyRetries !== undefined) {
-      const v = Number(body.maxProxyRetries);
-      if (!Number.isFinite(v) || v < 0) return { error: 'invalid maxProxyRetries' };
-      pending.maxProxyRetries = v;
-    }
-    if (body?.thresholds && typeof body.thresholds === 'object') {
-      const t = body.thresholds;
-      if (t.pingDegraded !== undefined) pending.thresholds.pingDegraded = Number(t.pingDegraded);
-      if (t.pingUnhealthy !== undefined) pending.thresholds.pingUnhealthy = Number(t.pingUnhealthy);
-      if (t.pingRemove !== undefined) pending.thresholds.pingRemove = Number(t.pingRemove);
-      if (t.subscriptionFailRemove !== undefined) pending.thresholds.subscriptionFailRemove = Number(t.subscriptionFailRemove);
-    }
-    if (body?.maxParallel !== undefined) {
-      const v = Number(body.maxParallel);
-      if (Number.isFinite(v) && v >= 1) pending.maxParallel = v;
-    }
-    if (body?.maxActive !== undefined) {
-      const v = Number(body.maxActive);
-      if (Number.isFinite(v) && v >= 1) pending.maxActive = v;
-    }
-    saveProxy();
-    proxyLog('proxy settings saved (pending apply at next run)');
-    return { ok: true, applied: false, settings: effectiveProxySettings() };
-  });
-  app.get('/proxy/settings', async () => {
-    const eff = effectiveProxySettings();
-    return {
-      refreshIntervalMs: eff.refreshIntervalMs,
-      autoRefresh: eff.autoRefresh,
-      pingIntervalMs: eff.pingIntervalMs,
-      maxProxyRetries: eff.maxProxyRetries,
-      thresholds: eff.thresholds,
-      maxParallel: eff.maxParallel,
-      maxActive: eff.maxActive,
-      enabled: proxyPool.enabled,
-      pending: !!pendingProxySettings,
-    };
-  });
-  app.post('/proxy/health', async () => {
-    await proxyPool.healthCheck();
-    for (const id of (proxyPool.removedEndpoints ?? [])) {
-      try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'endpoint_removed_ping_failed', id, 'removed', Date.now(), '{}'); } catch {}
-    }
-    if (proxyPool.removedEndpoints) proxyPool.removedEndpoints.length = 0;
-    saveProxy();
-    const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
-    proxyLog(`health check: ${healthy}/${proxyPool.endpoints.length} healthy`);
-    return { endpoints: sortEndpoints() };
-  });
-  app.post('/proxy/delete-endpoint', async (req: any) => {
-    const body = req.body as any;
-    if (!body?.id) return { error: 'id required' };
-    proxyPool.deleteEndpoint(body.id);
-    saveProxy();
-    proxyLog(`deleted endpoint ${body.id}`);
-    return { total: proxyPool.endpoints.length };
-  });
-  app.post('/proxy/set-active', async (req: any) => {
-    const body = req.body as any;
-    if (!body?.id) return { error: 'id required' };
-    const ok = proxyPool.setActive(body.id, !!body.active);
-    if (!ok) return { error: 'active pool full (max 10)' };
-    saveProxy();
-    proxyLog(`endpoint ${body.id} active=${!!body.active}`);
-    return { ok: true };
-  });
-  app.post('/proxy/pick', async () => {
-    const ep = proxyPool.pick();
-    return { endpoint: ep ?? null };
-  });
+  const { proxyPool, applyProxySettingsSnapshot } = registerProxyRoutes({ app, storage });
 
   app.get('/ws', { websocket: true }, (socket: any, req: any) => {
     try {
@@ -525,8 +104,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       const total = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as any)?.c ?? 0;
       const done = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(t.id) as any)?.c ?? 0;
       const noTranslation = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND channel='no-translation'").get(t.id) as any)?.c ?? 0;
+      const retranslateTotal = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND (retranslate=1 OR retranslated=1)').get(t.id) as any)?.c ?? 0;
+      const retranslateDone = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND retranslated=1').get(t.id) as any)?.c ?? 0;
       const st = runStats.get(t.id);
-      return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0) } : {}) };
+      return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation, retranslateTotal, retranslateDone, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
     });
   });
 
@@ -557,6 +138,15 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     try {
       mkdirSync('data/output', { recursive: true });
       writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+      // 登记产物记录（与删除路径共用同一 artifact-${id}/${id}.json，重复下载直接覆盖更新）
+      try {
+        const stat = statSync(`data/output/${id}.json`);
+        const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+        const now = Date.now();
+        const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as any;
+        storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(`artifact-${id}`, id, taskRow?.name ?? taskRow?.display_name ?? id, `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
+      } catch {}
     } catch {}
     try {
       reply.header('Content-Type', 'application/json');
@@ -1400,23 +990,22 @@ export function registerRoutes(app: any, storage: any): RouteContext {
             try { const v = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, b.idx); if (v) isRetranslation = true; } catch {}
             let retranslate = false;
              let retranslateReason = 'none';
-            // 仅首次翻译自动标记需重译；重译轮次不再自动标记，避免死循环
-            if (!isRetranslation) {
-              try {
-                const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
-                if (rows.length > 0) {
-                  const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
-                  const { checkTermGate } = await import('../../application/term/term-service.js');
-                  const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
-                  if (!gate.ok) { retranslate = true; retranslateReason = 'term'; }
-                }
-              } catch {}
-              try {
-                const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
-                const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
-                if (checks.some(c => !c.passed)) { retranslate = true; retranslateReason = retranslateReason === 'none' ? 'qa' : 'term+qa'; }
-              } catch {}
-            }
+            // 术语门禁（含保留原文/固定译文）对重译结果同样生效：不通过则标记需重译
+            let termGateOk = true;
+            try {
+              const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
+              if (rows.length > 0) {
+                const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
+                const { checkTermGate } = await import('../../application/term/term-service.js');
+                const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
+                if (!gate.ok) { retranslate = true; retranslateReason = 'term'; termGateOk = false; }
+              }
+            } catch {}
+            try {
+              const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
+              const qaChecks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
+              if (qaChecks.some(c => !c.passed)) { retranslate = true; retranslateReason = retranslateReason === 'none' ? 'qa' : 'term+qa'; }
+            } catch {}
             if (rr.ok) storage.db.prepare("UPDATE queue SET status='done' WHERE task_id=? AND idx=?").run(id, b.idx);
             else storage.db.prepare("UPDATE queue SET status='failed', failed_source=? WHERE task_id=? AND idx=?").run(nodeId, id, b.idx);
             try {
@@ -1431,7 +1020,8 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                if (rr.ok && (rr.text ?? '').trim().length > 0) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
             // 重译自动采纳：若译文与上一版本完全相同，直接选中并跳过手动选择
             let __identicalAccepted = false;
-            if (rr.ok && isRetranslation && (rr.text ?? "").trim().length > 0) {
+            let autoNoTrans = false;
+            if (rr.ok && isRetranslation && termGateOk && !autoNoTrans && (rr.text ?? "").trim().length > 0) {
               try {
                 const prevVersions = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as any[];
                 const isIdentical = prevVersions.some((v: any) => v.target === (rr.text ?? ''));
@@ -1452,7 +1042,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
               try {
                 const { structureChecks, semanticChecks } = await import('../../application/quality/qa-gate.js');
                 const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
-                if (checks.every(c => c.passed)) {
+                if (checks.every(c => c.passed) && termGateOk && !autoNoTrans) {
                   // 自动采纳：将新版本设为 selected，删除旧版本，更新 ledger
                   const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as any;
                   if (newVer) {
@@ -1464,6 +1054,24 @@ export function registerRoutes(app: any, storage: any): RouteContext {
                 }
               } catch {}
             }
+            // 保留原文词条：重译前后版本都不含保留词 -> 自动标记无需翻译
+            try {
+              if (rr.ok && isRetranslation && !termGateOk) {
+                const grow = storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id) as any[];
+                const keepHit = grow.filter((g: any) => String(b.text).includes(String(g.term)));
+                if (keepHit.length) {
+                  const prevTargets = (storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as any[]).filter((v: any) => String(v.target ?? '') !== String(rr.text ?? '')).map((v: any) => String(v.target ?? ''));
+                  const newText = String(rr.text ?? '');
+                  const anyVersionHasKeep = keepHit.some((g: any) => prevTargets.some((t: string) => t.includes(String(g.term))) || newText.includes(String(g.term)));
+                  autoNoTrans = keepHit.length > 0 && !anyVersionHasKeep;
+                  if (!anyVersionHasKeep) {
+                    storage.db.prepare("UPDATE ledger SET target=source, channel='no-translation', ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?").run(id, b.idx);
+                    try { storage.db.prepare('DELETE FROM queue WHERE task_id=? AND idx=?').run(id, b.idx); } catch {}
+                    try { storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(id, b.idx); } catch {}
+                  }
+                }
+              }
+            } catch {}
             } catch {}
           }
           try { const done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0; const total = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total }); } catch {}
@@ -1559,6 +1167,14 @@ export function registerRoutes(app: any, storage: any): RouteContext {
           const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
           mkdirSync('data/output', { recursive: true });
           writeFileSync(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
+          try {
+            const stat = statSync(`data/output/${id}.json`);
+            const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+            const now = Date.now();
+            const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as any;
+            storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+              .run(`artifact-${id}`, id, taskRow?.name ?? taskRow?.display_name ?? id, `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
+          } catch {}
         } catch {}
         // 完成后清理进程临时文件
         try {
@@ -1586,28 +1202,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
 
   // 大文件导入：从服务器本地文件创建任务（JSON 数组或纯文本按行切分）
 
-  app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes ORDER BY priority DESC, id ASC').all());
-
-  app.post('/nodes/:id/enabled', async (req: any) => {
-    const id = sanitizeName(req.params?.id);
-    const body = req.body as any;
-    storage.db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(body?.enabled ? 1 : 0, id);
-    return { ok: true };
-  });
-
-  app.post('/nodes/:id', async (req: any) => {
-    const id = sanitizeName(req.params?.id);
-    const body = req.body as any;
-    const fields: string[] = [];
-    const vals: any[] = [];
-    if (body?.enabled !== undefined) { fields.push('enabled=?'); vals.push(body.enabled ? 1 : 0); }
-    if (body?.priority !== undefined) { fields.push('priority=?'); vals.push(body.priority); }
-    if (fields.length) {
-      vals.push(id);
-      storage.db.prepare(`UPDATE nodes SET ${fields.join(',')} WHERE id=?`).run(...vals);
-    }
-    return { ok: true };
-  });
+  registerNodesRoutes({ app, storage, sanitizeName });
 
   // 批量删除低频候选术语：仅 kind=candidate 且 count<=maxCount，按 scope（global/任务id/all）限定。
   // 注册在 /glossary/:term 之前，避免参数路由捕获 batch-delete。
@@ -1616,7 +1211,7 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const maxCount = Number(body?.maxCount ?? body?.max_count);
     if (!Number.isFinite(maxCount) || maxCount < 0) return { ok: false, error: 'maxCount 无效' };
     const scope = body?.scope ?? body?.taskId ?? body?.task_id;
-    const where: string[] = ["kind='candidate'", 'COALESCE(count,1)<=?'];
+    const where: string[] = ["kind='candidate'", 'COALESCE(count,1)<=?', "(source IS NULL OR source<>'manual')"];
     const params: any[] = [Math.floor(maxCount)];
     if (scope === 'global' || scope === '') where.push("(task_id IS NULL OR task_id='')");
     else if (scope && scope !== 'all') { where.push('task_id=?'); params.push(String(scope)); }
@@ -1634,8 +1229,11 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNorm) as any;
     const kind = body?.kind ?? g?.kind ?? 'candidate';
     const target = body?.target !== undefined ? body.target : (g?.target ?? null);
-    storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count`).run(term, kind, target, taskIdNorm, body?.retranslate ? 1 : 0, body?.count ?? 1, Date.now());
+    // 保留原文类型不保存译文（选择保留原文时删除对应译文）
+    const finalTarget = kind === 'keep' ? null : target;
+    const sourceIn = body?.source === 'manual' ? 'manual' : 'extracted';
+    storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count, source=CASE WHEN excluded.source='manual' THEN 'manual' ELSE glossary.source END`).run(term, kind, finalTarget, taskIdNorm, body?.retranslate ? 1 : 0, body?.count ?? 1, Date.now(), sourceIn);
     return { ok: true };
   });
   app.post('/glossary/:term/translate', async (req: any) => {
@@ -1697,7 +1295,33 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       adapterMap.set('bilibili', new BilibiliNode());
       adapterMap.set('local-llama', new LocalLlamaNode());
     } catch {}
-    const adapter = adapterMap.get(nodeId || 'google-free') ?? adapterMap.get('google-free');
+    const wanted = nodeId ? String(nodeId) : '';
+    if (!wanted) {
+      // 未指定节点：用全部已启用节点各译一次，收集候选供用户选择（不落库）
+      let enabledIds: string[] = [];
+      try {
+        enabledIds = (storage.db.prepare('SELECT id FROM nodes WHERE enabled=1').all() as any[]).map((x: any) => String(x.id));
+      } catch {}
+      const ordered = enabledIds.filter((id) => adapterMap.has(id));
+      const idsToTry = ordered.length ? ordered : [...adapterMap.keys()];
+      const candidates: { nodeId: string; translated: string }[] = [];
+      const seenText = new Set<string>();
+      for (const nid of idsToTry) {
+        const ad = adapterMap.get(nid);
+        if (!ad) continue;
+        try {
+          const r = await ad.translate({ text: term, targetLang: 'zh-CN' });
+          if (!r.ok) continue;
+          const txt = (r.text ?? '').trim() || term;
+          if (seenText.has(txt)) continue;
+          seenText.add(txt);
+          candidates.push({ nodeId: nid, translated: txt });
+        } catch {}
+      }
+      if (!candidates.length) return { ok: false, error: 'no enabled node' };
+      return { ok: true, needsSelection: true, candidates };
+    }
+    const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
     try {
       const r = await adapter.translate({ text: term, targetLang: 'zh-CN' });
       if (!r.ok) return { ok: false, error: r.error ?? 'translate failed' };
@@ -1707,10 +1331,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       // 若不存在任何行，则插入全局行
       const exists = storage.db.prepare('SELECT 1 FROM glossary WHERE term=? LIMIT 1').get(term);
       if (!exists) {
-        storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at) VALUES (?,?,?,?,?,?,?)`)
-          .run(term, 'fixed', translated, '', 0, 1, Date.now());
+        storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)`)
+          .run(term, 'fixed', translated, '', 0, 1, Date.now(), 'extracted');
       }
-      return { ok: true, translated };
+      return { ok: true, translated, nodeId: wanted };
     } catch (e: any) {
       return { ok: false, error: String(e?.message ?? e) };
     }
@@ -1745,12 +1369,33 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       adapterMap.set('bilibili', new BilibiliNode());
       adapterMap.set('local-llama', new LocalLlamaNode());
     } catch {}
-    const adapter = adapterMap.get(nodeId || 'google-free') ?? adapterMap.get('google-free');
+    // 一键翻译使用默认调度策略（优先级/失败率轮换选节点，失败换下一个节点），不使用专属节点
+    const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    try {
+      const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count FROM nodes').all() as any[];
+      const schedNodes = dbNodes
+        .filter((n: any) => !!n.enabled)
+        .map((n: any) => ({ id: n.id, enabled: true, maxChars: n.max_chars, maxConcurrent: 5, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10, priority: n.priority ?? 0 }));
+      sched.setNodes(schedNodes as any);
+    } catch {}
     let okCount = 0, failCount = 0;
     const results: any[] = [];
     for (const r of rows) {
       try {
-        const tr = await adapter.translate({ text: r.term, targetLang: 'zh-CN' });
+        let tr: any = null;
+        const failedSet = new Set<string>();
+        const maxAttempts = Math.max(1, adapterMap.size);
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          let pickedId = '';
+          try { pickedId = sched.pickNode({ idx: 0, kind: 'plain', text: r.term } as any, failedSet)?.id ?? ''; } catch {}
+          const ad = adapterMap.get(pickedId) ?? adapterMap.get('google-free');
+          if (!ad) break;
+          tr = await ad.translate({ text: r.term, targetLang: 'zh-CN' });
+          if (tr && tr.ok) break;
+          if (pickedId) failedSet.add(pickedId);
+          if (!pickedId) break;
+        }
+        if (!tr) tr = { ok: false, error: 'no adapter' };
         if (tr.ok) {
           const translated = (tr.text ?? '').trim() || r.term;
           storage.db.prepare(`UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=?`).run(translated, r.term, scopeNorm);
@@ -1806,10 +1451,12 @@ export function registerRoutes(app: any, storage: any): RouteContext {
     const taskId = (req.query?.taskId ?? req.body?.taskId ?? '') as string;
     try {
       const rows = taskId
-        ? storage.db.prepare('SELECT task_id, idx, source FROM ledger WHERE task_id=?').all(taskId) as any[]
-        : storage.db.prepare('SELECT task_id, idx, source FROM ledger').all() as any[];
+        ? storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger WHERE task_id=?').all(taskId) as any[]
+        : storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger').all() as any[];
       let n = 0;
       for (const r of rows) {
+        if (r.channel === 'no-translation') continue;
+        if (r.target && String(r.target).includes(term)) continue;
         if (r.source && String(r.source).includes(term)) {
           storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
           n++;
@@ -1818,238 +1465,10 @@ export function registerRoutes(app: any, storage: any): RouteContext {
       return { ok: true, affected: n };
     } catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
   });
-  app.get('/ledger', async (req: any) => {
-    const taskId = req.query?.taskId ?? req.query?.task_id;
-    try {
-      if (taskId) return storage.db.prepare('SELECT * FROM ledger WHERE task_id=? ORDER BY idx').all(taskId);
-      return storage.db.prepare('SELECT * FROM ledger ORDER BY task_id, idx LIMIT 500').all();
-    } catch { return []; }
-  });
-  app.post('/ledger/:taskId/:idx/retranslate', async (req: any) => {
-    const { taskId, idx } = req.params;
-    const body = req.body as any;
-    try {
-      if (body?.keepOriginal) {
-        // 保持原文：target=原文、通道 no-translation、ok=1，清重译标记并删除队列行（不再送翻译节点）
-        const row = storage.db.prepare('SELECT source FROM ledger WHERE task_id=? AND idx=?').get(taskId, Number(idx)) as any;
-        if (!row) return { error: 'entry not found' };
-        storage.db.prepare("UPDATE ledger SET target=source, channel='no-translation', ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?").run(taskId, Number(idx));
-        try { storage.db.prepare('DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, Number(idx)); } catch {}
-        return { ok: true, keepOriginal: true };
-      }
-      storage.db.prepare('UPDATE ledger SET retranslate=? WHERE task_id=? AND idx=?').run(body?.retranslate ? 1 : 0, taskId, Number(idx));
-      return { ok: true };
-    } catch (e: any) { return { error: String(e?.message ?? e) }; }
-  });
+  registerLedgerRoutes({ app, storage });
 
-  app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());
-  app.get('/audit/export', async (req: any, reply: any) => {
-    const rows = storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC').all() as any[];
-    const csv = ['id,ts,action,detail', ...rows.map((r: any) => `${r.id},${r.ts},"${r.action}","${String(r.detail ?? '').replace(/"/g, '""')}"`)].join('\\n');
-    reply.header('Content-Type', 'text/csv');
-    reply.header('Content-Disposition', 'attachment; filename="audit.csv"');
-    return csv;
-  });
 
-  // 产物管理路由
-  app.get('/artifacts', async (req: any) => {
-    const taskId = sanitizeName(req.query?.taskId ?? req.query?.task_id);
-    const page = Number(req.query?.page ?? 1) || 1;
-    const pageSize = Number(req.query?.pageSize ?? req.query?.page_size ?? req.query?.limit ?? 50) || 50;
-    const limit = Number(req.query?.limit ?? pageSize) || pageSize;
-    const offset = Number(req.query?.offset ?? ((page - 1) * pageSize)) || 0;
-    const now = Date.now();
-    // 仅展示 DB 已登记且未删除、未过期的产物
-    const rows = storage.db.prepare('SELECT * FROM artifacts WHERE deleted_at IS NULL AND expires_at > ?').all(now) as any[];
-    let files: any[] = rows.map((rec: any) => {
-      if (taskId && rec.task_id && sanitizeName(rec.task_id) !== taskId) return null;
-      const fp = safeOutputPath(rec.file_path ?? rec.file_name);
-      return {
-        id: sanitizeName(rec.id),
-        taskId: rec.task_id ?? null,
-        taskName: rec.task_name ?? null,
-        fileName: sanitizeName(rec.file_name),
-        sizeBytes: rec.size_bytes ?? 0,
-        targetLang: rec.target_lang ?? null,
-        createdAt: rec.created_at,
-        expiresAt: rec.expires_at,
-        downloadUrl: `/artifacts/${encodeURIComponent(sanitizeName(rec.id))}/download`,
-        deletedAt: rec.deleted_at ?? null,
-        _path: fp,
-      };
-    }).filter(Boolean) as any[];
-    if (taskId) {
-      files = files.filter(f => f.taskId === taskId || String(f.fileName).startsWith(taskId));
-    }
-    const total = files.length;
-    const paged = files.slice(offset, offset + limit).map(({ _path, ...rest }: any) => rest);
-    return { items: paged, total, page, pageSize };
-  });
-
-  app.get('/artifacts/:id', async (req: any, reply: any) => {
-    const dec = sanitizeName(decodeURIComponent(req.params.id));
-    let rec: any = null;
-    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
-    if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
-    const fileName = sanitizeName(rec.file_name ?? dec);
-    const fp = safeOutputPath(rec.file_path ?? fileName);
-    if (!fp) { reply.code(400); return { error: 'invalid path' }; }
-    const fs = await import('node:fs');
-    if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
-    const stat = fs.statSync(fp);
-    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
-    const createdAt = rec.created_at ?? stat.mtimeMs;
-    if (rec.expires_at && rec.expires_at <= Date.now()) { reply.code(410); return { error: 'expired' }; }
-    return {
-      id: sanitizeName(rec.id ?? fileName),
-      taskId: rec.task_id ?? null,
-      taskName: rec.task_name ?? null,
-      fileName,
-      sizeBytes: rec.size_bytes ?? stat.size,
-      targetLang: rec.target_lang ?? null,
-      createdAt,
-      expiresAt: rec.expires_at ?? (createdAt + retentionDays * 86400000),
-      downloadUrl: `/artifacts/${encodeURIComponent(sanitizeName(rec.id ?? fileName))}/download`,
-      deletedAt: rec.deleted_at ?? null,
-    };
-  });
-
-  app.get('/artifacts/:id/download', async (req: any, reply: any) => {
-    const dec = sanitizeName(decodeURIComponent(req.params.id));
-    let rec: any = null;
-    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
-    if (!rec || rec.deleted_at || (rec.expires_at && rec.expires_at <= Date.now())) { reply.code(404); return { error: 'not found' }; }
-    const fileName = sanitizeName(rec.file_name ?? dec);
-    const fp = safeOutputPath(rec.file_path ?? fileName);
-    if (!fp) { reply.code(400); return { error: 'invalid path' }; }
-    const fs = await import('node:fs');
-    if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
-    const buf = fs.readFileSync(fp);
-     const ext = String(fileName).toLowerCase().split('.').pop() || '';
-     const contentType = ext === 'json' ? 'application/json; charset=utf-8' : ext === 'txt' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
-     reply.header('Content-Type', contentType);
-    reply.header('Content-Disposition', `attachment; filename="${fileName}"`);
-    return buf;
-  });
-
-  app.post('/artifacts', async (req: any, reply: any) => {
-    const body = req.body as any;
-    const sourceFileName = sanitizeName(body?.sourceFileName ?? body?.source_file_name ?? body?.fileName ?? body?.filename ?? 'artifact');
-    const lang = sanitizeName(body?.lang ?? body?.suffix ?? 'zh') || 'zh';
-    const fileName = sanitizeName(body?.fileName ?? body?.file_name ?? `${sourceFileName}.${lang}`);
-    const requestedPath = body?.filePath ?? body?.file_path ?? `data/output/${fileName}`;
-    const filePath = safeOutputPath(requestedPath) ?? `data/output/${fileName}`;
-    if (!safeOutputPath(filePath)) { reply.code(400); return { error: 'invalid path' }; }
-    const taskId = body?.taskId ?? body?.task_id ?? null;
-    const taskName = body?.taskName ?? body?.task_name ?? null;
-    const targetLang = body?.targetLang ?? body?.target_lang ?? null;
-    const now = Date.now();
-    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
-    let sizeBytes = body?.sizeBytes ?? body?.size_bytes;
-    if (sizeBytes == null) {
-      try { const fs = await import('node:fs'); sizeBytes = fs.statSync(filePath).size; } catch { sizeBytes = 0; }
-    }
-    const id = sanitizeName(body?.id ?? `artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-    storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(id, taskId, taskName, fileName, filePath, body?.kind ?? 'final', targetLang, sizeBytes ?? 0, sourceFileName, now, now + retentionDays * 86400000, null);
-    return { ok: true, id, fileName, expiresAt: now + retentionDays * 86400000 };
-  });
-
-  app.delete('/artifacts/:id', async (req: any) => {
-    const dec = sanitizeName(decodeURIComponent(req.params.id));
-    let rec: any = null;
-    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as any; } catch {}
-    const fileName = rec ? sanitizeName(rec.file_name ?? dec) : dec;
-    const fp = rec ? safeOutputPath(rec.file_path ?? fileName) : safeOutputPath(fileName);
-    if (fp) {
-      const fs = await import('node:fs');
-      try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
-    }
-    try { storage.db.prepare('UPDATE artifacts SET deleted_at=? WHERE id=? OR file_name=?').run(Date.now(), dec, dec); } catch {}
-    try { storage.db.prepare('DELETE FROM artifacts WHERE id=? OR file_name=?').run(dec, dec); } catch {}
-    return { ok: true };
-  });
-
-  // 保留期设置
-  app.get('/settings/artifacts', async () => ({ retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) }));
-  app.post('/settings/artifacts', async (req: any) => {
-    const body = req.body as any;
-    const n = Number(body?.retentionDays ?? body?.retention_days);
-    if (Number.isFinite(n) && n > 0) setSetting('artifactRetentionDays', String(Math.floor(n)));
-    return { retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) };
-  });
-  app.get('/settings/entry-concurrency', async () => ({ value: getEntryConcurrency() }));
-  app.post('/settings/entry-concurrency', async (req: any) => {
-    const v = Math.max(1, Math.min(200, Math.floor(Number(req.body?.value)) || 5));
-    try { storage.db.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('entryConcurrency', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(String(v), Date.now()); } catch {}
-    return { ok: true, value: v };
-  });
-  app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
-  app.post('/settings/logs', async (req: any) => {
-    const body = req.body as any;
-    const n = Number(body?.retentionDays ?? body?.retention_days);
-    if (Number.isFinite(n) && n > 0) setSetting('logRetentionDays', String(Math.floor(n)));
-    return { retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) };
-  });
-
-  // 日志：支持 date 查询与分批
-  app.post('/logs/refresh', async () => {
-    try {
-      const fs = await import('node:fs');
-      const content = fs.readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
-      const lines = content.split('\n');
-      return { ok: true, count: lines.length };
-    } catch { return { ok: true, count: 0 }; }
-  });
-
-  app.get('/logs', async (req: any) => {
-    const date = req.query?.date;
-    const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined || req.query?.q !== undefined || req.query?.level !== undefined;
-    const limit = Number(req.query?.limit ?? 100) || 100;
-    const offset = Number(req.query?.offset ?? 0) || 0;
-    try {
-      const fs = await import('node:fs');
-      const content = fs.readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
-      let lines = content.split('\n');
-      if (date) {
-        // 纯文本行含 ISO 日期字符串；pino JSON 行只有 epoch 毫秒 time 字段——两种都匹配当日（本地时区）
-        const dayStart = new Date(`${date}T00:00:00`).getTime();
-        const dayEndDate = new Date(dayStart);
-        dayEndDate.setDate(dayEndDate.getDate() + 1);
-        const dayEnd = dayEndDate.getTime();
-        lines = lines.filter(l => {
-          if (l.includes(String(date))) return true;
-          const m = l.match(/"time":(\d{10,})/);
-          if (!m) return false;
-          const t = Number(m[1]);
-          return Number.isFinite(t) && t >= dayStart && t < dayEnd;
-        });
-      }
-      const q = req.query?.q ? String(req.query.q).toLowerCase() : '';
-      if (q) lines = lines.filter(l => l.toLowerCase().includes(q));
-      const levelRaw = req.query?.level ? String(req.query.level).toLowerCase() : '';
-      if (levelRaw && levelRaw !== 'all') {
-        // pino 级别：trace10 debug20 info30 warn40 error50 fatal60；level 参数表示最低级别（及以上）
-        const levelMap: Record<string, number> = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
-        const minLevel = levelMap[levelRaw] ?? (Number.isFinite(Number(levelRaw)) ? Number(levelRaw) : NaN);
-        if (Number.isFinite(minLevel)) {
-          lines = lines.filter(l => {
-            const m = l.match(/"level":(\d{1,3})/);
-            return !!m && Number(m[1]) >= minLevel;
-          });
-        }
-      }
-      const total = lines.length;
-      const page = lines.slice(offset, offset + limit);
-      if (!hasPaging) {
-        return lines.slice(-100);
-      }
-      return { date: date ?? null, lines: page, total, offset, limit };
-    } catch {
-      if (!hasPaging) return [];
-      return { date: date ?? null, lines: [], total: 0, offset, limit };
-    }
-  });
+  registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, setSetting, getRetentionDays, getEntryConcurrency });
 
 
 

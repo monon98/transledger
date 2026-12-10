@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS glossary (
   task_id TEXT NOT NULL DEFAULT '',
   retranslate INTEGER NOT NULL DEFAULT 0,
   count INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT 'extracted',
   created_at INTEGER NOT NULL,
   PRIMARY KEY (term, task_id)
 );
@@ -211,6 +212,8 @@ export function createStorage(dbPath: string): Storage {
   // 兼容旧库：术语表补齐归一化键与簇 ID（术语归一化/聚类）
   try { db.exec('ALTER TABLE glossary ADD COLUMN normalized_key TEXT'); } catch {}
   try { db.exec('ALTER TABLE glossary ADD COLUMN cluster_id TEXT'); } catch {}
+  // 兼容旧库：术语表补齐来源列（手动添加标记 manual，批量删除低频时跳过）
+  try { db.exec("ALTER TABLE glossary ADD COLUMN source TEXT NOT NULL DEFAULT 'extracted'"); } catch {}
   // 兼容旧库：账本补齐 retranslate 标记
   try { db.exec('ALTER TABLE ledger ADD COLUMN retranslate INTEGER NOT NULL DEFAULT 0'); } catch {}
   try { db.exec('ALTER TABLE ledger ADD COLUMN retranslated INTEGER NOT NULL DEFAULT 0'); } catch {}
