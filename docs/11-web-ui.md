@@ -26,13 +26,13 @@
 
 WebSocket/SSE：任务进度、节点健康、日志流。
 
-## 认证（env-gated，默认关闭）
+## 认证（默认开启，env-gated）
 
-- 默认 `AUTH_ENABLED` 未设置/非 `true` 时**认证关闭**，所有接口可匿名访问。
-- 启用：`AUTH_ENABLED=true`，可选 `ADMIN_USER`（默认 admin）、`ADMIN_PASS`（默认 admin）。
+- 默认（未设置 `AUTH_ENABLED`）**认证开启**；仅 `AUTH_ENABLED=false` 时关闭。
+- 关闭：`AUTH_ENABLED=false`；否则（含未设置）均开启。可选 `ADMIN_USER`（默认 admin）、`ADMIN_PASS`（默认 admin，生产务必设置强密码）。
 - 登录：`POST /auth/login` {username,password} → `{token}`；后续请求 `Authorization: Bearer <token>`。
-- 白名单路径（认证开启时仍可匿名）：`/health`、`/ui`、`/app`、`/auth/login`、`/ws`。
-- **限制/安全**：默认关闭且默认密码 admin/admin；生产环境必须设置 `AUTH_ENABLED=true` 与强密码；token 为内存随机串，进程重启失效；无多用户/权限模型。
+- 白名单路径（认证开启时仍可匿名）：`/health`、`/ui`、`/app`、`/web/*`、`/auth/login`、`/ws`。
+- **限制/安全**：默认密码 admin/admin，生产环境必须设置强密码（`ADMIN_PASS`）；token 为 32 字节随机十六进制串，进程重启失效；无多用户/权限模型。
 
 ## v4 反馈调整
 - 重译管理页展示需重译/已重译/有历史版本的词条，避免完成重译后不可见。

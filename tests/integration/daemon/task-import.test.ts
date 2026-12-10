@@ -22,6 +22,19 @@ function fakeReply() {
   return r;
 }
 
+async function loginToken(app: any): Promise<string> {
+  const res = await app.inject({ method: 'POST', url: '/auth/login', payload: { username: 'admin', password: 'admin' } });
+  expect(res.statusCode).toBe(200);
+  const body = JSON.parse(res.payload);
+  expect(body.token).toBeTruthy();
+  expect(body.token).toHaveLength(64);
+  return body.token;
+}
+
+function authHeaders(token: string) {
+  return { authorization: `Bearer ${token}` };
+}
+
 describe('async task import (POST /tasks)', () => {
   let tmpDir: string;
   let storage: ReturnType<typeof createStorage>;
@@ -545,17 +558,18 @@ describe('async task import (POST /tasks)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ts-route-'));
     const app = await buildServer(join(dir, 'route.db'));
     try {
+      const token = await loginToken(app);
       // 经真实路由手动加入一个全局低频候选术语
-      const add = await app.inject({ method: 'POST', url: '/glossary/LowRoute', payload: { kind: 'candidate' } });
+      const add = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/glossary/LowRoute', payload: { kind: 'candidate' } });
       expect(add.statusCode).toBe(200);
       expect(JSON.parse(add.payload).ok).toBe(true);
       // 批量删除全局 ≤20：应命中静态 batch-delete 路由删除 LowRoute，而不是把 batch-delete 插入为术语
-      const del = await app.inject({ method: 'POST', url: '/glossary/batch-delete', payload: { scope: 'global', maxCount: 20 } });
+      const del = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/glossary/batch-delete', payload: { scope: 'global', maxCount: 20 } });
       expect(del.statusCode).toBe(200);
       const delBody = JSON.parse(del.payload);
       expect(delBody.ok).toBe(true);
       expect(delBody.deleted).toBeGreaterThanOrEqual(1);
-      const page = await app.inject({ method: 'GET', url: '/glossary?scope=global&page=1&pageSize=10' });
+      const page = await app.inject({ headers: authHeaders(token), method: 'GET', url: '/glossary?scope=global&page=1&pageSize=10' });
       const pageBody = JSON.parse(page.payload);
       expect(pageBody.rows.map((r: any) => r.term)).not.toContain('batch-delete');
       expect(pageBody.rows.map((r: any) => r.term)).not.toContain('LowRoute');
@@ -569,33 +583,34 @@ describe('async task import (POST /tasks)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ts-proxy-oneshot-'));
     const app = await buildServer(join(dir, 'proxy.db'));
     try {
-      const save = await app.inject({ method: 'POST', url: '/proxy/settings', payload: { maxParallel: 7 } });
+      const token = await loginToken(app);
+      const save = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/proxy/settings', payload: { maxParallel: 7 } });
       expect(save.statusCode).toBe(200);
       expect(JSON.parse(save.payload).applied).toBe(false);
-      const before = JSON.parse((await app.inject({ method: 'GET', url: '/proxy/settings' })).payload);
+      const before = JSON.parse((await app.inject({ headers: authHeaders(token), method: 'GET', url: '/proxy/settings' })).payload);
       expect(before.pending).toBe(true);
       expect(before.maxParallel).toBe(7);
       // 导入一个跳过术语分析的任务（术语门禁视为完成；纯数字条目导入即标记无需翻译），再 /run 触发快照应用
       const taskId = `oneshot-task-${Date.now()}`;
-      const add = await app.inject({ method: 'POST', url: '/tasks', payload: { id: taskId, entries: [{ idx: 0, source: '12345' }], skipTermAnalysis: true } });
+      const add = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/tasks', payload: { id: taskId, entries: [{ idx: 0, source: '12345' }], skipTermAnalysis: true } });
       expect(add.statusCode).toBe(200);
       const deadline = Date.now() + 5000;
       let ready = false;
       while (Date.now() < deadline) {
-        const prog = JSON.parse((await app.inject({ method: 'GET', url: `/tasks/${taskId}/progress` })).payload);
+        const prog = JSON.parse((await app.inject({ headers: authHeaders(token), method: 'GET', url: `/tasks/${taskId}/progress` })).payload);
         if (prog?.terms?.complete) { ready = true; break; }
         await new Promise((r) => setTimeout(r, 50));
       }
       expect(ready).toBe(true);
-      const run = await app.inject({ method: 'POST', url: `/tasks/${taskId}/run`, payload: {} });
+      const run = await app.inject({ headers: authHeaders(token), method: 'POST', url: `/tasks/${taskId}/run`, payload: {} });
       expect(JSON.parse(run.payload).ok).toBe(true);
-      const after = JSON.parse((await app.inject({ method: 'GET', url: '/proxy/settings' })).payload);
+      const after = JSON.parse((await app.inject({ headers: authHeaders(token), method: 'GET', url: '/proxy/settings' })).payload);
       expect(after.pending).toBe(false);
       expect(after.maxParallel).toBe(7);
       // 等待 /run 后台 worker 跑完（纯数字条目无需翻译节点），避免 app.close 后 worker 再写已关闭的 DB
       const deadline2 = Date.now() + 5000;
       while (Date.now() < deadline2) {
-        const list = JSON.parse((await app.inject({ method: 'GET', url: '/tasks' })).payload);
+        const list = JSON.parse((await app.inject({ headers: authHeaders(token), method: 'GET', url: '/tasks' })).payload);
         const t = Array.isArray(list) ? list.find((x: any) => x.id === taskId) : null;
         if (t && (t.status === 'done' || t.status === 'failed')) break;
         await new Promise((r) => setTimeout(r, 50));
@@ -620,13 +635,14 @@ describe('async task import (POST /tasks)', () => {
     process.env.LOG_PATH = logPath;
     const app = await buildServer(join(dir, 'logfilter.db'));
     try {
-      const byQ = JSON.parse((await app.inject({ method: 'GET', url: '/logs?limit=100&q=needle' })).payload);
+      const token = await loginToken(app);
+      const byQ = JSON.parse((await app.inject({ headers: authHeaders(token), method: 'GET', url: '/logs?limit=100&q=needle' })).payload);
       const qText = (byQ.lines ?? []).join('\n');
       expect(qText).toContain('alpha needle');
       expect(qText).toContain('beta needle');
       expect(qText).toContain('plain text needle');
       expect(qText).not.toContain('gamma other');
-      const byLevel = JSON.parse((await app.inject({ method: 'GET', url: '/logs?limit=100&level=error' })).payload);
+      const byLevel = JSON.parse((await app.inject({ headers: authHeaders(token), method: 'GET', url: '/logs?limit=100&level=error' })).payload);
       const lText = (byLevel.lines ?? []).join('\n');
       expect(lText).toContain('beta needle error line');
       expect(lText).not.toContain('alpha needle');
@@ -723,17 +739,18 @@ describe('async task import (POST /tasks)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ts-logdate-'));
     const app = await buildServer(join(dir, 'logdate.db'));
     try {
+      const token = await loginToken(app);
       const taskId = `logdate-task-${Date.now()}`;
-      const add = await app.inject({ method: 'POST', url: '/tasks', payload: { id: taskId, entries: [{ idx: 0, source: 'Zephyr Quantum Leap slept' }] } });
+      const add = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/tasks', payload: { id: taskId, entries: [{ idx: 0, source: 'Zephyr Quantum Leap slept' }] } });
       expect(add.statusCode).toBe(200);
       const today = new Date().toLocaleDateString('en-CA');
       const deadline = Date.now() + 8000;
       let lines: string[] = [];
       while (Date.now() < deadline) {
         // 当天日志可能超过 500 行（端点按时间升序分页）——先取 total 再读最后一页
-        const head = await app.inject({ method: 'GET', url: `/logs?date=${today}&limit=1&offset=0` });
+        const head = await app.inject({ headers: authHeaders(token), method: 'GET', url: `/logs?date=${today}&limit=1&offset=0` });
         const total = JSON.parse(head.payload).total ?? 0;
-        const res = await app.inject({ method: 'GET', url: `/logs?date=${today}&limit=500&offset=${Math.max(0, total - 500)}` });
+        const res = await app.inject({ headers: authHeaders(token), method: 'GET', url: `/logs?date=${today}&limit=500&offset=${Math.max(0, total - 500)}` });
         const body = JSON.parse(res.payload);
         lines = Array.isArray(body.lines) ? body.lines : [];
         if (lines.some((l) => l.includes(taskId) && l.includes('task import accepted')) && lines.some((l) => l.includes(taskId) && l.includes('term extraction'))) break;
@@ -747,4 +764,22 @@ describe('async task import (POST /tasks)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15000);
+  it('auth: unauthenticated requests get 401, login issues a strong token', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-auth-'));
+    const app = await buildServer(join(dir, 'auth.db'));
+    try {
+      const noToken = await app.inject({ method: 'GET', url: '/tasks' });
+      expect(noToken.statusCode).toBe(401);
+      const badLogin = await app.inject({ method: 'POST', url: '/auth/login', payload: { username: 'admin', password: 'wrong' } });
+      expect(JSON.parse(badLogin.payload).token).toBeUndefined();
+      const token = await loginToken(app);
+      const okRes = await app.inject({ method: 'GET', url: '/tasks', headers: authHeaders(token) });
+      expect(okRes.statusCode).toBe(200);
+      const health = await app.inject({ method: 'GET', url: '/health' });
+      expect(health.statusCode).toBe(200);
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

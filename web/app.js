@@ -78,8 +78,55 @@ function renderRoute() {
 window.addEventListener('hashchange', renderRoute);
 renderRoute();
 
+let authToken = '';
+try { authToken = localStorage.getItem('authToken') || ''; } catch (_) {}
+
+async function ensureAuth() {
+  if (authToken) return authToken;
+  try {
+    const r = await fetch('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin' }),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      if (j && j.token) {
+        authToken = j.token;
+        try { localStorage.setItem('authToken', authToken); } catch (_) {}
+        return authToken;
+      }
+    }
+  } catch (_) {}
+  return '';
+}
+
+async function downloadWithAuth(url, filename) {
+  const token = authToken || await ensureAuth();
+  const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+  if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 async function api(path, opts) {
-  const r = await fetch(path, opts);
+  const o = Object.assign({}, opts || {});
+  o.headers = Object.assign({}, o.headers || {});
+  const token0 = authToken || await ensureAuth();
+  if (token0) o.headers.Authorization = 'Bearer ' + token0;
+  let r = await fetch(path, o);
+  if (r.status === 401) {
+    authToken = '';
+    try { localStorage.removeItem('authToken'); } catch (_) {}
+    const token1 = await ensureAuth();
+    if (token1) { o.headers.Authorization = 'Bearer ' + token1; r = await fetch(path, o); }
+  }
   if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
   const ct = r.headers.get('content-type') || '';
   return ct.includes('json') ? r.json() : r.text();
@@ -271,10 +318,7 @@ async function loadTasks() {
        if (action === 'export') {
          const ex = await api('/tasks/' + id + '/export').catch(()=>null);
          if (ex) {
-           const a = document.createElement('a');
-           a.href = '/artifacts/' + encodeURIComponent(id + '.json') + '/download';
-           a.download = id + '.json';
-           document.body.appendChild(a); a.click(); a.remove();
+           await downloadWithAuth('/artifacts/' + encodeURIComponent(id + '.json') + '/download', id + '.json');
            showToast('已生成产物 ' + (Array.isArray(ex) ? ex.length : Object.keys(ex).length) + ' 条', 'ok');
          }
          return;
@@ -1011,12 +1055,17 @@ async function loadArtifacts() {
     const downloadHref = a.downloadUrl || ('/artifacts/' + encodeURIComponent(a.id) + '/download');
     tr.innerHTML = `<td>${esc(a.id)}</td><td>${esc(a.taskId || '-')}</td><td>${esc(a.fileName)}</td><td>${esc(sizeText)}</td><td>${a.createdAt ? new Date(a.createdAt).toLocaleString() : '-'}</td><td>${a.expiresAt ? new Date(a.expiresAt).toLocaleString() : '-'}</td>
       <td>
-        <a href="${downloadHref}" download="${esc(a.fileName || 'artifact')}">下载</a>
+        <button data-action="download-artifact" data-url="${esc(downloadHref)}" data-file="${esc(a.fileName || 'artifact')}">下载</button>
         <button data-action="delete-artifact" data-id="${esc(a.id)}">删除</button>
       </td>`;
     tbody.appendChild(tr);
   });
   pager('artifactsPager', (data.total ?? items.length), page, (pp) => { pageState.artifacts = pp; loadArtifacts(); });
+  tbody.querySelectorAll('button[data-action=download-artifact]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try { await downloadWithAuth(btn.dataset.url, btn.dataset.file || 'artifact'); } catch (e) { showToast('下载失败：' + (e && e.message ? e.message : e), 'error'); }
+    });
+  });
   tbody.querySelectorAll('button[data-action=delete-artifact]').forEach(btn => {
     btn.addEventListener('click', async () => {
       if (!confirm('确认删除该产物？')) return;

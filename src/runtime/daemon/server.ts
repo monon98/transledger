@@ -5,6 +5,7 @@
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
 import { logger } from '../../infrastructure/logging/logger.js';
@@ -24,11 +25,11 @@ export async function buildServer(dbPath: string) {
   log('daemon starting');
 
   const tokens = new Set<string>();
-  const authEnabled = process.env.AUTH_ENABLED === 'true';
+  const authEnabled = process.env.AUTH_ENABLED !== 'false';
   app.post('/auth/login', async (req) => {
     const body = req.body as any;
     if (body?.username === (process.env.ADMIN_USER ?? 'admin') && body?.password === (process.env.ADMIN_PASS ?? 'admin')) {
-      const t = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const t = randomBytes(32).toString('hex');
       tokens.add(t);
       return { token: t };
     }
@@ -36,9 +37,9 @@ export async function buildServer(dbPath: string) {
   });
   app.addHook('preHandler', async (req, reply) => {
     if (!authEnabled) return;
-    if (req.url === '/health' || req.url === '/ui' || req.url === '/app' || req.url === '/auth/login' || req.url === '/ws') return;
+    if (req.url === '/health' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login' || req.url === '/ws') return;
     const auth = req.headers.authorization ?? '';
-    const t = auth.replace(/^Bearer\\s+/i, '');
+    const t = auth.replace(/^Bearer\s+/i, '');
     if (!tokens.has(t)) { reply.code(401).send({ error: 'unauthorized' }); }
   });
 

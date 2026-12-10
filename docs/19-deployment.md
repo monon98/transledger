@@ -15,7 +15,7 @@
 - `PORT` daemon 端口
 - `PROXY_ENABLED=true` 启用代理池
 - `LOG_PATH` 日志路径
-- `AUTH_ENABLED=true` 启用认证（默认关闭）
+- `AUTH_ENABLED=false` 关闭认证（默认开启，未设置 `AUTH_ENABLED` 即开启）
 - `ADMIN_USER` / `ADMIN_PASS`（默认 admin/admin）
 - `DB_PATH` 数据库路径
 
