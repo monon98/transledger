@@ -247,5 +247,5 @@ export function createStorage(dbPath: string): Storage {
     const stmt = db.prepare('INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config) VALUES (?,?,?,?,?,?,?,?)');
     for (const n of DEFAULT_NODES) stmt.run(n.id, n.type, n.enabled, n.priority, n.maxChars, n.batch, n.adult, '{}');
   }
-  return { db, close: () => { try { db.exec('PRAGMA optimize'); } catch {} try { db.close(); } catch {} } };
+  return { db, close: () => { try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {} try { db.exec('PRAGMA optimize'); } catch {} try { db.close(); } catch {} } };
 }
