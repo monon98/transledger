@@ -4,10 +4,11 @@
  */
 import pino from 'pino';
 import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { env } from '../config/env.js';
 
 const logPath = env.LOG_PATH;
-try { mkdirSync('data', { recursive: true }); } catch {}
+try { mkdirSync(dirname(logPath), { recursive: true }); } catch {}
 
 export const logger = pino(
   { level: env.LOG_LEVEL, base: { pid: process.pid } },
