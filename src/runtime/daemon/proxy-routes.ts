@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import type { ProxyEndpoint, ProxyPool, ProxySubscription } from '../../application/proxy/proxy-pool.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
+import { env } from '../../infrastructure/config/env.js';
 
 export interface ProxyRouteDeps {
   app: FastifyInstance;
@@ -22,7 +23,7 @@ export interface ProxyRoutesContext {
 
 export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRoutesContext {
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
-  const proxyPool = createProxyPool(process.env.PROXY_ENABLED === 'true');
+  const proxyPool = createProxyPool(env.PROXY_ENABLED);
   // 代理池配置一次性下发：保存只写待应用快照，下次开始翻译（/run）时统一应用到池，运行中再改保存不影响当前运行。
   let pendingProxySettings: { refreshIntervalMs: number; autoRefresh: boolean; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number } | null = null;
   function effectiveProxySettings() {

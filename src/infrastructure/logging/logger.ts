@@ -4,12 +4,13 @@
  */
 import pino from 'pino';
 import { mkdirSync } from 'node:fs';
+import { env } from '../config/env.js';
 
-const logPath = process.env.LOG_PATH ?? 'data/daemon.log';
+const logPath = env.LOG_PATH;
 try { mkdirSync('data', { recursive: true }); } catch {}
 
 export const logger = pino(
-  { level: process.env.LOG_LEVEL ?? 'info', base: { pid: process.pid } },
+  { level: env.LOG_LEVEL, base: { pid: process.pid } },
   pino.multistream([
     { stream: process.stdout },
     { stream: pino.destination({ dest: logPath, sync: true, mkdir: true }) },

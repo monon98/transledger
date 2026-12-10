@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
 import { logger } from '../../infrastructure/logging/logger.js';
+import { env } from '../../infrastructure/config/env.js';
 
 /**
  * 构建并返回 Fastify 服务实例。
@@ -17,34 +18,85 @@ import { logger } from '../../infrastructure/logging/logger.js';
  */
 export async function buildServer(dbPath: string) {
   mkdirSync('data', { recursive: true });
-  const logPath = process.env.LOG_PATH ?? 'data/daemon.log';
+  const logPath = env.LOG_PATH;
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
   await app.register(websocket);
   const storage = createStorage(dbPath);
   const log = (msg: string) => { try { appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`); } catch {} };
   log('daemon starting');
 
-  const tokens = new Set<string>();
-  const authEnabled = process.env.AUTH_ENABLED !== 'false';
-  app.post('/auth/login', async (req) => {
+  // 安全：内存令牌带过期时间（默认 24h），定期清理；登录限流防暴力破解。
+  const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+  const tokens = new Map<string, number>(); // token -> expiry
+  const loginAttempts = new Map<string, { count: number; resetAt: number; blockedUntil: number }>();
+  const authEnabled = env.AUTH_ENABLED;
+  const adminUser = env.ADMIN_USER;
+  const adminPass = env.ADMIN_PASS;
+  if (authEnabled && adminUser === 'admin' && adminPass === 'admin') {
+    logger.warn('AUTH_ENABLED with default admin credentials; set ADMIN_USER/ADMIN_PASS in production');
+  }
+
+  const clientIp = (req: import('fastify').FastifyRequest): string => {
+    const xf = req.headers['x-forwarded-for'];
+    if (typeof xf === 'string' && xf) return (xf.split(',')[0] ?? '').trim() || 'unknown';
+    return req.ip || req.socket?.remoteAddress || 'unknown';
+  };
+
+  app.post('/auth/login', async (req, reply) => {
+    const ip = clientIp(req);
+    const now = Date.now();
+    const st = loginAttempts.get(ip) ?? { count: 0, resetAt: now + 15 * 60 * 1000, blockedUntil: 0 };
+    if (now > st.resetAt) { st.count = 0; st.resetAt = now + 15 * 60 * 1000; }
+    if (st.blockedUntil > now) { reply.code(429).send({ error: 'too many attempts' }); return; }
     const body = (req.body ?? null) as { username?: unknown; password?: unknown } | null;
-    if (body?.username === (process.env.ADMIN_USER ?? 'admin') && body?.password === (process.env.ADMIN_PASS ?? 'admin')) {
+    if (body?.username === adminUser && body?.password === adminPass) {
+      st.count = 0;
+      loginAttempts.set(ip, st);
       const t = randomBytes(32).toString('hex');
-      tokens.add(t);
-      return { token: t };
+      tokens.set(t, now + TOKEN_TTL_MS);
+      return { token: t, expiresAt: now + TOKEN_TTL_MS };
     }
-    return { error: 'invalid credentials' };
+    st.count += 1;
+    if (st.count >= 10) st.blockedUntil = now + 15 * 60 * 1000;
+    loginAttempts.set(ip, st);
+    reply.code(401).send({ error: 'invalid credentials' });
   });
+
+  // 定期清理过期令牌与限流记录
+  const tokenCleanup = setInterval(() => {
+    const now = Date.now();
+    for (const [t, exp] of tokens) if (exp <= now) tokens.delete(t);
+    for (const [ip, st] of loginAttempts) if (st.resetAt <= now && st.blockedUntil <= now) loginAttempts.delete(ip);
+  }, 60 * 1000);
+
   app.addHook('preHandler', async (req, reply) => {
     if (!authEnabled) return;
-    if (req.url === '/health' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login' || req.url === '/ws') return;
+    if (req.url === '/health' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login') return;
+    if (req.url === '/ws') return; // websocket 在 handler 内校验 token
     const auth = req.headers.authorization ?? '';
     const t = auth.replace(/^Bearer\s+/i, '');
-    if (!tokens.has(t)) { reply.code(401).send({ error: 'unauthorized' }); }
+    const exp = tokens.get(t);
+    if (!exp || exp <= Date.now()) { if (exp) tokens.delete(t); reply.code(401).send({ error: 'unauthorized' }); }
   });
 
   app.addHook('onResponse', async (req, reply) => {
     logger.debug({ method: req.method, url: req.url, status: reply.statusCode }, 'http');
+  });
+
+  // 安全响应头（不依赖外部插件）
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  });
+
+  // 统一错误处理：避免泄露内部堆栈
+  app.setErrorHandler(async (err, req, reply) => {
+    const status = (err as { statusCode?: number })?.statusCode ?? 500;
+    logger.error({ err, method: req.method, url: req.url }, 'request error');
+    if (reply.sent) return;
+    reply.code(status >= 400 && status < 600 ? status : 500).send({ error: status >= 500 ? 'internal server error' : (err as Error).message });
   });
   app.get('/health', async () => ({ ok: true }));
   const pathMod = await import('node:path');
@@ -166,7 +218,7 @@ export async function buildServer(dbPath: string) {
     try {
       const fsMod = await import('node:fs');
       const pathMod = await import('node:path');
-      const logPath = process.env.LOG_PATH ?? 'data/daemon.log';
+      const logPath = env.LOG_PATH;
       if (fsMod.existsSync(logPath)) {
         const st = fsMod.statSync(logPath);
         if (st.size > 10 * 1024 * 1024) {
@@ -193,24 +245,24 @@ export async function buildServer(dbPath: string) {
       const nodes = storage.db.prepare('SELECT id, type, enabled FROM nodes').all();
       let logs: string[] = [];
       try {
-        const content = readFileSync(process.env.LOG_PATH ?? 'data/daemon.log', 'utf8');
+        const content = readFileSync(env.LOG_PATH, 'utf8');
         logs = content.split('\\n').slice(-20);
       } catch {}
       broadcast({ type: 'progress', tasks, nodes, logs, ts: Date.now() });
     } catch {}
   }, 3000);
 
-  app.addHook('onClose', async () => { clearInterval(pushInterval); clearInterval(cleanupInterval); storage.close(); });
+  app.addHook('onClose', async () => { clearInterval(pushInterval); clearInterval(cleanupInterval); clearInterval(tokenCleanup); storage.close(); });
   return app;
 }
 
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop()!);
 if (isMain) {
-  const port = Number(process.env.PORT ?? 3000);
-  buildServer(process.env.DB_PATH ?? 'data/translate.sqlite').then(app => {
+  const port = env.PORT;
+  buildServer(env.DB_PATH).then(app => {
     app.listen({ port, host: '0.0.0.0' }).then(() => {
       logger.info({ port }, `daemon listening on ${port}; UI at http://localhost:${port}/ui`);
-      try { appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[${new Date().toISOString()}] daemon listening on ${port}\n`); } catch {}
+      try { appendFileSync(env.LOG_PATH, `[${new Date().toISOString()}] daemon listening on ${port}\n`); } catch {}
     });
     // 优雅停机：SIGTERM/SIGINT → 完成当前批次 → checkpoint → 退出
     const shutdown = async (signal: string) => {
@@ -220,5 +272,7 @@ if (isMain) {
     };
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));
+    process.on('unhandledRejection', (reason) => { logger.error({ reason }, 'unhandledRejection'); });
+    process.on('uncaughtException', (err) => { logger.error({ err }, 'uncaughtException'); process.exit(1); });
   });
 }

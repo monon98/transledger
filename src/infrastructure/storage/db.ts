@@ -11,8 +11,12 @@ import { DatabaseSync } from 'node:sqlite';
  */
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
+  // Best-practice pragmas for SQLite + WAL.
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
+  db.exec('PRAGMA synchronous = NORMAL');
+  db.exec('PRAGMA cache_size = -65536'); // ~64MB
+  db.exec('PRAGMA temp_store = MEMORY');
   return db;
 }

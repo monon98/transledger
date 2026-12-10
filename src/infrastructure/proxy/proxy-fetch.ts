@@ -6,6 +6,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+import { env } from '../config/env.js';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -13,7 +14,7 @@ interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'htt
 
 /** 读取代理配置（从 SQLite）。 */
 function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxParallel: number } {
-  const dbPath = process.env.DB_PATH ?? 'data/translate.sqlite';
+  const dbPath = env.DB_PATH;
   try {
     if (!existsSync(dbPath)) return { enabled: false, endpoints: [], maxParallel: 3 };
     const db = new DatabaseSync(dbPath);
@@ -71,7 +72,7 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
       ? new SocksProxyAgent(proxyUrl)
       : new HttpsProxyAgent(proxyUrl);
     const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
-    try { (await import('node:fs')).appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
+    try { (await import('node:fs')).appendFileSync(env.LOG_PATH, `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
     return fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
   }
   const cfg = loadProxyConfig();
@@ -89,7 +90,7 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
     ? new SocksProxyAgent(proxyUrl)
     : new HttpsProxyAgent(proxyUrl);
   const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
-  try { (await import('node:fs')).appendFileSync(process.env.LOG_PATH ?? 'data/daemon.log', `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
+  try { (await import('node:fs')).appendFileSync(env.LOG_PATH, `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
   try {
     return await fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
   } finally {
