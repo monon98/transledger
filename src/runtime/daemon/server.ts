@@ -5,6 +5,7 @@
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
@@ -17,7 +18,7 @@ import { env } from '../../infrastructure/config/env.js';
  * @returns Fastify 实例。
  */
 export async function buildServer(dbPath: string) {
-  mkdirSync('data', { recursive: true });
+  mkdirSync(dirname(dbPath), { recursive: true });
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024, trustProxy: env.TRUST_PROXY });
   await app.register(websocket);
   const storage = createStorage(dbPath);
