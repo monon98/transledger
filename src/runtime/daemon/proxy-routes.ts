@@ -4,7 +4,8 @@
  */
 
 import type { FastifyInstance } from 'fastify';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { logger } from '../../infrastructure/logging/logger.js';
 import { join } from 'node:path';
 import { createProxyPool } from '../../application/proxy/proxy-pool.js';
 import type { ProxyEndpoint, ProxyPool, ProxySubscription } from '../../application/proxy/proxy-pool.js';
@@ -65,7 +66,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     proxyPool.maxActive = proxyPool.maxActive; // 触发 setter 按新上限裁剪激活池
     pendingProxySettings = null;
     try { saveProxy(); } catch {}
-    try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] settings applied at run start: ${JSON.stringify(p)}\n`); } catch {}
+    try { logger.info({ scope: 'proxy' }, `settings applied at run start: ${JSON.stringify(p)}`); } catch {}
   }
   // 启动时从数据库恢复已保存的代理配置
   try {
@@ -167,7 +168,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       for (const [k,v] of settings) insSet.run(k,v);
     } catch {}
   };
-  const proxyLog = (msg: string) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [proxy] ${msg}\n`); } catch {} };
+  const proxyLog = (msg: string) => { try { logger.info({ scope: 'proxy' }, msg); } catch {} };
   // 备选池定时 ping（按 pingIntervalMs），仅在代理启用时执行
   const runPingLoop = async () => {
     if (proxyPool.enabled) {
