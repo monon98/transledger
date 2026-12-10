@@ -275,13 +275,19 @@ if (isMain) {
       try { logger.info({ scope: 'daemon' }, `daemon listening on ${port}`); } catch {}
     });
     // 优雅停机：SIGTERM/SIGINT → 完成当前批次 → checkpoint → 退出
+    let shuttingDown = false;
     const shutdown = async (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       logger.info({ signal }, `received ${signal}, shutting down gracefully...`);
+      const forceExit = setTimeout(() => process.exit(1), 10000);
+      forceExit.unref();
       try { await app.close(); } catch {}
+      clearTimeout(forceExit);
       process.exit(0);
     };
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
-    process.on('SIGINT', () => shutdown('SIGINT'));
+    process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+    process.on('SIGINT', () => { void shutdown('SIGINT'); });
     process.on('unhandledRejection', (reason) => { logger.error({ reason }, 'unhandledRejection'); });
     process.on('uncaughtException', (err) => { logger.error({ err }, 'uncaughtException'); process.exit(1); });
   });
