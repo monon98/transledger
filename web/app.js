@@ -153,10 +153,10 @@ async function loadNodes() {
   allNodes.forEach(n => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>${n.id}</td><td>${n.type}</td>
-      <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${n.id}" data-field="enabled"/></td>
-      <td><input type="text" inputmode="numeric" value="${n.priority ?? 0}" data-id="${n.id}" data-field="priority" style="width:60px"/></td>
-      <td>${n.max_chars ?? '-'}</td>
+      <td>${esc(n.id)}</td><td>${esc(n.type)}</td>
+      <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${esc(n.id)}" data-field="enabled"/></td>
+      <td><input type="text" inputmode="numeric" value="${esc(n.priority ?? 0)}" data-id="${esc(n.id)}" data-field="priority" style="width:60px"/></td>
+      <td>${esc(n.max_chars ?? '-')}</td>
       <td>${n.batch ? '✓' : '✗'}</td>
       <td>${n.adult ? '✓' : '✗'}</td>`;
     tbody.appendChild(tr);
@@ -251,7 +251,7 @@ async function loadTasks() {
   const baseSel = document.getElementById('newTaskBase');
   if (baseSel) {
     const cur = baseSel.value;
-    baseSel.innerHTML = '<option value="">无</option>' + allTasks.map(t => `<option value="${t.id}">任务 ${t.id}</option>`).join('');
+    baseSel.innerHTML = '<option value="">无</option>' + allTasks.map(t => `<option value="${esc(t.id)}">任务 ${esc(t.id)}</option>`).join('');
     if (cur) baseSel.value = cur;
   }
   const pg = pageState.tasks;
@@ -270,24 +270,24 @@ async function loadTasks() {
       + (noTr > 0 ? ` <span class="status-badge status-no_translate" title="纯数字/编号等无需翻译条目">无需翻译 ${noTr}</span>` : '')
       + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
       + (rtTotal > 0 ? ` <span class="status-badge status-needs_retranslate" title="需重译 ${rtTodo}，已重译 ${rtDone}/${rtTotal}">重译 ${rtDone}/${rtTotal}</span>` : '')
-      + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数（并行 ${t.inFlight}/${t.cap}）与各节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '节点：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');
+      + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数（并行 ${esc(t.inFlight)}/${esc(t.cap)}）与各节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '节点：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');
     tr.innerHTML = `
       <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
         <span><span style="font-size:11px;color:#888;">跳转：</span>
-        <button data-action="terms" data-id="${t.id}">术语管理</button>
-        <button data-action="review" data-id="${t.id}">检查翻译管理</button>
-        <button data-action="retranslate-mgmt" data-id="${t.id}">重译词条</button></span>
+        <button data-action="terms" data-id="${esc(t.id)}">术语管理</button>
+        <button data-action="review" data-id="${esc(t.id)}">检查翻译管理</button>
+        <button data-action="retranslate-mgmt" data-id="${esc(t.id)}">重译词条</button></span>
         <span style="margin-left:8px;"><span style="font-size:11px;color:#888;">状态变更：</span>
-        <button data-action="pause" data-id="${t.id}" ${canPause?'':'disabled'}>暂停</button>
-        <button data-action="resume" data-id="${t.id}" ${t.status==='paused'?'':'disabled'}>继续</button></span>
+        <button data-action="pause" data-id="${esc(t.id)}" ${canPause?'':'disabled'}>暂停</button>
+        <button data-action="resume" data-id="${esc(t.id)}" ${t.status==='paused'?'':'disabled'}>继续</button></span>
         <span style="margin-left:8px;"><span style="font-size:11px;color:#888;">任务操作：</span>
-         <button data-action="run" data-id="${t.id}" ${running||importing||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>${importing ? '导入中…' : '开始翻译'}</button>
-         <button data-action="retry-failed" data-id="${t.id}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
-         <button data-action="retranslate-marked" data-id="${t.id}" ${t.status==='running'||t.status==='importing'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
-         <button data-action="reterms" data-id="${t.id}" ${running||importing||t.status==='pending_delete'?'disabled':''}>术语分析</button>
-         <button data-action="export" data-id="${t.id}">下载</button>
-        <button data-action="delete" data-id="${t.id}" ${t.status==='pending_delete'?'disabled':''}>删除</button></span>
+         <button data-action="run" data-id="${esc(t.id)}" ${running||importing||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>${importing ? '导入中…' : '开始翻译'}</button>
+         <button data-action="retry-failed" data-id="${esc(t.id)}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
+         <button data-action="retranslate-marked" data-id="${esc(t.id)}" ${t.status==='running'||t.status==='importing'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
+         <button data-action="reterms" data-id="${esc(t.id)}" ${running||importing||t.status==='pending_delete'?'disabled':''}>术语分析</button>
+         <button data-action="export" data-id="${esc(t.id)}">下载</button>
+        <button data-action="delete" data-id="${esc(t.id)}" ${t.status==='pending_delete'?'disabled':''}>删除</button></span>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -389,7 +389,7 @@ async function loadGlossary() {
   // populate options (keep current selection)，签名未变不重建 DOM
   const cur = termScopeFilter || sel.value || 'global';
   const opts = ['<option value="global">全局</option>'];
-  (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => opts.push(`<option value="${t.id}">任务 ${t.id}</option>`));
+  (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => opts.push(`<option value="${esc(t.id)}">任务 ${esc(t.id)}</option>`));
   const optsHtml = opts.join('');
   if (sel.dataset.opts !== optsHtml) { sel.innerHTML = optsHtml; sel.dataset.opts = optsHtml; }
   if (!cur) termScopeFilter = 'global';
@@ -416,8 +416,8 @@ async function loadGlossary() {
           <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
         </select>
       </td>
-      <td>${x.target || '-'}</td>
-      <td>${x.count ?? 1}</td>
+      <td>${esc(x.target || '-')}</td>
+      <td>${esc(x.count ?? 1)}</td>
       <td>
         <button data-action="edit-target" data-term="${esc(x.term)}">译文</button>
         <button data-action="translate-term" data-term="${esc(x.term)}">翻译</button>
@@ -605,7 +605,7 @@ async function loadProxy() {
     const lastRefresh = u.lastRefreshAt ? new Date(u.lastRefreshAt).toLocaleString() : '-';
     const tr = document.createElement('tr');
     tr.innerHTML = `<td style="max-width:260px;word-break:break-all;">${esc(u.url)}</td>
-      <td>${u.endpointCount ?? 0}</td><td>${activeCount}</td><td>${u.failCount ?? 0}</td><td>${lastRefresh}</td><td>${esc(u.status || 'active')}</td>
+      <td>${esc(u.endpointCount ?? 0)}</td><td>${esc(activeCount)}</td><td>${esc(u.failCount ?? 0)}</td><td>${esc(lastRefresh)}</td><td>${esc(u.status || 'active')}</td>
       <td>
         <button class="sub-refresh" data-id="${esc(subId)}" data-url="${esc(u.url)}">刷新</button>
         <button class="sub-del" data-id="${esc(subId)}" data-url="${esc(u.url)}">删除</button>
@@ -635,10 +635,10 @@ async function loadProxy() {
 
   const epRow = (e, showToggle) => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${e.id}</td><td>${e.host}</td><td>${e.port}</td><td>${e.protocol}</td><td>${epStatus(e)}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${e.latency >= 0 ? e.latency : '-'}</td><td>${e.priority ?? 0}</td><td>${e.pingFailCount ?? 0}</td><td style="max-width:180px;word-break:break-all;">${esc(e.upstreamSubscription || '-')}</td>
+    tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}</td><td>${esc(epStatus(e))}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${esc(e.latency >= 0 ? e.latency : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td style="max-width:180px;word-break:break-all;">${esc(e.upstreamSubscription || '-')}</td>
       <td>
-        ${showToggle ? `<button class="act-btn" data-id="${e.id}" data-active="${e.active}">${e.active ? '停用' : '激活'}</button>` : ''}
-        <button class="del-btn" data-id="${e.id}">删除</button>
+        ${showToggle ? `<button class="act-btn" data-id="${esc(e.id)}" data-active="${esc(e.active)}">${e.active ? '停用' : '激活'}</button>` : ''}
+        <button class="del-btn" data-id="${esc(e.id)}">删除</button>
       </td>`;
     return tr;
   };
@@ -848,12 +848,12 @@ async function loadReview(taskId) {
     const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translate';
-    tr.innerHTML = `<td>${r.idx}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
+    tr.innerHTML = `<td>${esc(r.idx)}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
       <td>
-        <button data-action="keep-original" data-task="${r.task_id}" data-idx="${r.idx}">不翻译</button>
-        ${canMark ? `<button data-action="mark" data-task="${r.task_id}" data-idx="${r.idx}" ${!r.retranslate ? '' : 'disabled'}>置为重翻译</button>` : ''}
-        <button data-action="unmark" data-task="${r.task_id}" data-idx="${r.idx}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
-        ${st === 'no_translate' ? `<button data-action="manual-translate" data-task="${r.task_id}" data-idx="${r.idx}">翻译</button> <button data-action="manual-target" data-task="${r.task_id}" data-idx="${r.idx}">手动译文</button>` : ''}
+        <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
+        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${!r.retranslate ? '' : 'disabled'}>置为重翻译</button>` : ''}
+        <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
+        ${st === 'no_translate' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button>` : ''}
       </td>`;
     tbody.appendChild(tr);
   });
@@ -965,7 +965,7 @@ async function loadRetranslate(taskId) {
     const versionsHtml = (e.versions || []).map((v, i) => {
       const selMark = v.selected ? ' ✓' : '';
       const label = esc(v.target || '-');
-      return `<div style="margin:2px 0;"><span style="font-size:11px;color:#666;">v${i + 1}</span> ${label} <button data-action="select-version" data-version="${v.id}" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">${v.selected ? '已选' : '选择'}</button></div>`;
+      return `<div style="margin:2px 0;"><span style="font-size:11px;color:#666;">v${i + 1}</span> ${label} <button data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(e.idx)}" style="font-size:11px;">${v.selected ? '已选' : '选择'}</button></div>`;
     }).join('') || '<span style="color:#999;">无历史版本</span>';
     // diff 对比：原文 vs 重译（第一个版本 vs 最新版本）
     const firstVer = (e.versions || [])[0];
@@ -978,10 +978,10 @@ async function loadRetranslate(taskId) {
          </div></details>` : '';
     const st = reviewStatusOf({ ok: !!e.currentTarget, target: e.currentTarget, retranslate: e.retranslate, retranslated: e.retranslated, failed: false, error: null });
     const statusLabel = reviewStatusZh(st);
-    tr.innerHTML = `<td>${tid}</td><td>${e.idx}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
+    tr.innerHTML = `<td>${esc(tid)}</td><td>${esc(e.idx)}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
       <td>
-        <button data-action="mark-retranslate" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">需重译</button>
-        <button data-action="keep-original" data-task="${tid}" data-idx="${e.idx}" style="font-size:11px;">保持原文</button>
+        <button data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(e.idx)}" style="font-size:11px;">需重译</button>
+        <button data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(e.idx)}" style="font-size:11px;">保持原文</button>
         <span style="font-size:11px;color:#999;" title="选择版本后自动替换当前译文并删除其他版本">选择即应用</span>
       </td>`;
     tbody.appendChild(tr);
