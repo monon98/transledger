@@ -31,6 +31,10 @@
 | [21-duckdb.md](21-duckdb.md) | DuckDB/Parquet 离线分析 |
 | [22-term-extraction.md](22-term-extraction.md) | 术语抽取流程与逻辑架构 |
 | [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) | 翻译失败处理与代理池/订阅链接增强设计 |
+| [24-ui-proxy-artifacts-v2.md](24-ui-proxy-artifacts-v2.md) | UI/代理/产物 v2 反馈处理 |
+| [25-ui-placement-status-v3.md](25-ui-placement-status-v3.md) | UI 放置调整与全局状态统一 v3 |
+| [26-v4-feedback.md](26-v4-feedback.md) | v4 反馈项处理需求 |
+| [27-session-summary-2026-12-09.md](27-session-summary-2026-12-09.md) | 会话总结：大文件导入异步化、术语门禁、代理池一次性下发、全局条数批派发、增量继承定版 |
 
 ## 模块明细
 
