@@ -213,7 +213,11 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
   };
   setTimeout(runRefreshLoop, proxyPool.refreshIntervalMs);
   const fetchSubscription = async (url: string) => {
-    const res = await fetch(url);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    let res: Response;
+    try { res = await fetch(url, { signal: controller.signal }); }
+    finally { clearTimeout(timer); }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     proxyPool.addSubscription(url);
