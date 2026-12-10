@@ -189,8 +189,8 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   // 日志：支持 date 查询与分批
   app.post('/logs/refresh', async () => {
     try {
-      const fs = await import('node:fs');
-      const content = fs.readFileSync(env.LOG_PATH, 'utf8');
+      const { readFile } = await import('node:fs/promises');
+      const content = await readFile(env.LOG_PATH, 'utf8');
       const lines = content.split('\n');
       return { ok: true, count: lines.length };
     } catch { return { ok: true, count: 0 }; }
@@ -203,8 +203,8 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const limit = Number(req.query?.limit ?? 100) || 100;
     const offset = Number(req.query?.offset ?? 0) || 0;
     try {
-      const fs = await import('node:fs');
-      const content = fs.readFileSync(env.LOG_PATH, 'utf8');
+      const { readFile } = await import('node:fs/promises');
+      const content = await readFile(env.LOG_PATH, 'utf8');
       let lines = content.split('\n');
       if (date) {
         // 纯文本行含 ISO 日期字符串；pino JSON 行只有 epoch 毫秒 time 字段——两种都匹配当日（本地时区）
