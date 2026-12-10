@@ -179,6 +179,8 @@ const DEFAULT_NODES: { id: string; type: string; enabled: number; priority: numb
 
 export function createStorage(dbPath: string): Storage {
   const db = openDb(dbPath);
+  db.exec('BEGIN');
+  try {
   db.exec(MIGRATION_SQL);
   // 兼容旧库：为 nodes 表补齐熔断相关列
   for (const col of ["circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0', 'max_concurrent INTEGER NOT NULL DEFAULT 5']) {
@@ -248,6 +250,11 @@ export function createStorage(dbPath: string): Storage {
   if (count === 0) {
     const stmt = db.prepare('INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config) VALUES (?,?,?,?,?,?,?,?)');
     for (const n of DEFAULT_NODES) stmt.run(n.id, n.type, n.enabled, n.priority, n.maxChars, n.batch, n.adult, '{}');
+  }
+  db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
   }
   return { db, close: () => { try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {} try { db.exec('PRAGMA optimize'); } catch {} try { db.close(); } catch {} } };
 }
