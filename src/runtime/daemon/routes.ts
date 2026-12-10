@@ -791,7 +791,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     }
   };
 
-  app.post('/tasks', async (req, reply) => {
+  app.post('/tasks', { schema: { body: { type: 'object', additionalProperties: true } } }, async (req, reply) => {
     const body = req.body as ImportBody | null;
     const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
     const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');

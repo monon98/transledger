@@ -41,7 +41,7 @@ export async function buildServer(dbPath: string) {
     return req.ip || req.socket?.remoteAddress || 'unknown';
   };
 
-  app.post('/auth/login', async (req, reply) => {
+  app.post('/auth/login', { schema: { body: { type: 'object', properties: { username: { type: 'string' }, password: { type: 'string' } }, additionalProperties: true } } }, async (req, reply) => {
     const ip = clientIp(req);
     const now = Date.now();
     const st = loginAttempts.get(ip) ?? { count: 0, resetAt: now + 15 * 60 * 1000, blockedUntil: 0 };
