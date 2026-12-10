@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import { childLogger } from '../../infrastructure/logging/logger.js';
 const log = childLogger('daemon');
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import { join, resolve, sep, isAbsolute } from 'node:path';
 import { classifyTranslationFailure, isProxyRetryable, isProviderSwitch } from '../../application/translation/failure-classifier.js';
@@ -108,9 +108,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       wsClients.add(socket);
       socket.send(JSON.stringify({ type: 'hello' }));
       socket.on('close', () => wsClients.delete(socket));
-      socket.on('error', (e: Error) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] error: ${errMsg(e)}\\n`); } catch {} });
+      socket.on('error', (e: Error) => { try { log.error({ scope: 'ws' }, `error: ${errMsg(e)}`); } catch {} });
     } catch (e) {
-      try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] handler error: ${errMsg(e)}\\n`); } catch {}
+      try { log.error({ scope: 'ws' }, `handler error: ${errMsg(e)}`); } catch {}
     }
   });
 
