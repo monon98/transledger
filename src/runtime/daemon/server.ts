@@ -112,11 +112,17 @@ export async function buildServer(dbPath: string) {
   // 静态资源：/web/* -> web/ 目录
   app.get('/web/*', async (req, reply) => {
     const rel = String((req.params as { '*': string })['*'] || '').replace(/\.\./g, '');
-    const fp = pathMod.join(process.cwd(), 'web', rel);
+    const webRoot = pathMod.resolve(process.cwd(), 'web');
+    const fp = pathMod.resolve(webRoot, rel);
+    // 防止路径穿越：解析后的路径必须位于 web 根目录内
+    if (fp !== webRoot && !fp.startsWith(webRoot + pathMod.sep)) {
+      reply.code(404).send({ error: 'not found' });
+      return;
+    }
     try {
       const data = fs.readFileSync(fp);
       const ext = pathMod.extname(fp).toLowerCase();
-      const type = ext === '.css' ? 'text/css' : ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : 'application/octet-stream';
+      const type = ext === '.css' ? 'text/css' : ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.json' ? 'application/json' : 'application/octet-stream';
       reply.type(type).send(data);
     } catch {
       reply.code(404).send({ error: 'not found' });
