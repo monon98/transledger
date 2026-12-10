@@ -11,7 +11,7 @@
     "watchdog": "node dist/runtime/watchdog/watchdog.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "tsc --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "cli": "tsx src/presentation/cli/run.ts",
     "merge": "tsx src/presentation/cli/merge.ts"  },
   "dependencies": {
