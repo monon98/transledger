@@ -3,13 +3,19 @@
  * 守护进程 HTTP/WebSocket 路由注册：任务、节点、术语、审计、日志、调试、鉴权、代理相关路由。
  */
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { WebSocket } from '@fastify/websocket';
 import { childLogger } from '../../infrastructure/logging/logger.js';
 const log = childLogger('daemon');
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, statSync } from 'node:fs';
 import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import { join, resolve, sep, isAbsolute } from 'node:path';
 import { classifyTranslationFailure, isProxyRetryable, isProviderSwitch } from '../../application/translation/failure-classifier.js';
+import type { TranslationNode } from '../../domain/translation/node-port.js';
+import type { CandidateTerm } from '../../application/term/candidate-extractor.js';
+import type { NormalizedCandidate } from '../../application/term/term-normalizer.js';
+import type { IncrementalEntry } from '../../application/incremental/matcher.js';
+import type { TermEntry } from '../../application/term/term-service.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
 import { GoogleInternalNode } from '../../infrastructure/nodes/free/google-internal-node.js';
 import { AlibabaNode } from '../../infrastructure/nodes/free/alibaba-node.js';
@@ -30,8 +36,23 @@ import { registerOpsRoutes } from './ops-routes.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import { registerProxyRoutes } from './proxy-routes.js';
 
+type Row = Record<string, unknown>;
+type SqlVal = string | number | bigint | null | Uint8Array;
+type NormalizedCandidateLike = { term: string; count: number; kind: string; normalizedKey: string };
+type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown };
+type CheckpointData = { stage?: unknown; terms?: unknown; termsError?: unknown; termSkipped?: unknown; done?: unknown; total?: unknown; [k: string]: unknown };
+type IncrementalOldRow = { source_hash?: unknown; target?: unknown; ok?: unknown; retranslate?: unknown; retranslated?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
+type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
+type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
+type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
+type GlossaryGateRow = { term?: unknown; kind?: unknown; target?: unknown };
+type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown };
+type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; channel?: unknown };
+type GlossaryListRow = { term: string; kind?: unknown; target?: unknown; task_id?: unknown; count?: number; [k: string]: unknown };
+
 export interface RouteContext {
-  broadcast: (msg: any) => void;
+  broadcast: (msg: unknown) => void;
   /** 当前正在异步导入的任务 id 集合（POST /tasks 快速返回后后台仍在导入）。 */
   importingTasks: Set<string>;
   /** 等待某任务的异步导入结束；未在导入时立即解析（测试/优雅关闭用）。 */
@@ -45,14 +66,14 @@ export interface RouteContext {
  * @returns 路由上下文（含 broadcast）。
  */
 export function registerRoutes(app: FastifyInstance, storage: Storage): RouteContext {
-  const wsClients = new Set<any>();
-  const broadcast = (msg: any) => {
+  const wsClients = new Set<WebSocket>();
+  const broadcast = (msg: unknown) => {
     const data = JSON.stringify(msg);
     for (const s of wsClients) { try { s.send(data); } catch {} }
   };
   const getSetting = (key: string): string | null => {
-    try { const r = storage.db.prepare('SELECT value FROM app_settings WHERE key=?').get(key) as any; if (r?.value != null) return String(r.value); } catch {}
-    try { const r = storage.db.prepare("SELECT value FROM proxy_settings WHERE key=?").get(key) as any; if (r?.value != null) return String(r.value); } catch {}
+    try { const r = storage.db.prepare('SELECT value FROM app_settings WHERE key=?').get(key) as unknown as { value?: unknown } | undefined; if (r?.value != null) return String(r.value); } catch {}
+    try { const r = storage.db.prepare("SELECT value FROM proxy_settings WHERE key=?").get(key) as unknown as { value?: unknown } | undefined; if (r?.value != null) return String(r.value); } catch {}
     return null;
   };
   const setSetting = (key: string, value: string) => {
@@ -64,8 +85,8 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     return Number.isFinite(n) && n > 0 ? n : def;
   };
 
-  const sanitizeName = (value: any): string => String(value ?? '').replace(/[\\/\x00-\x1f\x7f]/g, '').trim();
-  const safeOutputPath = (input: any): string | null => {
+  const sanitizeName = (value: unknown): string => String(value ?? '').replace(/[\\/\x00-\x1f\x7f]/g, '').trim();
+  const safeOutputPath = (input: unknown): string | null => {
     const base = resolve(process.cwd(), 'data/output');
     if (input == null) return null;
     let s = String(input);
@@ -77,64 +98,68 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     return null;
   };
 
+  const errMsg = (e: unknown): string => e instanceof Error ? e.message : String(e);
+  const rowCount = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
+
   const { proxyPool, applyProxySettingsSnapshot } = registerProxyRoutes({ app, storage });
 
-  app.get('/ws', { websocket: true }, (socket: any, req: any) => {
+  app.get('/ws', { websocket: true }, (socket: WebSocket) => {
     try {
       wsClients.add(socket);
       socket.send(JSON.stringify({ type: 'hello' }));
       socket.on('close', () => wsClients.delete(socket));
-      socket.on('error', (e: any) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] error: ${e?.message ?? e}\\n`); } catch {} });
-    } catch (e: any) {
-      try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] handler error: ${e?.message ?? e}\\n`); } catch {}
+      socket.on('error', (e: Error) => { try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] error: ${errMsg(e)}\\n`); } catch {} });
+    } catch (e) {
+      try { appendFileSync(join(process.cwd(), 'data', 'daemon.log'), `[${new Date().toISOString()}] [ws] handler error: ${errMsg(e)}\\n`); } catch {}
     }
   });
 
-  app.get('/tasks', async (req: any) => {
+  app.get('/tasks', async (req: FastifyRequest<{ Querystring: { excludePendingDelete?: string; status?: string } }>) => {
     const excludePendingDelete = req.query?.excludePendingDelete === 'true' || req.query?.excludePendingDelete === '1';
     const status = req.query?.status;
     let sql = 'SELECT * FROM tasks';
-    const params: any[] = [];
+    const params: SqlVal[] = [];
     const conds: string[] = [];
     if (excludePendingDelete) conds.push("status <> 'pending_delete'");
     if (status) { conds.push('status = ?'); params.push(status); }
     if (conds.length) sql += ' WHERE ' + conds.join(' AND ');
-    const tasks = storage.db.prepare(sql).all(...params) as any[];
-    return tasks.map((t: any) => {
-      const total = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as any)?.c ?? 0;
-      const done = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(t.id) as any)?.c ?? 0;
-      const noTranslation = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND channel='no-translation'").get(t.id) as any)?.c ?? 0;
-      const retranslateTotal = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND (retranslate=1 OR retranslated=1)').get(t.id) as any)?.c ?? 0;
-      const retranslateDone = (storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND retranslated=1').get(t.id) as any)?.c ?? 0;
+    const tasks = storage.db.prepare(sql).all(...params) as unknown as (Row & { id: string })[];
+    return tasks.map((t) => {
+      const total = (rowCount((storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=?').get(t.id) as unknown as { c?: unknown } | undefined)?.c));
+      const done = (rowCount((storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(t.id) as unknown as { c?: unknown } | undefined)?.c));
+      const noTranslation = (rowCount((storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND channel='no-translation'").get(t.id) as unknown as { c?: unknown } | undefined)?.c));
+      const retranslateTotal = (rowCount((storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND (retranslate=1 OR retranslated=1)').get(t.id) as unknown as { c?: unknown } | undefined)?.c));
+      const retranslateDone = (rowCount((storage.db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND retranslated=1').get(t.id) as unknown as { c?: unknown } | undefined)?.c));
       const st = runStats.get(t.id);
       return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation, retranslateTotal, retranslateDone, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
     });
   });
 
   // 导出格式：{原文: 译文} 映射对象（按 idx 顺序构建，同原文后写覆盖先写；无原文的行跳过）
-  const buildExportMap = (rows: any[]): Record<string, string> => {
+  type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; ok?: unknown };
+  const buildExportMap = (rows: ExportRow[]): Record<string, string> => {
     const map: Record<string, string> = {};
     for (const r of rows) {
       if (!r.source || !r.target || !r.ok) continue;
-      map[String(r.source)] = r.target;
+      map[String(r.source)] = String(r.target);
     }
     return map;
   };
 
-  app.get('/tasks/:id/export', async (req: any, reply: any) => {
+  app.get('/tasks/:id/export', async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
     const id = sanitizeName(req.params?.id);
-    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id) as unknown as ExportRow[];
     // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target
     const resolveTarget = (idx: number, fallback: string) => {
       try {
-        const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as unknown as { target?: unknown } | undefined;
         if (sel?.target) return sel.target;
-        const latest = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        const latest = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, idx) as unknown as { target?: unknown } | undefined;
         if (latest?.target) return latest.target;
       } catch {}
       return fallback;
     };
-    const exported = buildExportMap(rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTarget(r.idx, r.target) })));
+    const exported = buildExportMap(rows.filter((r) => r.target && r.ok).map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? '')) })));
     try {
       mkdirSync('data/output', { recursive: true });
       writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
@@ -143,9 +168,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         const stat = statSync(`data/output/${id}.json`);
         const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
         const now = Date.now();
-        const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as any;
+        const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as unknown as { name?: unknown; display_name?: unknown } | undefined;
         storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(`artifact-${id}`, id, taskRow?.name ?? taskRow?.display_name ?? id, `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
+          .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
       } catch {}
     } catch {}
     try {
@@ -155,36 +180,36 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     return exported;
   });
 
-  app.get('/tasks/:id/progress', async (req: any) => {
+  app.get('/tasks/:id/progress', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     const id = sanitizeName(req.params?.id);
-    let stage = 'none', data: any = null;
-    try { const r = storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) as any; if (r) { stage = r.stage; try { data = JSON.parse(r.data); } catch {} } } catch {}
+    let stage = 'none', data: unknown = null;
+    try { const r = storage.db.prepare('SELECT stage, data FROM checkpoint WHERE task_id=?').get(id) as unknown as { stage?: unknown; data?: unknown } | undefined; if (r) { stage = String(r.stage ?? 'none'); try { data = r.data != null ? JSON.parse(String(r.data)) : null; } catch {} } } catch {}
     let done = 0, total = 0;
-    try { done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target <> ''").get(id) as any)?.c ?? 0; } catch {}
-    try { total = (storage.db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id) as any)?.c ?? 0; if (!total) total = (storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; } catch {}
+    try { done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target <> ''").get(id) as unknown as { c?: unknown } | undefined)?.c)); } catch {}
+    try { total = (rowCount((storage.db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id) as unknown as { c?: unknown } | undefined)?.c)); if (!total) total = (rowCount((storage.db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=?').get(id) as unknown as { c?: unknown } | undefined)?.c)); } catch {}
     // total = ledger entries count (entries not stored in JSON file)
     try {
-      const c = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0;
+      const c = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as unknown as { c?: unknown } | undefined)?.c));
       if (c > 0) total = c;
     } catch {}
     let noTranslation = 0;
-    try { noTranslation = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='no-translation'").get(id) as any)?.c ?? 0; } catch {}
+    try { noTranslation = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='no-translation'").get(id) as unknown as { c?: unknown } | undefined)?.c)); } catch {}
     const st = runStats.get(id);
     return { stage, data, done, total, noTranslation, terms: getTermAnalysisState(id), ...(st ? { runStats: st } : {}) };
   });
 
-  app.post('/tasks/:id/retry-failed', async (req: any) => {
+  app.post('/tasks/:id/retry-failed', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     const id = sanitizeName(req.params?.id);
-    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as unknown as { status?: unknown } | undefined;
     if (!cur) return { ok: false, error: 'not found' };
     if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
     // 重置失败队列条目为 pending，并删除其失败台账，以便重新翻译
     storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND status='failed'").run(id);
-    const failedIdx = storage.db.prepare("SELECT idx FROM queue WHERE task_id=? AND status='pending'").all(id) as any[];
+    const failedIdx = storage.db.prepare("SELECT idx FROM queue WHERE task_id=? AND status='pending'").all(id) as unknown as { idx: number }[];
     for (const r of failedIdx) {
       try {
-        const lr = storage.db.prepare('SELECT target, node_id FROM ledger WHERE task_id=? AND idx=?').get(id, r.idx) as any;
-        if (lr?.target) storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, r.idx, lr.target, lr.node_id ?? null, 0, Date.now());
+        const lr = storage.db.prepare('SELECT target, node_id FROM ledger WHERE task_id=? AND idx=?').get(id, r.idx) as unknown as { target?: unknown; node_id?: unknown } | undefined;
+        if (lr?.target) storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, r.idx, String(lr.target), lr.node_id != null ? String(lr.node_id) : null, 0, Date.now());
       } catch {}
       try { storage.db.prepare('UPDATE ledger SET target=NULL, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
@@ -193,20 +218,20 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     return { ok: true };
   });
 
-  app.post('/tasks/:id/retranslate-marked', async (req: any) => {
+  app.post('/tasks/:id/retranslate-marked', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     const id = sanitizeName(req.params?.id);
-    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as unknown as { status?: unknown } | undefined;
     if (!cur) return { ok: false, error: 'not found' };
     if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
-    const rows = storage.db.prepare("SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND retranslate=1").all(id) as any[];
-    const idxs = rows.map((r: any) => r.idx);
+    const rows = storage.db.prepare("SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND retranslate=1").all(id) as unknown as { idx: number; source_hash?: unknown; target?: unknown; node_id?: unknown }[];
+    const idxs = rows.map((r) => r.idx);
     if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
     for (const r of rows) {
       // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
       // 保留 source 字段，仅重置 target，避免原文丢失
       // 复用/导入已译词条从未入队，先补 queue 行（否则 UPDATE 影响0行、/run 无 pending 可领直接停止）
-      try { storage.db.prepare("INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?, ?, ?, 'pending', NULL, 0, ?)").run(id, r.idx, r.source_hash ?? '', r.node_id ?? null); } catch {}
-       storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL, avoid_node=? WHERE task_id=? AND idx=?").run(r.node_id ?? null, id, r.idx);
+      try { storage.db.prepare("INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?, ?, ?, 'pending', NULL, 0, ?)").run(id, r.idx, String(r.source_hash ?? ''), r.node_id != null ? String(r.node_id) : null); } catch {}
+       storage.db.prepare("UPDATE queue SET status='pending', failed_source=NULL, avoid_node=? WHERE task_id=? AND idx=?").run(r.node_id != null ? String(r.node_id) : null, id, r.idx);
       // 保留原译文，仅重置重译标记；新译文成功后由 run loop 覆盖
       try { storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(id, r.idx); } catch {}
     }
@@ -216,26 +241,27 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   });
 
   // 版本管理：列出任务各词条的翻译版本（前后对比）
-  app.get('/tasks/:id/versions', async (req: any) => {
+  app.get('/tasks/:id/versions', async (req: FastifyRequest<{ Params: { id: string }; Querystring: { managed?: string } }>) => {
     const id = sanitizeName(req.params?.id);
     const managed = req.query?.managed === '1' || req.query?.managed === 'true';
-    const ledgerRows = storage.db.prepare('SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
-    const versions = storage.db.prepare('SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at').all(id) as any[];
-    const byIdx = new Map<number, any[]>();
+    const ledgerRows = storage.db.prepare('SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx').all(id) as unknown as { idx: number; source?: unknown; target?: unknown; node_id?: unknown; retranslate?: unknown; retranslated?: unknown }[];
+    const versions = storage.db.prepare('SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at').all(id) as unknown as { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown }[];
+    type VersionRow = { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
+    const byIdx = new Map<number, VersionRow[]>();
     for (const v of versions) {
       if (!byIdx.has(v.idx)) byIdx.set(v.idx, []);
       byIdx.get(v.idx)!.push(v);
     }
-    let entries = ledgerRows.map((r: any) => {
+    let entries = ledgerRows.map((r) => {
       const vs = byIdx.get(r.idx) ?? [];
       // 默认选中：selected=1 的版本；否则最新版本
-      const selected = vs.find((v: any) => v.selected === 1) || (vs.length ? vs[vs.length - 1] : null);
+      const selected = vs.find((v) => v.selected === 1) || (vs.length ? vs[vs.length - 1] : null);
       return {
         idx: r.idx,
         source: r.source,
         currentTarget: r.target,
         retranslate: !!r.retranslate,
-        retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v: any) => !!v.selected),
+        retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v) => !!v.selected),
         versions: vs,
         selectedVersionId: selected ? selected.id : null,
         selectedTarget: selected ? selected.target : r.target,
@@ -243,50 +269,51 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     });
     // 重译词条管理：展示已有重译版本（>=2）或已完成/标记需重译的词条，避免重译完成后消失
     if (managed) {
-      entries = entries.filter((e: any) => (Array.isArray(e.versions) && e.versions.length >= 2) || e.retranslated || e.retranslate);
+      entries = entries.filter((e) => (Array.isArray(e.versions) && e.versions.length >= 2) || e.retranslated || e.retranslate);
     }
     return { entries };
   });
 
   // 重译词条管理：仅返回 entry_versions 计数 >= 2 的 idx
-  app.get('/tasks/:id/retranslate-entries', async (req: any) => {
+  app.get('/tasks/:id/retranslate-entries', async (req: FastifyRequest<{ Params: { id: string }; Querystring: { includePendingDelete?: string } }>) => {
     const id = sanitizeName(req.params?.id);
     const includePendingDelete = req.query?.includePendingDelete === 'true' || req.query?.includePendingDelete === '1';
     try {
-      const task = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+      const task = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as unknown as { status?: unknown } | undefined;
       if (!includePendingDelete && (task?.status === 'pending_delete' || !task)) return { entries: [] };
     } catch {}
-    const ledgerRows = storage.db.prepare('SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
-    const versions = storage.db.prepare('SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at').all(id) as any[];
-    const byIdx = new Map<number, any[]>();
+    const ledgerRows = storage.db.prepare('SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx').all(id) as unknown as { idx: number; source?: unknown; target?: unknown; node_id?: unknown; retranslate?: unknown; retranslated?: unknown }[];
+    const versions = storage.db.prepare('SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at').all(id) as unknown as { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown }[];
+    type VersionRow = { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
+    const byIdx = new Map<number, VersionRow[]>();
     for (const v of versions) {
       if (!byIdx.has(v.idx)) byIdx.set(v.idx, []);
       byIdx.get(v.idx)!.push(v);
     }
     const entries = ledgerRows
-      .map((r: any) => {
+      .map((r) => {
         const vs = byIdx.get(r.idx) ?? [];
         return {
           idx: r.idx,
           source: r.source,
           currentTarget: r.target,
           retranslate: !!r.retranslate,
-          retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v: any) => !!v.selected),
+          retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v) => !!v.selected),
           versionCount: vs.length,
           versions: vs,
         };
       })
-      .filter((e: any) => e.versionCount >= 2 || e.retranslated || e.retranslate);
+      .filter((e) => e.versionCount >= 2 || e.retranslated || e.retranslate);
     return { entries };
   });
 
   // 选择某个版本：替换当前译文、删除其他版本、去掉需重译标识
-  app.post('/tasks/:id/versions/:versionId/select', async (req: any) => {
+  app.post('/tasks/:id/versions/:versionId/select', async (req: FastifyRequest<{ Params: { id: string; versionId: string } }>) => {
     const { id, versionId } = req.params;
-    const v = storage.db.prepare('SELECT idx, target FROM entry_versions WHERE id=? AND task_id=?').get(Number(versionId), id) as any;
+    const v = storage.db.prepare('SELECT idx, target FROM entry_versions WHERE id=? AND task_id=?').get(Number(versionId), id) as unknown as { idx: number; target?: unknown } | undefined;
     if (!v) return { ok: false, error: 'version not found' };
     // 替换当前译文为选中版本，并去掉需重译标识；保留已重译标记
-    storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(v.target, id, v.idx);
+    storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(v.target != null ? String(v.target) : null, id, v.idx);
     // 清除同 idx 其他版本的 selected，设置当前为 selected
     storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, v.idx);
     storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(Number(versionId));
@@ -296,15 +323,15 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   });
 
   // 清除某 idx 的版本选择（导出时默认用最新）
-  app.post('/tasks/:id/versions/:idx/clear-selection', async (req: any) => {
+  app.post('/tasks/:id/versions/:idx/clear-selection', async (req: FastifyRequest<{ Params: { id: string; idx: string } }>) => {
     const { id, idx } = req.params;
     storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, Number(idx));
     return { ok: true };
   });
 
-  app.delete('/tasks/:id', async (req: any) => {
+  app.delete('/tasks/:id', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     const id = sanitizeName(req.params?.id);
-    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as unknown as { status?: unknown } | undefined;
     if (cur?.status === 'pending_delete') return { ok: false, error: 'already pending delete' };
     // 正在导入：先取消后台导入（批次间检查），再立即删除，避免导入继续写入孤儿 ledger/queue
     if (importingTasks.has(id)) {
@@ -320,7 +347,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       return { ok: true, deleted: true, immediate: true, cancelledImport: true };
     }
     // 未开始翻译（pending 且无已翻译词条）：直接删除，不导出、不延迟
-    const translatedCount = (storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0;
+    const translatedCount = (rowCount((storage.db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as unknown as { c?: unknown } | undefined)?.c));
     if (cur?.status === 'pending' && translatedCount === 0) {
       storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
@@ -330,17 +357,17 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       broadcast({ type: 'task-deleted', id });
       return { ok: true, deleted: true, immediate: true };
     }
-    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+    const rows = storage.db.prepare('SELECT idx, source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as unknown as ExportRow[];
     const resolveTargetDel = (idx: number, fallback: string) => {
       try {
-        const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        const sel = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1').get(id, idx) as unknown as { target?: unknown } | undefined;
         if (sel?.target) return sel.target;
-        const latest = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, idx) as any;
+        const latest = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, idx) as unknown as { target?: unknown } | undefined;
         if (latest?.target) return latest.target;
       } catch {}
       return fallback;
     };
-    const exported = buildExportMap(rows.filter((r: any) => r.target && r.ok).map((r: any) => ({ ...r, target: resolveTargetDel(r.idx, r.target) })));
+    const exported = buildExportMap(rows.filter((r) => r.target && r.ok).map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
     try {
       const fs = await import('node:fs');
       fs.mkdirSync('data/output', { recursive: true });
@@ -350,9 +377,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         const stat = fs.statSync(`data/output/${id}.json`);
         const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
         const now = Date.now();
-        const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as any;
+        const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as unknown as { name?: unknown; display_name?: unknown } | undefined;
         storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(`artifact-${id}`, id, taskRow?.name ?? taskRow?.display_name ?? id, `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
+          .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
       } catch {}
     } catch {}
     // 延迟删除：先导出，标记待删除时间点，由后台清理任务实际删除
@@ -363,7 +390,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   });
 
   for (const action of ['pause', 'resume', 'cancel']) {
-    app.post(`/tasks/:id/${action}`, async (req: any) => {
+    app.post(`/tasks/:id/${action}`, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const status = action === 'pause' ? 'paused' : action === 'cancel' ? 'cancelled' : 'running';
       if (action === 'pause' || action === 'cancel') taskStopFlags.set(id, status as 'paused' | 'cancelled');
@@ -382,7 +409,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   // 全局条数（同时在飞批次数，默认5）：所有翻译节点公用，不是每节点单独配置
   const getEntryConcurrency = (): number => {
     try {
-      const r = storage.db.prepare("SELECT value FROM app_settings WHERE key='entryConcurrency'").get() as any;
+      const r = storage.db.prepare("SELECT value FROM app_settings WHERE key='entryConcurrency'").get() as unknown as { value?: unknown } | undefined;
       const v = Math.floor(Number(r?.value));
       return Number.isFinite(v) && v >= 1 ? Math.min(200, v) : 5;
     } catch { return 5; }
@@ -412,7 +439,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   try { storage.db.prepare("UPDATE tasks SET status='failed', updated_at=? WHERE status='importing'").run(Date.now()); } catch {}
   const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
   const IMPORT_BATCH = 500;
-  const importDb = storage.db as any;
+  const importDb: Storage['db'] = storage.db;
   const runInTransaction = <T,>(fn: () => T): T => {
     importDb.exec('BEGIN');
     try {
@@ -424,7 +451,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       throw e;
     }
   };
-  const setImportCheckpoint = (id: string, stage: string, data: any) => {
+  const setImportCheckpoint = (id: string, stage: string, data: unknown) => {
     try {
       importDb.prepare(
         `INSERT INTO checkpoint (task_id, stage, data, checksum, updated_at) VALUES (?,?,?,?,?)
@@ -436,8 +463,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     setImportCheckpoint(id, 'importing', { stage, done, total });
     broadcast({ type: 'task-import-progress', id, stage, done, total });
   };
-  const hashOfEntry = (e: any): string =>
-    e?.sourceHash ?? (e?.source ? createHash('sha256').update(e.source).digest('hex') : String(e?.idx ?? 0));
+  type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?: unknown };
+  const hashOfEntry = (e: RawEntry): string =>
+    (typeof e?.sourceHash === 'string' && e.sourceHash) ? e.sourceHash : (typeof e?.source === 'string' && e.source ? createHash('sha256').update(e.source).digest('hex') : String(typeof e?.idx === 'number' ? e.idx : 0));
   const taskExists = (id: string): boolean => {
     try { return !!importDb.prepare('SELECT 1 FROM tasks WHERE id=?').get(id); } catch { return true; }
   };
@@ -452,10 +480,10 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
    * - 其余（分析失败 termsError、无任何术语、尚在导入）→ 未完成。
    */
   const getTermAnalysisState = (id: string): { complete: boolean; skipped: boolean; terms: number; error: string | null } => {
-    let data: any = null;
+    let data: CheckpointData | null = null;
     try {
-      const r = storage.db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id) as any;
-      if (r?.data) { try { data = JSON.parse(r.data); } catch {} }
+      const r = storage.db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id) as unknown as { data?: unknown } | undefined;
+      if (r?.data != null) { try { data = JSON.parse(String(r.data)) as CheckpointData; } catch {} }
     } catch {}
     if (data?.stage === 'done') {
       if (data.termsError) return { complete: false, skipped: false, terms: Number(data.terms ?? 0) || 0, error: String(data.termsError) };
@@ -478,7 +506,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     const { collectCandidateFrequencies, processTermsFromFrequencies, collectLowercaseWords } = await import('../../application/term/term-normalizer.js');
     // 先分片收集未过滤频次并跨片归并，最后按全量文本数统一阈值收尾：
     // 旧实现逐片 processTerms 会丢掉跨片频次（每片 3 次、全量 120 次的术语在每片都被阈值过滤掉）。
-    const freqMerged = new Map<string, { term: string; count: number; kind: string }>();
+    const freqMerged = new Map<string, CandidateTerm>();
     // 大小写一致性缓存：跨片并集全小写出现过的单词，收尾统一过滤（既大写开头又出现过全小写的词排除）
     const lowercaseWords = new Set<string>();
     const TERM_CHUNK = 200;
@@ -495,35 +523,36 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       onProgress?.(Math.min(k + TERM_CHUNK, sources.length), sources.length);
       await yieldToLoop();
     }
-    const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()] as any, sources.length, 0, undefined, lowercaseWords);
+    const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()], sources.length, 0, undefined, lowercaseWords);
     // 候选上限规模化（替代旧实现固定 candidates.slice(0, 50)）：50 下限、按文本数 5% 线性增长、上限 500，
     // 避免大文件下绝大多数候选被截断、同时保证入库行数与（可选）自动翻译抓取量有界。
     const TERM_CANDIDATE_CAP_MAX = 500;
     const candidateCap = Math.min(TERM_CANDIDATE_CAP_MAX, Math.max(50, Math.ceil(sources.length / 20)));
-    const candidates = [...normalizedTerms].sort((a: any, b: any) => b.count - a.count).slice(0, candidateCap);
+    const candidates = [...normalizedTerms].sort((a, b) => b.count - a.count).slice(0, candidateCap);
     // 术语自动生成译文开关（config/default.json: termAutoTranslate），沿用旧读取顺序
     let autoTranslate = false;
-    try { const cfg = (globalThis as any).__config ?? {}; autoTranslate = cfg.termAutoTranslate === true; } catch {}
+    try { const cfg = ((globalThis as unknown as Record<string, unknown>).__config ?? {}) as { termAutoTranslate?: unknown }; autoTranslate = cfg.termAutoTranslate === true; } catch {}
     try { const cfg = JSON.parse(readFileSync('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
     const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
     let hasEnabledNode = false;
-    try { hasEnabledNode = (importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all() as any[]).length > 0; } catch {}
+    try { hasEnabledNode = (importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all() as unknown as Row[]).length > 0; } catch {}
     const fetchTermTarget = async (term: string): Promise<string> => {
       const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(term)}`;
-      const timeout = (AbortSignal as any)?.timeout?.(10000) as AbortSignal | undefined;
+      const timeoutFn = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout;
+      const timeout = timeoutFn ? timeoutFn(10000) : undefined;
       const r = await fetch(url, timeout ? { signal: timeout } : undefined);
-      const j = await r.json();
-      if (Array.isArray(j) && Array.isArray(j[0])) return j[0].map((x: any) => x[0]).join('');
+      const j = (await r.json()) as unknown;
+      if (Array.isArray(j) && Array.isArray(j[0])) return (j[0] as unknown[]).map((x) => { const seg = x as unknown[]; return String(seg?.[0] ?? ''); }).join('');
       return '';
     };
     // 先批量复用已有译文；缺失译文需要自动翻译时以并发上限 5 抓取（旧代码逐个 await，50 个术语可挂数分钟）。
     // 抓取预算 100：上限外术语仅复用已有译文/留空，避免大文件下数百次网络等待拖慢导入完成（后台阶段，非响应路径）。
     const TERM_FETCH_BUDGET = 100;
     const targets = new Map<string, string | null>();
-    const needFetch: any[] = [];
+    const needFetch: NormalizedCandidate[] = [];
     for (const c of candidates) {
       let existing: string | null = null;
-      try { const row = lookupStmt.get(c.term, c.normalizedKey) as any; if (row?.target) existing = row.target; } catch {}
+      try { const row = lookupStmt.get(c.term, c.normalizedKey) as unknown as { target?: unknown } | undefined; if (row?.target) existing = String(row.target); } catch {}
       targets.set(c.normalizedKey, existing);
       if (autoTranslate && !existing && hasEnabledNode && needFetch.length < TERM_FETCH_BUDGET) needFetch.push(c);
     }
@@ -549,7 +578,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     try {
       const globalRows = importDb.prepare(
         "SELECT term, kind, target, normalized_key FROM glossary WHERE task_id IS NULL OR task_id=''",
-      ).all() as any[];
+      ).all() as unknown as GlobalTermRow[];
       if (globalRows.length) {
         const tokenSet = new Set<string>();
         for (let si = 0; si < sources.length; si++) {
@@ -558,10 +587,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           if (si % 5000 === 4999) { if (shouldAbort?.()) throw IMPORT_ABORTED; await yieldToLoop(); }
         }
         const haystack = sources.join('\n').toLowerCase();
-        const matched: any[] = [];
+        const matched: GlobalTermRow[] = [];
         for (let gi = 0; gi < globalRows.length; gi++) {
           if (gi > 0 && gi % 200 === 0) { if (shouldAbort?.()) throw IMPORT_ABORTED; await yieldToLoop(); }
           const g = globalRows[gi];
+          if (!g) continue;
           const needle = String(g.normalized_key || g.term || '').toLowerCase().trim();
           if (!needle) continue;
           const needleWords = needle.split(/\s+/).filter(Boolean);
@@ -574,14 +604,14 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           const deriveStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,0,1,?,?)`);
           runInTransaction(() => {
             for (const g of matched) {
-              const r = deriveStmt.run(g.term, g.kind, g.target, id, Date.now(), g.normalized_key);
-              derivedCount += (r as any)?.changes ?? 0;
+              const r = deriveStmt.run(String(g.term ?? ''), String(g.kind ?? ''), g.target != null ? String(g.target) : null, id, Date.now(), g.normalized_key != null ? String(g.normalized_key) : null);
+              derivedCount += Number((r as { changes?: unknown }).changes ?? 0);
             }
           });
         }
       }
     } catch (e) { if (e === IMPORT_ABORTED) throw e; }
-    log.info({ taskId: id, candidateCount: candidates.length, derived: derivedCount, terms: candidates.map((c: any) => c.term) }, 'term extraction done');
+    log.info({ taskId: id, candidateCount: candidates.length, derived: derivedCount, terms: candidates.map((c) => c.term) }, 'term extraction done');
     return { termCount: candidates.length, derivedCount };
   };
   /**
@@ -590,13 +620,13 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
    * 任意失败都会把任务置 failed 并 broadcast task-import-error，不再静默吞错
    * （术语提取本身的局部失败沿用旧行为：仅记日志，不阻断导入）。
    */
-  const runTaskImport = async (id: string, name: string, body: any): Promise<void> => {
+  const runTaskImport = async (id: string, name: string, body: ImportBody): Promise<void> => {
     let total = 0;
     try {
       throwIfImportAborted(id);
-      const rawEntries: any[] = Array.isArray(body?.entries) ? body.entries : [];
+      const rawEntries: RawEntry[] = Array.isArray(body?.entries) ? (body.entries as RawEntry[]) : [];
       // 过滤空/空白词条，避免空词条进入翻译流程（移入后台，不占响应路径）
-      const entries = rawEntries.filter((e: any) => typeof e?.source === 'string' && e.source.trim().length > 0);
+      const entries = rawEntries.filter((e): e is RawEntry & { source: string } => typeof e?.source === 'string' && e.source.trim().length > 0);
       total = entries.length;
       // 归一化工作列表 + 一次性算好 hash（旧代码在增量/已译/待译三处重复算 hash）
       const work: Array<{ idx: number; source: string; sourceHash: string; target?: string }> = [];
@@ -604,7 +634,8 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         throwIfImportAborted(id);
         for (let j = i; j < Math.min(i + IMPORT_BATCH, entries.length); j++) {
           const e = entries[j];
-          work.push({ idx: e.idx ?? j, source: e.source, sourceHash: hashOfEntry(e), target: e.target || undefined });
+          if (!e) continue;
+          work.push({ idx: (e.idx ?? j) as number, source: e.source, sourceHash: hashOfEntry(e), ...(typeof e.target === 'string' && e.target ? { target: e.target } : {}) });
         }
         await yieldToLoop();
       }
@@ -637,9 +668,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           );
           termCount = extractedCount;
           broadcast({ type: 'task-term-done', id, terms: termCount, derived: derivedCount });
-        } catch (e: any) {
+        } catch (e) {
           if (e === IMPORT_ABORTED) throw e;
-          termError = String(e?.message ?? e);
+          termError = errMsg(e);
           log.error({ taskId: id, error: termError }, 'term extraction failed; continuing import without generated terms');
           broadcast({ type: 'task-term-error', id, error: termError });
         }
@@ -650,9 +681,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
             `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
              SELECT term, kind, target, ?, retranslate, count, ?, normalized_key FROM glossary WHERE task_id=?`,
           ).run(id, Date.now(), String(baseTaskIdEarly));
-          termCount = (importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as any)?.c ?? 0;
-        } catch (e: any) {
-          log.warn({ taskId: id, error: String(e?.message ?? e) }, 'failed to inherit glossary from base task');
+          termCount = (rowCount((importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as unknown as { c?: unknown } | undefined)?.c));
+        } catch (e) {
+          log.warn({ taskId: id, error: errMsg(e) }, 'failed to inherit glossary from base task');
         }
       }
 
@@ -662,18 +693,18 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
       if (baseTaskId && work.length) {
         try {
-          const oldRows = importDb.prepare('SELECT idx, source_hash, target, ok, retranslate, retranslated, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(baseTaskId) as any[];
-          const oldEntries = oldRows.map((r: any) => ({ idx: 0, source: '', sourceHash: r.source_hash, target: r.ok ? r.target : undefined, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0 }));
+          const oldRows = importDb.prepare('SELECT idx, source_hash, target, ok, retranslate, retranslated, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as unknown as IncrementalOldRow[];
+          const oldEntries: IncrementalEntry[] = oldRows.map((r) => ({ idx: 0, source: '', sourceHash: String(r.source_hash ?? ''), ...(r.ok && r.target != null ? { target: String(r.target) } : {}), retranslate: Number(r.retranslate ?? 0), retranslated: Number(r.retranslated ?? 0) }));
           const { matchIncremental } = await import('../../application/incremental/matcher.js');
-          const res = matchIncremental(oldEntries as any, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })) as any);
-          const oldByHash = new Map<string, any>();
-          for (const r of oldRows) { if (!oldByHash.has(r.source_hash)) oldByHash.set(r.source_hash, r); }
-          reusedRows = res.reused.map((r: any) => { const o = oldByHash.get(r.sourceHash); return { idx: r.idx, sourceHash: r.sourceHash, target: r.target, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0, nodeId: o?.node_id ?? null, attempts: o?.attempts ?? 0, durationMs: o?.duration_ms ?? 0, baseIdx: o?.idx }; });
+          const res = matchIncremental(oldEntries, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })));
+          const oldByHash = new Map<string, IncrementalOldRow>();
+          for (const r of oldRows) { const h = String(r.source_hash ?? ''); if (!oldByHash.has(h)) oldByHash.set(h, r); }
+          reusedRows = res.reused.map((r) => { const o = oldByHash.get(r.sourceHash); return { idx: r.idx, sourceHash: r.sourceHash, ...(r.target ? { target: String(r.target) } : {}), retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0, nodeId: o?.node_id != null ? String(o.node_id) : null, attempts: Number(o?.attempts ?? 0), durationMs: Number(o?.duration_ms ?? 0), ...(o?.idx != null ? { baseIdx: Number(o.idx) } : {}) }; });
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
-        } catch (e: any) {
+        } catch (e) {
           // 增量匹配失败不再静默：记日志，全部词条按待译处理（旧行为是静默跳过复用）
-          log.warn({ taskId: id, error: String(e?.message ?? e) }, 'incremental matching failed, importing all entries as pending');
+          log.warn({ taskId: id, error: errMsg(e) }, 'incremental matching failed, importing all entries as pending');
         }
       }
 
@@ -717,11 +748,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           runInTransaction(() => {
             for (const r of reusedRows) {
               if (r.baseIdx === undefined) continue;
-              const vers = importDb.prepare('SELECT target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx=?').all(baseTaskId, r.baseIdx) as any[];
-              for (const v of vers) verStmt.run(id, r.idx, v.target, v.node_id ?? null, v.selected ?? 0, v.created_at ?? now);
+              const vers = importDb.prepare('SELECT target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx=?').all(String(baseTaskId), r.baseIdx) as unknown as VersionCopyRow[];
+              for (const v of vers) verStmt.run(id, r.idx, v.target != null ? String(v.target) : null, v.node_id != null ? String(v.node_id) : null, Number(v.selected ?? 0), Number(v.created_at ?? now));
             }
           });
-        } catch (e: any) { log.warn({ taskId: id, error: String(e?.message ?? e) }, 'copying entry versions from base task failed'); }
+        } catch (e) { log.warn({ taskId: id, error: errMsg(e) }, 'copying entry versions from base task failed'); }
       }
 
       // ---------- 写 pending 文件（异步 IO，移出响应路径） ----------
@@ -731,8 +762,8 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         try {
           await mkdirAsync('data/tasks', { recursive: true });
           await writeFileAsync(`data/tasks/${id}.json`, JSON.stringify(pendingEntries));
-        } catch (e: any) {
-          log.warn({ taskId: id, error: String(e?.message ?? e) }, 'writing pending entries file failed');
+        } catch (e) {
+          log.warn({ taskId: id, error: errMsg(e) }, 'writing pending entries file failed');
         }
         await yieldToLoop();
       }
@@ -744,12 +775,12 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: noTranslationWork.length, ...(termError ? { termsError: termError } : {}) });
       // 兼容旧前端：既有 task-created 监听在导入真正完成时才触发刷新
       broadcast({ type: 'task-created', id, name });
-    } catch (e: any) {
+    } catch (e) {
       if (e === IMPORT_ABORTED) {
         log.info({ taskId: id }, 'task import aborted (task deleted or import cancelled)');
         return;
       }
-      const message = String(e?.message ?? e);
+      const message = errMsg(e);
       log.error({ taskId: id, error: message }, 'task import failed');
       try { importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id); } catch {}
       setImportCheckpoint(id, 'import-error', { stage: 'error', done: total, total, error: message });
@@ -760,8 +791,8 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     }
   };
 
-  app.post('/tasks', async (req: any, reply: any) => {
-    const body = req.body as any;
+  app.post('/tasks', async (req, reply) => {
+    const body = req.body as ImportBody | null;
     const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
     const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');
     const defaultName = sourceFileName ? `${sourceFileName}-${serialized}` : `task-${serialized}`;
@@ -769,9 +800,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     const id = sanitizeName(body?.id ?? defaultName) || defaultName;
     try {
       storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?,?,?)')
-        .run(id, body?.profile ?? 'default', 'importing', Date.now(), Date.now(), name, name);
-    } catch (e: any) {
-      if (String(e?.message ?? '').includes('UNIQUE') || String(e?.message ?? '').includes('constraint')) {
+        .run(id, typeof body?.profile === 'string' && body.profile ? body.profile : 'default', 'importing', Date.now(), Date.now(), name, name);
+    } catch (e) {
+      if (errMsg(e).includes('UNIQUE') || errMsg(e).includes('constraint')) {
         return reply.code(409).send({ ok: false, error: 'task already exists', id });
       }
       throw e;
@@ -780,28 +811,28 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     const total = Array.isArray(body?.entries) ? body.entries.length : 0;
     broadcastImportProgress(id, 'started', 0, total);
     // 快速返回任务 id：重活在响应发出后再启动（setImmediate），前端凭 id + WS 进度感知导入状态
-    setImmediate(() => { void runTaskImport(id, name, body); });
+    setImmediate(() => { void runTaskImport(id, name, body ?? {}); });
     log.info({ taskId: id, name, entries: total, baseTaskId: body?.baseTaskId ?? body?.base_task_id ?? null, skipTermAnalysis: body?.skipTermAnalysis === true }, 'task import accepted');
     return { id, name, importing: true };
   });
 
   // 重新术语分析：对存量任务（旧导入阈值等问题导致术语过少/缺失）按当前提取器重新生成术语，并更新 checkpoint 术语状态
-  app.post('/tasks/:id/terms/extract', async (req: any) => {
+  app.post('/tasks/:id/terms/extract', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     const id = sanitizeName(req.params?.id);
     if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再进行术语分析' };
     if (runningTasks.has(id)) return { ok: false, error: 'already running', message: '任务正在翻译，请先暂停后再重新进行术语分析' };
-    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any;
+    const cur = storage.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as unknown as { status?: unknown } | undefined;
     if (!cur) return { ok: false, error: 'not found' };
-    const rows = storage.db.prepare("SELECT source FROM ledger WHERE task_id=? AND source IS NOT NULL AND TRIM(source) <> ''").all(id) as any[];
-    const sources = rows.map((r: any) => r.source as string);
+    const rows = storage.db.prepare("SELECT source FROM ledger WHERE task_id=? AND source IS NOT NULL AND TRIM(source) <> ''").all(id) as unknown as { source?: unknown }[];
+    const sources = rows.map((r) => String(r.source ?? ''));
     if (!sources.length) return { ok: false, error: 'no-entries', message: '任务没有可分析的源文本，无法进行术语分析' };
     // 先保留既有 checkpoint（done 时含导入计数）；提取过程中的进度广播会临时覆盖，结束后合并写回
-    let prevData: any = null;
-    try { const r = storage.db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id) as any; if (r?.data) prevData = JSON.parse(r.data); } catch {}
+    let prevData: CheckpointData | null = null;
+    try { const r = storage.db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id) as unknown as { data?: unknown } | undefined; if (r?.data != null) prevData = JSON.parse(String(r.data)) as CheckpointData; } catch {}
     try {
       broadcastImportProgress(id, 'terms', 0, sources.length);
       const { termCount, derivedCount } = await runTermExtraction(id, sources, (doneCount, tot) => broadcastImportProgress(id, 'terms', doneCount, tot));
-      const data: any = prevData && prevData.stage === 'done' ? { ...prevData } : { stage: 'done', done: sources.length, total: sources.length };
+      const data: CheckpointData = prevData && prevData.stage === 'done' ? { ...prevData } : { stage: 'done', done: sources.length, total: sources.length };
       data.stage = 'done';
       data.terms = termCount;
       data.termSkipped = false;
@@ -810,18 +841,18 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       log.info({ taskId: id, terms: termCount, derived: derivedCount }, 'term re-extraction done');
       broadcast({ type: 'task-term-done', id, terms: termCount, derived: derivedCount });
       return { ok: true, terms: termCount, derived: derivedCount };
-    } catch (e: any) {
-      const message = String(e?.message ?? e);
+    } catch (e) {
+      const message = errMsg(e);
       log.error({ taskId: id, error: message }, 'term re-extraction failed');
       broadcast({ type: 'task-term-error', id, error: message });
       return { ok: false, error: 'term-extract-failed', message };
     }
   });
 
-  app.post('/tasks/:id/run', async (req: any) => {
+  app.post('/tasks/:id/run', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     const id = sanitizeName(req.params?.id);
-    const body = req.body as any;
-    const targetLang = body?.targetLang ?? 'zh-CN';
+    const body = req.body as { targetLang?: unknown } | null;
+    const targetLang = typeof body?.targetLang === 'string' && body.targetLang ? body.targetLang : 'zh-CN';
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
     // 导入未完成时禁止运行：ledger/queue 尚未写全，直接运行会读到空/残缺数据
     if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再运行' };
@@ -835,7 +866,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     // 残留 claimed 回滚 pending（崩溃/强杀时在途批次遗留，否则永远不会被重新认领）
     try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch {}
     // 代理池配置一次性下发：开始翻译时把保存的待应用快照真正应用到代理池
-    try { applyProxySettingsSnapshot(); } catch (e: any) { log.warn({ taskId: id, error: String(e?.message ?? e) }, 'apply proxy settings snapshot failed'); }
+    try { applyProxySettingsSnapshot(); } catch (e) { log.warn({ taskId: id, error: errMsg(e) }, 'apply proxy settings snapshot failed'); }
     taskStopFlags.delete(id);
     storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
     log.info({ taskId: id, targetLang }, 'task started');
@@ -844,18 +875,18 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     (async () => {
       try {
         // 从 SQLite ledger 读取条目源文本（entries 不再存 JSON 文件）
-        const ledgerRows = storage.db.prepare('SELECT idx, source FROM ledger WHERE task_id=?').all(id) as any[];
-        const byIdxMap = new Map<number, any>();
+        const ledgerRows = storage.db.prepare('SELECT idx, source FROM ledger WHERE task_id=?').all(id) as unknown as { idx: unknown; source?: unknown }[];
+        const byIdxMap = new Map<number, { idx: number; source: string }>();
         for (const r of ledgerRows) {
-          if (!byIdxMap.has(r.idx) || (r.source && r.source.trim())) {
-            byIdxMap.set(r.idx, { idx: r.idx, source: r.source ?? '' });
+          if (!byIdxMap.has(Number(r.idx)) || (r.source != null && String(r.source).trim())) {
+            byIdxMap.set(Number(r.idx), { idx: Number(r.idx), source: String(r.source ?? '') });
           }
         }
         const byIdx = byIdxMap;
         const q = createQueueService(storage.db);
         // 调度器：从数据库读取已启用节点，按优先级/失败率选择；失败则记录并冷却
         const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
-        const adapterMap = new Map<string, any>([
+        const adapterMap = new Map<string, TranslationNode>([
           ['google-free', new GoogleFreeNode()],
           ['google-internal', new GoogleInternalNode()],
           ['alibaba', new AlibabaNode()],
@@ -866,14 +897,14 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           ['mymemory', new MyMemoryNode()],
           ['local-llama', new LocalLlamaNode()],
         ]);
-        const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count FROM nodes').all() as any[];
+        const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all() as unknown as DbNodeRow[];
         const schedNodes = dbNodes
           .filter(n => !!n.enabled)
-          .map(n => ({ id: n.id, enabled: true, maxChars: n.max_chars, maxConcurrent: Math.max(1, Number(n.max_concurrent ?? 5) || 5), batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10, priority: n.priority ?? 0 }));
+          .map(n => ({ id: String(n.id), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: Math.max(1, Number(n.max_concurrent ?? 5) || 5), batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }));
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
-        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol?: string } | null; usedProxy?: string | null }[]) => {
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null }[]) => {
           if (batch.length === 0) return;
           const firstText = batch[0]!.text;
           const item = { idx: batch[0]!.idx, kind: 'plain' as const, text: firstText };
@@ -883,11 +914,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
             try {
               const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, batch[0]!.idx);
               if (hasVer) {
-                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, batch[0]!.idx) as any;
-                avoidNodeId = vr?.node_id ?? null;
+                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, batch[0]!.idx) as unknown as { node_id?: unknown } | undefined;
+                avoidNodeId = vr?.node_id != null ? String(vr.node_id) : null;
               } else {
-                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, batch[0]!.idx) as any;
-                if (lr?.retranslate) avoidNodeId = lr?.node_id ?? null;
+                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, batch[0]!.idx) as unknown as { node_id?: unknown; retranslate?: unknown } | undefined;
+                if (lr?.retranslate) avoidNodeId = lr?.node_id != null ? String(lr.node_id) : null;
               }
             } catch {}
           }
@@ -899,7 +930,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
            const combinedText = batch.map(b => b.text).join('\n');
            log.debug({ taskId: id, batchSize: batch.length, nodeId, chars: combinedText.length }, 'translating batch');
            const t0 = Date.now();
-            let results: { ok: boolean; text: string; error?: string }[] = [];
+            let results: { ok: boolean; text: string; error?: string | undefined }[] = [];
             let nodeSwitches = 0;
             let usedProxy: string | null = null;
             const MAX_SWITCHES = Math.max(3, schedNodes.length);
@@ -908,8 +939,8 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
             const fixedProxyArg = batch[0]!.proxyArg ?? undefined;
             const fixedUsedProxy = batch[0]!.usedProxy ?? null;
             while (true) {
-              const node = schedNodes.find(n => n.id === nodeId) as any;
-              const adapter = (adapterMap.get(nodeId) ?? new GoogleFreeNode()) as any;
+              const node = schedNodes.find(n => n.id === nodeId);
+              const adapter: TranslationNode = adapterMap.get(nodeId) ?? new GoogleFreeNode();
               const supportsBatch = !!node?.batch && batch.length > 1;
               results = [];
               let failureType: string | null = null;
@@ -931,25 +962,25 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
                     results = [];
                     for (const b of batch) {
                       const rr = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
-                      results.push({ ok: rr.ok, text: rr.text ?? '', error: rr.error });
+                      results.push({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) });
                     }
                   }
                   const allFailed = results.every(x => !x.ok);
-                  failureType = classifyTranslationFailure({ ok: r.ok, text: r.text ?? '', error: r.error }, undefined, combinedText);
+                  failureType = classifyTranslationFailure({ ok: r.ok, text: r.text ?? '', ...(r.error ? { error: r.error } : {}) }, undefined, combinedText);
                   lastError = r.error ?? null;
                   if (r.ok && !allFailed) { batchSuccess = true; break; }
                   break;
                 } else {
                   let allFailed = true;
                   results = [];
-                  let firstFail: { ok: boolean; text: string; error?: string; source?: string } | undefined;
+                  let firstFail: { ok: boolean; text: string; error?: string | undefined; source?: string | undefined } | undefined;
                   for (const b of batch) {
                     const r = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
                     results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
                     if (r.ok) allFailed = false;
                     if (!r.ok && !firstFail) firstFail = { ok: r.ok, text: r.text ?? '', error: r.error, source: b.text };
                   }
-                  failureType = firstFail ? classifyTranslationFailure({ ok: false, text: firstFail.text ?? '', error: firstFail.error } as any, undefined, (firstFail as any)?.source) : 'unknown';
+                  failureType = firstFail ? classifyTranslationFailure({ ok: false, text: firstFail.text ?? '', ...(firstFail.error ? { error: firstFail.error } : {}), ...(firstFail.source ? { source: firstFail.source } : {}) }, undefined, firstFail.source) : 'unknown';
                   lastError = firstFail?.error ?? null;
                   if (!allFailed) { batchSuccess = true; break; }
                   break;
@@ -993,11 +1024,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
             // 术语门禁（含保留原文/固定译文）对重译结果同样生效：不通过则标记需重译
             let termGateOk = true;
             try {
-              const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as any[];
+              const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as unknown as GlossaryGateRow[];
               if (rows.length > 0) {
-                const terms = rows.map((x: any) => ({ term: x.term, translation: x.target ?? x.term, kind: x.kind }));
+                const terms: TermEntry[] = rows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
                 const { checkTermGate } = await import('../../application/term/term-service.js');
-                const gate = checkTermGate(b.text, rr.text ?? '', terms as any);
+                const gate = checkTermGate(b.text, rr.text ?? '', terms);
                 if (!gate.ok) { retranslate = true; retranslateReason = 'term'; termGateOk = false; }
               }
             } catch {}
@@ -1013,25 +1044,25 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
               // 若翻译失败，保留原有译文不覆盖
               let targetToSave = rr.text;
               if (!rr.ok) {
-                try { const old = storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) as any; if (old?.target) targetToSave = old.target; } catch {}
+                try { const old = storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) as unknown as { target?: unknown } | undefined; if (old?.target) targetToSave = String(old.target); } catch {}
               }
               // 若此前存在历史版本，则本次为重译
-              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.ok ? rr.error : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', error: rr.error } as any, undefined, b.text)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0, retranslateReason });
+              appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.ok ? (rr.error ?? '') : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) }, undefined, b.text)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0, retranslateReason });
                if (rr.ok && (rr.text ?? '').trim().length > 0) { try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now()); } catch {} }
             // 重译自动采纳：若译文与上一版本完全相同，直接选中并跳过手动选择
             let __identicalAccepted = false;
             let autoNoTrans = false;
             if (rr.ok && isRetranslation && termGateOk && !autoNoTrans && (rr.text ?? "").trim().length > 0) {
               try {
-                const prevVersions = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as any[];
-                const isIdentical = prevVersions.some((v: any) => v.target === (rr.text ?? ''));
+                const prevVersions = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as unknown as { target?: unknown }[];
+                const isIdentical = prevVersions.some((v) => String(v.target ?? '') === (rr.text ?? ''));
                 if (isIdentical) {
-                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as any;
+                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as unknown as { id?: unknown } | undefined;
                   if (newVer) {
                     storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(rr.text ?? '', id, b.idx);
                     storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
-                    storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(newVer.id);
-                    storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, b.idx, newVer.id);
+                    storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(Number(newVer.id));
+                    storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, b.idx, Number(newVer.id));
                   }
                   __identicalAccepted = true;
                 }
@@ -1044,12 +1075,12 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
                 const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
                 if (checks.every(c => c.passed) && termGateOk && !autoNoTrans) {
                   // 自动采纳：将新版本设为 selected，删除旧版本，更新 ledger
-                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as any;
+                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as unknown as { id?: unknown } | undefined;
                   if (newVer) {
                     storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(rr.text ?? '', id, b.idx);
                     storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
-                    storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(newVer.id);
-                    storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, b.idx, newVer.id);
+                    storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(Number(newVer.id));
+                    storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, b.idx, Number(newVer.id));
                   }
                 }
               } catch {}
@@ -1057,12 +1088,12 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
             // 保留原文词条：重译前后版本都不含保留词 -> 自动标记无需翻译
             try {
               if (rr.ok && isRetranslation && !termGateOk) {
-                const grow = storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id) as any[];
-                const keepHit = grow.filter((g: any) => String(b.text).includes(String(g.term)));
+                const grow = storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id) as unknown as { term?: unknown }[];
+                const keepHit = grow.filter((g) => String(b.text).includes(String(g.term ?? '')));
                 if (keepHit.length) {
-                  const prevTargets = (storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as any[]).filter((v: any) => String(v.target ?? '') !== String(rr.text ?? '')).map((v: any) => String(v.target ?? ''));
+                  const prevTargets = (storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as unknown as { target?: unknown }[]).filter((v) => String(v.target ?? '') !== String(rr.text ?? '')).map((v) => String(v.target ?? ''));
                   const newText = String(rr.text ?? '');
-                  const anyVersionHasKeep = keepHit.some((g: any) => prevTargets.some((t: string) => t.includes(String(g.term))) || newText.includes(String(g.term)));
+                  const anyVersionHasKeep = keepHit.some((g) => prevTargets.some((t: string) => t.includes(String(g.term ?? ''))) || newText.includes(String(g.term ?? '')));
                   autoNoTrans = keepHit.length > 0 && !anyVersionHasKeep;
                   if (!anyVersionHasKeep) {
                     storage.db.prepare("UPDATE ledger SET target=source, channel='no-translation', ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?").run(id, b.idx);
@@ -1074,7 +1105,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
             } catch {}
             } catch {}
           }
-          try { const done = (storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as any)?.c ?? 0; const total = (storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as any)?.c ?? 0; broadcast({ type: 'task-progress', id, done, total }); } catch {}
+          try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as unknown as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as unknown as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
         };
 
         // 条目进入队列按优先级选一个翻译节点（单次选定写入批次）；全局条数 = 同时在飞批次数上限（默认5，全局公用）
@@ -1089,21 +1120,23 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, byNode: {} });
         let inFlightBatches = 0;
         const claimBatch = () => {
-          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as any[];
+          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as unknown as QueueRow[];
           if (rows.length === 0) return [];
-          const firstEntry = byIdx.get(rows[0].idx) ?? { source: '' };
-          const firstItem = { idx: rows[0].idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
+          const firstRow = rows[0];
+          if (!firstRow) return [];
+          const firstEntry = byIdx.get(firstRow.idx) ?? { source: '' };
+          const firstItem = { idx: firstRow.idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
           // 重译避开上次节点：与 processOne 旧逻辑一致（有历史版本避开最新版本节点，否则 ledger 重译标记避开上次节点）
-          let avoidNodeId: string | null = rows[0].avoid_node ?? null;
+          let avoidNodeId: string | null = firstRow.avoid_node ?? null;
           if (!avoidNodeId) {
             try {
-              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, rows[0].idx);
+              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, firstRow.idx);
               if (hasVer) {
-                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, rows[0].idx) as any;
-                avoidNodeId = vr?.node_id ?? null;
+                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, firstRow.idx) as unknown as { node_id?: unknown } | undefined;
+                avoidNodeId = vr?.node_id != null ? String(vr.node_id) : null;
               } else {
-                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, rows[0].idx) as any;
-                if (lr?.retranslate) avoidNodeId = lr?.node_id ?? null;
+                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx) as unknown as { node_id?: unknown; retranslate?: unknown } | undefined;
+                if (lr?.retranslate) avoidNodeId = lr?.node_id != null ? String(lr.node_id) : null;
               }
             } catch {}
           }
@@ -1111,16 +1144,16 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           const pickedProxy = proxyPool?.enabled ? proxyPool.pick() : undefined;
           const batchProxyArg = pickedProxy ? { host: pickedProxy.host, port: pickedProxy.port, protocol: pickedProxy.protocol } : null;
           const batchUsedProxy = pickedProxy ? `${pickedProxy.protocol ?? 'http'}://${pickedProxy.host}:${pickedProxy.port}` : null;
-          let nodeId = rows[0].preferred_node || '';
+          let nodeId = firstRow.preferred_node || '';
           if (!nodeId) {
             const picked = sched.pickNode(firstItem, new Set<string>(), avoidNodeId ?? undefined);
             if (!picked) return [];
             nodeId = picked.id;
           }
-          const node = schedNodes.find(n => n.id === nodeId) as any;
+          const node = schedNodes.find(n => n.id === nodeId);
           const maxChars = node?.maxChars ?? 5000;
           const target = Math.floor(maxChars * TARGET_RATIO);
-          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol?: string } | null; usedProxy?: string | null }[] = [];
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null }[] = [];
           let chars = 0;
           for (const r of rows) {
             const e = byIdx.get(r.idx) ?? { source: '' };
@@ -1164,16 +1197,16 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         } else {
         // 完成后生成最终输出文件
         try {
-          const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as any[];
+          const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as unknown as { idx: unknown; source?: unknown; target?: unknown; ok?: unknown }[];
           mkdirSync('data/output', { recursive: true });
           writeFileSync(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
           try {
             const stat = statSync(`data/output/${id}.json`);
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
-            const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as any;
+            const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as unknown as { name?: unknown; display_name?: unknown } | undefined;
             storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-              .run(`artifact-${id}`, id, taskRow?.name ?? taskRow?.display_name ?? id, `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
+              .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
           } catch {}
         } catch {}
         // 完成后清理进程临时文件
@@ -1181,7 +1214,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
           cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
         } catch {}
-        const failedCnt = (storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='failed'").get(id) as any)?.c ?? 0;
+        const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='failed'").get(id) as unknown as { c?: unknown } | undefined)?.c));
         if (failedCnt > 0) {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
           broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
@@ -1190,9 +1223,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           broadcast({ type: 'task-done', id });
         }
         }
-      } catch (e: any) {
+      } catch (e) {
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
-        broadcast({ type: 'task-failed', id, error: String(e?.message ?? e) });
+        broadcast({ type: 'task-failed', id, error: errMsg(e) });
       } finally {
         runningTasks.delete(id);
       }
@@ -1206,58 +1239,59 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
 
   // 批量删除低频候选术语：仅 kind=candidate 且 count<=maxCount，按 scope（global/任务id/all）限定。
   // 注册在 /glossary/:term 之前，避免参数路由捕获 batch-delete。
-  app.post('/glossary/batch-delete', async (req: any) => {
-    const body = req.body as any;
+  app.post('/glossary/batch-delete', async (req) => {
+    const body = req.body as { maxCount?: unknown; max_count?: unknown; scope?: unknown; taskId?: unknown; task_id?: unknown } | null;
     const maxCount = Number(body?.maxCount ?? body?.max_count);
     if (!Number.isFinite(maxCount) || maxCount < 0) return { ok: false, error: 'maxCount 无效' };
     const scope = body?.scope ?? body?.taskId ?? body?.task_id;
     const where: string[] = ["kind='candidate'", 'COALESCE(count,1)<=?', "(source IS NULL OR source<>'manual')"];
-    const params: any[] = [Math.floor(maxCount)];
+    const params: SqlVal[] = [Math.floor(maxCount)];
     if (scope === 'global' || scope === '') where.push("(task_id IS NULL OR task_id='')");
     else if (scope && scope !== 'all') { where.push('task_id=?'); params.push(String(scope)); }
-    const info = storage.db.prepare(`DELETE FROM glossary WHERE ${where.join(' AND ')}`).run(...params) as any;
-    const deleted = info?.changes ?? 0;
+    const info = storage.db.prepare(`DELETE FROM glossary WHERE ${where.join(' AND ')}`).run(...params) as { changes?: number | bigint };
+    const deleted = Number(info?.changes ?? 0);
     if (deleted) log.info({ deleted, maxCount, scope: scope ?? 'all' }, 'glossary batch delete by count');
     return { ok: true, deleted, maxCount };
   });
 
-  app.post('/glossary/:term', async (req: any) => {
+  app.post('/glossary/:term', async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
-    const body = req.body as any;
+    const body = req.body as GlossaryUpsertBody | null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const taskIdNorm = taskId ? String(taskId) : '';
-    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNorm) as any;
+    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNorm) as unknown as { kind?: unknown; target?: unknown } | undefined;
     const kind = body?.kind ?? g?.kind ?? 'candidate';
     const target = body?.target !== undefined ? body.target : (g?.target ?? null);
     // 保留原文类型不保存译文（选择保留原文时删除对应译文）
     const finalTarget = kind === 'keep' ? null : target;
     const sourceIn = body?.source === 'manual' ? 'manual' : 'extracted';
     storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)
-      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count, source=CASE WHEN excluded.source='manual' THEN 'manual' ELSE glossary.source END`).run(term, kind, finalTarget, taskIdNorm, body?.retranslate ? 1 : 0, body?.count ?? 1, Date.now(), sourceIn);
+      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count, source=CASE WHEN excluded.source='manual' THEN 'manual' ELSE glossary.source END`).run(term, String(kind), finalTarget != null ? String(finalTarget) : null, taskIdNorm, body?.retranslate ? 1 : 0, Number(body?.count ?? 1), Date.now(), sourceIn);
     return { ok: true };
   });
-  app.post('/glossary/:term/translate', async (req: any) => {
+  app.post('/glossary/:term/translate', async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
-    const body = req.body as any;
+    const body = req.body as { taskId?: unknown; task_id?: unknown; nodeId?: unknown; node_id?: unknown } | null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
-    const nodeId = body?.nodeId ?? body?.node_id ?? null;
+    const nodeIdRaw = body?.nodeId ?? body?.node_id ?? null;
+    const nodeId = nodeIdRaw != null ? String(nodeIdRaw) : null;
     const taskIdNormTr = taskId ? String(taskId) : '';
-    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNormTr) as any;
+    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNormTr) as unknown as { kind?: unknown; target?: unknown } | undefined;
     const kind = g?.kind ?? 'candidate';
     const target = g?.target ?? term;
     // 找出包含该术语的词条
-    const tasks = taskId ? [taskId] : (storage.db.prepare('SELECT id FROM tasks').all() as any[]).map((x:any)=>x.id);
+    const tasks: string[] = taskId ? [String(taskId)] : (storage.db.prepare('SELECT id FROM tasks').all() as unknown as { id: unknown }[]).map((x) => String(x.id));
     let count = 0;
     for (const tid of tasks) {
-      const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=?').all(tid) as any[];
+      const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=?').all(tid) as unknown as { idx: unknown; source?: unknown }[];
       for (const r of rows) {
-        if (!r.source || !r.source.includes(term)) continue;
+        if (r.source == null || !String(r.source).includes(term)) continue;
         // 标记需重译
-        storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(tid, r.idx);
+        storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(tid, Number(r.idx));
         // 重新入队（若未在队列）
-        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority) VALUES (?,?,?,?,?,?)').run(tid, r.idx, createHash('sha256').update(r.source).digest('hex'), 'pending', nodeId, 1); } catch {}
+        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority) VALUES (?,?,?,?,?,?)').run(tid, Number(r.idx), createHash('sha256').update(String(r.source)).digest('hex'), 'pending', nodeId, 1); } catch {}
         // 若已存在队列行，重置为 pending 并提升优先级、更新节点
-        try { storage.db.prepare("UPDATE queue SET status='pending', preferred_node=?, priority=1 WHERE task_id=? AND idx=?").run(nodeId, tid, r.idx); } catch {}
+        try { storage.db.prepare("UPDATE queue SET status='pending', preferred_node=?, priority=1 WHERE task_id=? AND idx=?").run(nodeId, tid, Number(r.idx)); } catch {}
         count++;
       }
       // 将任务状态置为 pending，便于重新运行
@@ -1267,11 +1301,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     return { ok: true, term, kind, target, affected: count };
   });
 
-  app.post('/glossary/:term/translate-single', async (req: any) => {
+  app.post('/glossary/:term/translate-single', async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
-    const body = req.body as any;
+    const body = req.body as { nodeId?: unknown; node_id?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
-    const adapterMap = new Map<string, any>([
+    const adapterMap = new Map<string, TranslationNode>([
       ['google-free', new (await import('../../infrastructure/nodes/free/google-node.js')).GoogleFreeNode()],
     ]);
     // lazy import all adapters like run loop
@@ -1300,7 +1334,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       // 未指定节点：用全部已启用节点各译一次，收集候选供用户选择（不落库）
       let enabledIds: string[] = [];
       try {
-        enabledIds = (storage.db.prepare('SELECT id FROM nodes WHERE enabled=1').all() as any[]).map((x: any) => String(x.id));
+        enabledIds = (storage.db.prepare('SELECT id FROM nodes WHERE enabled=1').all() as unknown as { id: unknown }[]).map((x) => String(x.id));
       } catch {}
       const ordered = enabledIds.filter((id) => adapterMap.has(id));
       const idsToTry = ordered.length ? ordered : [...adapterMap.keys()];
@@ -1322,6 +1356,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       return { ok: true, needsSelection: true, candidates };
     }
     const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
+    if (!adapter) return { ok: false, error: 'no adapter' };
     try {
       const r = await adapter.translate({ text: term, targetLang: 'zh-CN' });
       if (!r.ok) return { ok: false, error: r.error ?? 'translate failed' };
@@ -1335,20 +1370,20 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           .run(term, 'fixed', translated, '', 0, 1, Date.now(), 'extracted');
       }
       return { ok: true, translated, nodeId: wanted };
-    } catch (e: any) {
-      return { ok: false, error: String(e?.message ?? e) };
+    } catch (e) {
+      return { ok: false, error: errMsg(e) };
     }
   });
 
-  app.post('/glossary/translate-all', async (req: any) => {
-    const body = req.body as any;
+  app.post('/glossary/translate-all', async (req) => {
+    const body = req.body as { nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const scopeNorm = taskId ? String(taskId) : '';
     const rows = taskId
-      ? storage.db.prepare('SELECT term, kind FROM glossary WHERE task_id=?').all(scopeNorm) as any[]
-      : storage.db.prepare('SELECT term, kind FROM glossary').all() as any[];
-    const adapterMap = new Map<string, any>();
+      ? storage.db.prepare('SELECT term, kind FROM glossary WHERE task_id=?').all(scopeNorm) as unknown as { term: string; kind?: unknown }[]
+      : storage.db.prepare('SELECT term, kind FROM glossary').all() as unknown as { term: string; kind?: unknown }[];
+    const adapterMap = new Map<string, TranslationNode>();
     try {
       const { GoogleFreeNode } = await import('../../infrastructure/nodes/free/google-node.js');
       const { GoogleInternalNode } = await import('../../infrastructure/nodes/free/google-internal-node.js');
@@ -1372,22 +1407,22 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     // 一键翻译使用默认调度策略（优先级/失败率轮换选节点，失败换下一个节点），不使用专属节点
     const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
     try {
-      const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count FROM nodes').all() as any[];
+      const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all() as unknown as DbNodeRow[];
       const schedNodes = dbNodes
-        .filter((n: any) => !!n.enabled)
-        .map((n: any) => ({ id: n.id, enabled: true, maxChars: n.max_chars, maxConcurrent: 5, batch: !!n.batch, adult: !!n.adult, failureRate: (n.failure_count ?? 0) / 10, priority: n.priority ?? 0 }));
-      sched.setNodes(schedNodes as any);
+        .filter((n) => !!n.enabled)
+        .map((n) => ({ id: String(n.id), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: 5, batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }));
+      sched.setNodes(schedNodes);
     } catch {}
     let okCount = 0, failCount = 0;
-    const results: any[] = [];
+    const results: { term: string; ok: boolean; translated?: string; error?: string | undefined }[] = [];
     for (const r of rows) {
       try {
-        let tr: any = null;
+        let tr: { ok: boolean; text?: string; error?: string } | null = null;
         const failedSet = new Set<string>();
         const maxAttempts = Math.max(1, adapterMap.size);
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
           let pickedId = '';
-          try { pickedId = sched.pickNode({ idx: 0, kind: 'plain', text: r.term } as any, failedSet)?.id ?? ''; } catch {}
+          try { pickedId = sched.pickNode({ idx: 0, kind: 'plain', text: r.term }, failedSet)?.id ?? ''; } catch {}
           const ad = adapterMap.get(pickedId) ?? adapterMap.get('google-free');
           if (!ad) break;
           tr = await ad.translate({ text: r.term, targetLang: 'zh-CN' });
@@ -1405,18 +1440,18 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           failCount++;
           results.push({ term: r.term, ok: false, error: tr.error });
         }
-      } catch (e: any) {
+      } catch (e) {
         failCount++;
-        results.push({ term: r.term, ok: false, error: String(e?.message ?? e) });
+        results.push({ term: r.term, ok: false, error: errMsg(e) });
       }
     }
     return { ok: true, total: rows.length, okCount, failCount, results };
   });
 
-  app.delete('/glossary/:term', async (req: any) => {
+  app.delete('/glossary/:term', async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; retranslateAffected?: string }; Body: { taskId?: unknown; retranslateAffected?: unknown } | null }>) => {
     const { term } = req.params;
-    const taskId = (req.query?.taskId ?? req.body?.taskId ?? '') as string;
-    const retranslateAffected = req.query?.retranslateAffected === '1' || (req.body && req.body.retranslateAffected === true);
+    const taskId = String(req.query?.taskId ?? req.body?.taskId ?? '');
+    const retranslateAffected = req.query?.retranslateAffected === '1' || req.body?.retranslateAffected === true;
     try {
       if (taskId) storage.db.prepare('DELETE FROM glossary WHERE term=? AND task_id=?').run(term, taskId);
       else storage.db.prepare('DELETE FROM glossary WHERE term=? AND (task_id IS NULL OR task_id=\'\')').run(term);
@@ -1426,44 +1461,44 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
           try {
             const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
             const targets = taskId
-              ? storage.db.prepare("SELECT task_id, idx FROM ledger WHERE task_id=? AND source LIKE ? ESCAPE '\\'").all(taskId, like) as any[]
-              : storage.db.prepare("SELECT task_id, idx FROM ledger WHERE source LIKE ? ESCAPE '\\'").all(like) as any[];
+              ? storage.db.prepare("SELECT task_id, idx FROM ledger WHERE task_id=? AND source LIKE ? ESCAPE '\\'").all(taskId, like) as unknown as { task_id: unknown; idx: unknown }[]
+              : storage.db.prepare("SELECT task_id, idx FROM ledger WHERE source LIKE ? ESCAPE '\\'").all(like) as unknown as { task_id: unknown; idx: unknown }[];
             let marked = 0;
             const upd = storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?');
             for (let i = 0; i < targets.length; i += 500) {
               const batch = targets.slice(i, i + 500);
-              runInTransaction(() => { for (const r of batch) { upd.run(r.task_id, r.idx); marked++; } });
+              runInTransaction(() => { for (const r of batch) { upd.run(String(r.task_id), Number(r.idx)); marked++; } });
               await yieldToLoop();
             }
             log.info({ term, marked }, 'async glossary retranslate marking done');
             broadcast({ type: 'glossary-retranslate-done', term, count: marked });
-          } catch (e: any) {
-            log.warn({ term, error: String(e?.message ?? e) }, 'async glossary retranslate marking failed');
+          } catch (e) {
+            log.warn({ term, error: errMsg(e) }, 'async glossary retranslate marking failed');
           }
         })();
         return { ok: true, async: true };
       }
       return { ok: true };
-    } catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
+    } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
-  app.post('/glossary/:term/retranslate-affected', async (req: any) => {
+  app.post('/glossary/:term/retranslate-affected', async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string }; Body: { taskId?: unknown } | null }>) => {
     const { term } = req.params;
-    const taskId = (req.query?.taskId ?? req.body?.taskId ?? '') as string;
+    const taskId = String(req.query?.taskId ?? req.body?.taskId ?? '');
     try {
       const rows = taskId
-        ? storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger WHERE task_id=?').all(taskId) as any[]
-        : storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger').all() as any[];
+        ? storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger WHERE task_id=?').all(taskId) as unknown as RetranslateAffectedRow[]
+        : storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger').all() as unknown as RetranslateAffectedRow[];
       let n = 0;
       for (const r of rows) {
         if (r.channel === 'no-translation') continue;
         if (r.target && String(r.target).includes(term)) continue;
         if (r.source && String(r.source).includes(term)) {
-          storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(r.task_id, r.idx);
+          storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(String(r.task_id), Number(r.idx));
           n++;
         }
       }
       return { ok: true, affected: n };
-    } catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
+    } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
   registerLedgerRoutes({ app, storage });
 
@@ -1472,7 +1507,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
 
 
 
-  app.get('/glossary', async (req: any) => {
+  app.get('/glossary', async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
     try {
       const q = (req?.query ?? {}) as Record<string, unknown>;
       const scope = q.scope === undefined ? 'all' : String(q.scope);
@@ -1480,7 +1515,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       const pageSize = Math.min(200, Math.max(1, Number.parseInt(String(q.pageSize ?? '10'), 10) || 10));
       const page = Math.max(1, Number.parseInt(String(q.page), 10) || 1);
       const where: string[] = [];
-      const params: any[] = [];
+      const params: SqlVal[] = [];
       if (scope === 'global') where.push("(task_id IS NULL OR task_id='')");
       else if (scope !== 'all' && scope !== '') { where.push('task_id=?'); params.push(scope); }
       if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
@@ -1490,8 +1525,8 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       if (scope === 'all' || scope === '') {
         const orphanCond = "(task_id IS NULL OR task_id='' OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = glossary.task_id))";
         const effWhere = whereSql ? `${whereSql} AND ${orphanCond}` : ` WHERE ${orphanCond}`;
-        const allRows = storage.db.prepare(`SELECT * FROM glossary${effWhere}`).all(...params) as any[];
-        const byTerm = new Map<string, any>();
+        const allRows = storage.db.prepare(`SELECT * FROM glossary${effWhere}`).all(...params) as unknown as GlossaryListRow[];
+        const byTerm = new Map<string, GlossaryListRow>();
         for (const r of allRows) {
           const cur = byTerm.get(r.term);
           if (!cur) { byTerm.set(r.term, { ...r }); continue; }
@@ -1507,7 +1542,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         const total = deduped.length;
         return { rows: deduped.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
       }
-      const total = (storage.db.prepare(`SELECT COUNT(*) c FROM glossary${whereSql}`).get(...params) as any)?.c ?? 0;
+      const total = (rowCount((storage.db.prepare(`SELECT COUNT(*) c FROM glossary${whereSql}`).get(...params) as unknown as { c?: unknown } | undefined)?.c));
       const rows = storage.db.prepare(`SELECT * FROM glossary${whereSql} ORDER BY COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`).all(...params, pageSize, (page - 1) * pageSize);
       return { rows, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
     } catch { return { rows: [], total: 0, page: 1, pageSize: 10, totalPages: 1 }; }
