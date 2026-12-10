@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { env } from '../config/env.js';
+import { logger } from '../logging/logger.js';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -72,7 +73,7 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
       ? new SocksProxyAgent(proxyUrl)
       : new HttpsProxyAgent(proxyUrl);
     const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
-    try { (await import('node:fs')).appendFileSync(env.LOG_PATH, `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
+    try { logger.debug({ scope: 'proxy' }, `via ${proxyUrl} -> ${urlStr}`); } catch {}
     return fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
   }
   const cfg = loadProxyConfig();
