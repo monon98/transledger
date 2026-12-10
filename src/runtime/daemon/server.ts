@@ -27,7 +27,7 @@ export async function buildServer(dbPath: string) {
   const tokens = new Set<string>();
   const authEnabled = process.env.AUTH_ENABLED !== 'false';
   app.post('/auth/login', async (req) => {
-    const body = req.body as any;
+    const body = (req.body ?? null) as { username?: unknown; password?: unknown } | null;
     if (body?.username === (process.env.ADMIN_USER ?? 'admin') && body?.password === (process.env.ADMIN_PASS ?? 'admin')) {
       const t = randomBytes(32).toString('hex');
       tokens.add(t);
@@ -49,7 +49,7 @@ export async function buildServer(dbPath: string) {
   app.get('/health', async () => ({ ok: true }));
   const pathMod = await import('node:path');
   const fs = await import('node:fs');
-  const serveWeb = async (_req: any, reply: any) => {
+  const serveWeb = async (_req: import('fastify').FastifyRequest, reply: import('fastify').FastifyReply) => {
     for (const p of ['web/index.html', 'dist-web/index.html']) {
       try { const html = fs.readFileSync(p, 'utf8'); reply.type('text/html').send(html); return; } catch { /* try next */ }
     }
@@ -58,8 +58,8 @@ export async function buildServer(dbPath: string) {
   app.get('/ui', serveWeb);
   app.get('/app', serveWeb);
   // 静态资源：/web/* -> web/ 目录
-  app.get('/web/*', async (req: any, reply: any) => {
-    const rel = (req.params['*'] || '').replace(/\.\./g, '');
+  app.get('/web/*', async (req, reply) => {
+    const rel = String((req.params as { '*': string })['*'] || '').replace(/\.\./g, '');
     const fp = pathMod.join(process.cwd(), 'web', rel);
     try {
       const data = fs.readFileSync(fp);
@@ -76,7 +76,7 @@ export async function buildServer(dbPath: string) {
   // 延迟删除清理函数（支持异常断电/退出后的恢复）
   const runCleanup = async () => {
     try {
-      const rows = storage.db.prepare('SELECT id FROM tasks WHERE status=? AND delete_after IS NOT NULL AND delete_after <= ?').all('pending_delete', Date.now()) as any[];
+      const rows = storage.db.prepare('SELECT id FROM tasks WHERE status=? AND delete_after IS NOT NULL AND delete_after <= ?').all('pending_delete', Date.now()) as unknown as { id: string }[];
       for (const r of rows) {
         const id = r.id;
         try { storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id); } catch {}
@@ -99,7 +99,7 @@ export async function buildServer(dbPath: string) {
 
     // 崩溃恢复：将上次异常退出时遗留的 running 任务标记为 pending（可重新运行）
     try {
-      const running = storage.db.prepare("SELECT id FROM tasks WHERE status='running'").all() as any[];
+      const running = storage.db.prepare("SELECT id FROM tasks WHERE status='running'").all() as unknown as { id: string }[];
       for (const r of running) {
         try { storage.db.prepare("UPDATE tasks SET status='pending', updated_at=? WHERE id=?").run(Date.now(), r.id); } catch {}
         // 队列 claimed 残留一并回滚 pending，否则崩溃时在途批次永远不会被重新认领
@@ -132,7 +132,7 @@ export async function buildServer(dbPath: string) {
       const pathMod = await import('node:path');
       const now = Date.now();
       const base = pathMod.resolve(process.cwd(), 'data/output');
-      const safeArtifactPath = (input: any): string | null => {
+      const safeArtifactPath = (input: unknown): string | null => {
         if (input == null) return null;
         let s = String(input);
         s = s.replace(/^\.?[\\\/]/, '');
@@ -141,7 +141,7 @@ export async function buildServer(dbPath: string) {
         if (r === base || r.startsWith(base + pathMod.sep)) return r;
         return null;
       };
-      const rows = storage.db.prepare('SELECT id, file_path, file_name FROM artifacts WHERE expires_at <= ? OR deleted_at IS NOT NULL').all(now) as any[];
+      const rows = storage.db.prepare('SELECT id, file_path, file_name FROM artifacts WHERE expires_at <= ? OR deleted_at IS NOT NULL').all(now) as unknown as { id: string; file_path?: string | null; file_name?: string | null }[];
       for (const r of rows) {
         const fp = safeArtifactPath(r.file_path ?? r.file_name);
         if (fp) { try { if (fsMod.existsSync(fp)) fsMod.unlinkSync(fp); } catch {} }
@@ -152,7 +152,7 @@ export async function buildServer(dbPath: string) {
     // 审计日志保留期清理（默认30天，可配置）
     try {
       const getSetting = (key: string): string | null => {
-        try { const r = storage.db.prepare('SELECT value FROM app_settings WHERE key=?').get(key) as any; if (r?.value != null) return String(r.value); } catch {}
+        try { const r = storage.db.prepare('SELECT value FROM app_settings WHERE key=?').get(key) as { value?: unknown }; if (r?.value != null) return String(r.value); } catch {}
         return null;
       };
       const v = getSetting('logRetentionDays');
