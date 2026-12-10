@@ -110,9 +110,9 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
     if (!fp) { reply.code(400); return { error: 'invalid path' }; }
-    const fs = await import('node:fs');
-    if (!fs.existsSync(fp)) { reply.code(404); return { error: 'not found' }; }
-    const buf = fs.readFileSync(fp);
+    const { readFile, access } = await import('node:fs/promises');
+    try { await access(fp); } catch { reply.code(404); return { error: 'not found' }; }
+    const buf = await readFile(fp);
      const ext = String(fileName).toLowerCase().split('.').pop() || '';
      const contentType = ext === 'json' ? 'application/json; charset=utf-8' : ext === 'txt' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
      reply.header('Content-Type', contentType);
