@@ -2,7 +2,7 @@
  * 应用层：任务文件清理与删除条件检查。
  */
 
-import { rmSync, existsSync, unlinkSync } from 'node:fs';
+import { access, constants, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
@@ -10,7 +10,7 @@ import { join } from 'node:path';
  * @param workDirOrTaskId 工作目录路径或任务 ID。
  * @param keepOutput 是否保留输出文件（导出文件）。默认 false（删除）。
  */
-export function cleanupTaskFiles(workDirOrTaskId: string, keepOutput = false): void {
+export async function cleanupTaskFiles(workDirOrTaskId: string, keepOutput = false): Promise<void> {
   const isPath = workDirOrTaskId.includes('/') || workDirOrTaskId.includes('\\');
   let workDir: string;
   let taskId: string;
@@ -23,28 +23,27 @@ export function cleanupTaskFiles(workDirOrTaskId: string, keepOutput = false): v
   }
 
   // 1. 清理进程临时子目录
-  if (existsSync(workDir)) {
+  try {
+    await access(workDir, constants.F_OK);
     const targets = ['queue', 'checkpoint', 'intermediate'];
     for (const t of targets) {
       const p = join(workDir, t);
-      if (existsSync(p)) rmSync(p, { recursive: true, force: true });
+      await rm(p, { recursive: true, force: true });
     }
     if (!keepOutput) {
       const outDir = join(workDir, 'output');
-      if (existsSync(outDir)) rmSync(outDir, { recursive: true, force: true });
+      await rm(outDir, { recursive: true, force: true });
     }
+  } catch {
+    // Work directory does not exist; cleanup is a no-op.
   }
   // 2. 清理 pending entries 临时文件
   const pendingFile = join('data', 'tasks', `${taskId}.json`);
-  if (existsSync(pendingFile)) {
-    try { unlinkSync(pendingFile); } catch {}
-  }
+  try { await unlink(pendingFile); } catch {}
   // 3. 清理导出文件（除非 keepOutput）
   if (!keepOutput) {
     const outputFile = join('data', 'output', `${taskId}.json`);
-    if (existsSync(outputFile)) {
-      try { unlinkSync(outputFile); } catch {}
-    }
+    try { await unlink(outputFile); } catch {}
   }
 }
 
@@ -52,8 +51,8 @@ export function cleanupTaskFiles(workDirOrTaskId: string, keepOutput = false): v
  * 清理任务的所有文件（包括导出文件），用于延迟删除到期时。
  * @param taskId 任务 ID。
  */
-export function cleanupAllTaskFiles(taskId: string): void {
-  cleanupTaskFiles(taskId, false);
+export async function cleanupAllTaskFiles(taskId: string): Promise<void> {
+  await cleanupTaskFiles(taskId, false);
 }
 
 /**

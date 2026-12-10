@@ -342,7 +342,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       storage.db.prepare('DELETE FROM entry_versions WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM glossary WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
-      try { const { cleanupAllTaskFiles } = await import('../../application/task/cleanup.js'); cleanupAllTaskFiles(id); } catch {}
+      try { const { cleanupAllTaskFiles } = await import('../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch {}
       broadcast({ type: 'task-deleted', id });
       return { ok: true, deleted: true, immediate: true, cancelledImport: true };
     }
@@ -353,7 +353,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
       storage.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
-      try { const { cleanupAllTaskFiles } = await import('../../application/task/cleanup.js'); cleanupAllTaskFiles(id); } catch {}
+      try { const { cleanupAllTaskFiles } = await import('../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch {}
       broadcast({ type: 'task-deleted', id });
       return { ok: true, deleted: true, immediate: true };
     }
@@ -1213,7 +1213,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         // 完成后清理进程临时文件
         try {
           const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
-          cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
+          await cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
         } catch {}
         const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='failed'").get(id) as unknown as { c?: unknown } | undefined)?.c));
         if (failedCnt > 0) {

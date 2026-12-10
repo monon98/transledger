@@ -18,7 +18,7 @@ describe('task isolation (WP3.3)', () => {
 });
 
 describe('task cleanup (WP3.5)', () => {
-  it('cleanup removes process files but keeps output', () => {
+  it('cleanup removes process files but keeps output', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ts-'));
     const work = join(dir, 'work', 't1');
     mkdirSync(join(work, 'queue'), { recursive: true });
@@ -26,7 +26,7 @@ describe('task cleanup (WP3.5)', () => {
     mkdirSync(join(work, 'intermediate'), { recursive: true });
     mkdirSync(join(work, 'output'), { recursive: true });
     writeFileSync(join(work, 'output', 'out.json'), '{}');
-    cleanupTaskFiles(work, true);
+    await cleanupTaskFiles(work, true);
     expect(existsSync(join(work, 'queue'))).toBe(false);
     expect(existsSync(join(work, 'checkpoint'))).toBe(false);
     expect(existsSync(join(work, 'intermediate'))).toBe(false);
