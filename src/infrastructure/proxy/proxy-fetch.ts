@@ -91,7 +91,7 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
     ? new SocksProxyAgent(proxyUrl)
     : new HttpsProxyAgent(proxyUrl);
   const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
-  try { (await import('node:fs')).appendFileSync(env.LOG_PATH, `[proxy] via ${proxyUrl} -> ${urlStr}\n`); } catch {}
+  try { logger.debug({ scope: 'proxy', via: proxyUrl, url: urlStr }, 'proxy request'); } catch {}
   try {
     return await fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
   } finally {
