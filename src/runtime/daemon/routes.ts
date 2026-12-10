@@ -7,7 +7,6 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
 import { childLogger } from '../../infrastructure/logging/logger.js';
 const log = childLogger('daemon');
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import { join, resolve, sep, isAbsolute } from 'node:path';
 import { classifyTranslationFailure, isProxyRetryable, isProviderSwitch } from '../../application/translation/failure-classifier.js';
@@ -161,11 +160,12 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     };
     const exported = buildExportMap(rows.filter((r) => r.target && r.ok).map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? '')) })));
     try {
-      mkdirSync('data/output', { recursive: true });
-      writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+      const fsPromises = await import('node:fs/promises');
+      await fsPromises.mkdir('data/output', { recursive: true });
+      await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
       // 登记产物记录（与删除路径共用同一 artifact-${id}/${id}.json，重复下载直接覆盖更新）
       try {
-        const stat = statSync(`data/output/${id}.json`);
+        const stat = await fsPromises.stat(`data/output/${id}.json`);
         const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
         const now = Date.now();
         const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as unknown as { name?: unknown; display_name?: unknown } | undefined;
@@ -369,12 +369,12 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     };
     const exported = buildExportMap(rows.filter((r) => r.target && r.ok).map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
     try {
-      const fs = await import('node:fs');
-      fs.mkdirSync('data/output', { recursive: true });
-      fs.writeFileSync(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+      const fsPromises = await import('node:fs/promises');
+      await fsPromises.mkdir('data/output', { recursive: true });
+      await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
       // 登记产物记录，便于产物管理页下载/删除与保留期清理
       try {
-        const stat = fs.statSync(`data/output/${id}.json`);
+        const stat = await fsPromises.stat(`data/output/${id}.json`);
         const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
         const now = Date.now();
         const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as unknown as { name?: unknown; display_name?: unknown } | undefined;
@@ -532,7 +532,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     // 术语自动生成译文开关（config/default.json: termAutoTranslate），沿用旧读取顺序
     let autoTranslate = false;
     try { const cfg = ((globalThis as unknown as Record<string, unknown>).__config ?? {}) as { termAutoTranslate?: unknown }; autoTranslate = cfg.termAutoTranslate === true; } catch {}
-    try { const cfg = JSON.parse(readFileSync('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
+    try { const fsPromises = await import('node:fs/promises'); const cfg = JSON.parse(await fsPromises.readFile('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
     const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
     let hasEnabledNode = false;
     try { hasEnabledNode = (importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all() as unknown as Row[]).length > 0; } catch {}
@@ -1198,10 +1198,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
         // 完成后生成最终输出文件
         try {
           const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as unknown as { idx: unknown; source?: unknown; target?: unknown; ok?: unknown }[];
-          mkdirSync('data/output', { recursive: true });
-          writeFileSync(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
+          const fsPromises = await import('node:fs/promises');
+          await fsPromises.mkdir('data/output', { recursive: true });
+          await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
           try {
-            const stat = statSync(`data/output/${id}.json`);
+            const stat = await fsPromises.stat(`data/output/${id}.json`);
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
             const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as unknown as { name?: unknown; display_name?: unknown } | undefined;
