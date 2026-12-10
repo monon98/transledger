@@ -16,20 +16,23 @@ interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'htt
 /** 读取代理配置（从 SQLite）。 */
 function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxParallel: number } {
   const dbPath = env.DB_PATH;
+  let db: DatabaseSync | undefined;
   try {
     if (!existsSync(dbPath)) return { enabled: false, endpoints: [], maxParallel: 3 };
-    const db = new DatabaseSync(dbPath);
+    db = new DatabaseSync(dbPath);
     const enabledRow = db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as { value?: unknown } | undefined;
     const mpRow = db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as { value?: unknown } | undefined;
     const endpoints = db.prepare('SELECT * FROM proxy_endpoints').all() as unknown as { id?: unknown; host?: unknown; port?: unknown; protocol?: unknown; healthy?: unknown }[];
-    db.close();
     return {
       enabled: enabledRow?.value === '1',
       endpoints: endpoints.map(r => ({ id: String(r.id ?? ''), host: String(r.host ?? ''), port: Number(r.port ?? 0), protocol: (r.protocol === 'socks5' ? 'socks5' : 'http') as 'http' | 'socks5', healthy: !!r.healthy })),
       maxParallel: mpRow ? Number(mpRow.value) || 3 : 3,
     };
-  } catch {
+  } catch (error) {
+    logger.debug({ scope: 'proxy', error: error instanceof Error ? error.message : String(error) }, 'proxy config load failed');
     return { enabled: false, endpoints: [], maxParallel: 3 };
+  } finally {
+    db?.close();
   }
 }
 
