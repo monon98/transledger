@@ -18,7 +18,7 @@ import { env } from '../../infrastructure/config/env.js';
  */
 export async function buildServer(dbPath: string) {
   mkdirSync('data', { recursive: true });
-  const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
+  const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024, trustProxy: env.TRUST_PROXY });
   await app.register(websocket);
   const storage = createStorage(dbPath);
   const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch {} };
@@ -36,11 +36,14 @@ export async function buildServer(dbPath: string) {
   }
 
   const clientIp = (req: import('fastify').FastifyRequest): string => {
-    const xf = req.headers['x-forwarded-for'];
-    if (typeof xf === 'string' && xf) return (xf.split(',')[0] ?? '').trim() || 'unknown';
+    // 仅在显式信任代理时才读取 X-Forwarded-For，避免客户端伪造来源 IP 绕过登录限流。
+    if (env.TRUST_PROXY) {
+      const xf = req.headers['x-forwarded-for'];
+      if (typeof xf === 'string' && xf) return (xf.split(',')[0] ?? '').trim() || 'unknown';
+    }
     return req.ip || req.socket?.remoteAddress || 'unknown';
-  };
 
+  };
   app.post('/auth/login', { schema: { body: { type: 'object', properties: { username: { type: 'string' }, password: { type: 'string' } }, additionalProperties: true } } }, async (req, reply) => {
     const ip = clientIp(req);
     const now = Date.now();

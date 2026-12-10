@@ -19,6 +19,10 @@ const schema = z.object({
     .string()
     .optional()
     .transform((v) => v === 'true'),
+  TRUST_PROXY: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
 });
 
 /**
