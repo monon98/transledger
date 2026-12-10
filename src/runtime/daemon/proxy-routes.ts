@@ -68,29 +68,32 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
   }
   // 启动时从数据库恢复已保存的代理配置
   try {
-    const enabledRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as any;
+    const enabledRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as { value?: unknown };
     if (enabledRow) proxyPool.enabled = enabledRow.value === '1';
-    const mpRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as any;
+    const mpRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as { value?: unknown };
     if (mpRow) proxyPool.maxParallel = Number(mpRow.value) || 5;
-    const maRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_active'").get() as any;
+    const maRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_active'").get() as { value?: unknown };
     if (maRow) proxyPool.maxActive = Number(maRow.value) || 10;
-    const rifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='refresh_interval_ms'").get() as any;
+    const rifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='refresh_interval_ms'").get() as { value?: unknown };
     if (rifRow) proxyPool.refreshIntervalMs = Number(rifRow.value) || 86400000;
-    const arRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='auto_refresh'").get() as any;
+    const arRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='auto_refresh'").get() as { value?: unknown };
     if (arRow) proxyPool.autoRefresh = arRow.value === '1';
-    const pifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_interval_ms'").get() as any;
+    const pifRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_interval_ms'").get() as { value?: unknown };
     if (pifRow) proxyPool.pingIntervalMs = Number(pifRow.value) || 600000;
-    const mprRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_proxy_retries'").get() as any;
+    const mprRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='max_proxy_retries'").get() as { value?: unknown };
     if (mprRow) proxyPool.maxProxyRetries = Number(mprRow.value) || 3;
-    const pdRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_degraded_threshold'").get() as any;
+    const pdRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_degraded_threshold'").get() as { value?: unknown };
     if (pdRow) proxyPool.thresholds.pingDegraded = Number(pdRow.value) || 3;
-    const puRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_unhealthy_threshold'").get() as any;
+    const puRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_unhealthy_threshold'").get() as { value?: unknown };
     if (puRow) proxyPool.thresholds.pingUnhealthy = Number(puRow.value) || 6;
-    const prRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_remove_threshold'").get() as any;
+    const prRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='ping_remove_threshold'").get() as { value?: unknown };
     if (prRow) proxyPool.thresholds.pingRemove = Number(prRow.value) || 9;
-    const sfrRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='subscription_fail_remove_threshold'").get() as any;
+    const sfrRow = storage.db.prepare("SELECT value FROM proxy_settings WHERE key='subscription_fail_remove_threshold'").get() as { value?: unknown };
     if (sfrRow) proxyPool.thresholds.subscriptionFailRemove = Number(sfrRow.value) || 5;
-    const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as any[];
+    const rows = storage.db.prepare('SELECT * FROM proxy_endpoints').all() as unknown as {
+      id: string; host: string; port: number; protocol: 'http' | 'socks5'; healthy: number; latency: number;
+      last_check: number; last_success_at?: number; ping_fail_count?: number; fail_count: number; priority?: number; active: number; upstream_subscription?: string | null;
+    }[];
     for (const r of rows) proxyPool.endpoints.push({
       id: r.id, host: r.host, port: r.port, protocol: r.protocol,
       healthy: !!r.healthy, latency: r.latency, lastCheck: r.last_check,
@@ -100,7 +103,9 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     });
     // 端点加载完成后重新应用上限，裁剪超限的激活节点
     proxyPool.maxActive = proxyPool.maxActive;
-    const subs = storage.db.prepare('SELECT * FROM proxy_subscriptions').all() as any[];
+    const subs = storage.db.prepare('SELECT * FROM proxy_subscriptions').all() as unknown as {
+      id?: string; url: string; fail_count?: number; last_refresh_at?: number; last_error?: string | null; status?: ProxySubscription['status']; removed_at?: number | null;
+    }[];
     for (const s of subs) {
       proxyPool.addSubscription(s.url, s.id ?? undefined);
       const sub = proxyPool.subscriptions.find(x => x.url === s.url);
@@ -176,8 +181,8 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
         const healthy = proxyPool.endpoints.filter(e => e.healthy).length;
         const active = proxyPool.endpoints.filter(e => e.active).length;
         proxyLog(`auto-ping: ${healthy}/${proxyPool.endpoints.length} healthy, active ${active}/${proxyPool.maxActive}`);
-      } catch (e: any) {
-        proxyLog(`auto-ping failed: ${e?.message ?? e}`);
+      } catch (e) {
+        proxyLog(`auto-ping failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     setTimeout(runPingLoop, proxyPool.pingIntervalMs);
@@ -193,13 +198,13 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
         const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
         for (const u of removed) {
           proxyLog(`subscription auto-removed (refresh failures): ${u}`);
-          const meta = beforeMeta.get(u) ?? {};
-          try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: (meta as any).failCount ?? null, lastError: (meta as any).lastError ?? null, lastRefreshAt: (meta as any).lastRefreshAt ?? null, status: (meta as any).status ?? null })); } catch {}
+          const meta = beforeMeta.get(u) ?? { failCount: null, lastError: null, lastRefreshAt: null, status: null };
+          try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: meta.failCount ?? null, lastError: meta.lastError ?? null, lastRefreshAt: meta.lastRefreshAt ?? null, status: meta.status ?? null })); } catch {}
         }
         saveProxy();
         proxyLog(`auto-refresh: imported ${n} (total ${proxyPool.endpoints.length}, subs ${proxyPool.subscriptions.length})`);
-      } catch (e: any) {
-        proxyLog(`auto-refresh failed: ${e?.message ?? e}`);
+      } catch (e) {
+        proxyLog(`auto-refresh failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     setTimeout(runRefreshLoop, proxyPool.refreshIntervalMs);
@@ -215,7 +220,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     saveProxy();
     return n;
   };
-  const sortSubs = (subs: ProxySubscription[]) => subs.map((s: any) => ({
+  const sortSubs = (subs: ProxySubscription[]) => subs.map((s) => ({
     id: s.id,
     url: s.url,
     endpointCount: proxyPool.endpoints.filter(e => e.upstreamSubscription === s.id || e.upstreamSubscription === s.url).length,
@@ -244,15 +249,15 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     subscriptions: sortSubs(proxyPool.subscriptions),
     subscriptionUrls: proxyPool.subscriptionUrls,
   }));
-  app.post('/proxy/enabled', async (req: any) => {
-    const body = req.body as any;
+  app.post('/proxy/enabled', async (req) => {
+    const body = (req.body ?? null) as { enabled?: unknown } | null;
     proxyPool.enabled = !!body?.enabled;
     saveProxy();
     proxyLog(`proxy ${proxyPool.enabled ? 'enabled' : 'disabled'}`);
     return { enabled: proxyPool.enabled };
   });
-  app.post('/proxy/max-parallel', async (req: any) => {
-    const body = req.body as any;
+  app.post('/proxy/max-parallel', async (req) => {
+    const body = (req.body ?? null) as { maxParallel?: unknown } | null;
     const v = Number(body?.maxParallel);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxParallel' };
     const pendingMp = ensurePendingProxySettings();
@@ -261,8 +266,8 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     proxyLog(`proxy maxParallel saved (pending apply at next run): ${pendingMp.maxParallel}`);
     return { ok: true, applied: false, maxParallel: pendingMp.maxParallel };
   });
-  app.post('/proxy/max-active', async (req: any) => {
-    const body = req.body as any;
+  app.post('/proxy/max-active', async (req) => {
+    const body = (req.body ?? null) as { maxActive?: unknown } | null;
     const v = Number(body?.maxActive);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxActive' };
     const pendingMa = ensurePendingProxySettings();
@@ -271,19 +276,19 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     proxyLog(`proxy maxActive saved (pending apply at next run): ${pendingMa.maxActive}`);
     return { ok: true, applied: false, maxActive: pendingMa.maxActive };
   });
-  app.post('/proxy/import', async (req: any) => {
-    const body = req.body as any;
+  app.post('/proxy/import', async (req) => {
+    const body = (req.body ?? null) as { subscriptionUrl?: unknown; yaml?: unknown } | null;
     const subUrl = body?.subscriptionUrl ?? null;
-    if (subUrl) proxyPool.addSubscription(subUrl);
-    const sub = subUrl ? proxyPool.subscriptions.find((s) => s.url === subUrl) : null;
-    const n = proxyPool.importFromClashYaml(body?.yaml ?? '', sub?.id ?? subUrl);
+    if (typeof subUrl === 'string' && subUrl) proxyPool.addSubscription(subUrl);
+    const sub = (typeof subUrl === 'string' && subUrl) ? proxyPool.subscriptions.find((s) => s.url === subUrl) : null;
+    const n = proxyPool.importFromClashYaml(String(body?.yaml ?? ''), sub?.id ?? (typeof subUrl === 'string' ? subUrl : null));
     saveProxy();
     proxyLog(`imported ${n} endpoints from YAML (total ${proxyPool.endpoints.length})`);
     return { imported: n, total: proxyPool.endpoints.length, subscription: subUrl ? { id: sub?.id ?? null, url: subUrl, endpointCount: proxyPool.endpoints.filter((e) => e.upstreamSubscription === (sub?.id ?? subUrl)).length } : null };
   });
-  app.post('/proxy/import-url', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
+  app.post('/proxy/import-url', async (req) => {
+    const body = (req.body ?? null) as { url?: unknown } | null;
+    const url = typeof body?.url === 'string' ? body.url : null;
     if (!url) return { error: 'url required' };
     try {
       const n = await fetchSubscription(url);
@@ -292,21 +297,22 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       const sid = sub?.id ?? url;
       const epCount = proxyPool.endpoints.filter((e) => e.upstreamSubscription === sid || e.upstreamSubscription === url).length;
       return { imported: n, updated: Math.max(0, epCount - n), total: proxyPool.endpoints.length, subscription: sub ? { id: sub.id, url: sub.url, endpointCount: epCount, failCount: sub.failCount, lastRefreshAt: sub.lastRefreshAt, lastError: sub.lastError, status: sub.status } : null };
-    } catch (e: any) {
-      proxyLog(`import-url failed: ${e?.message ?? e}`);
-      return { error: String(e?.message ?? e) };
+    } catch (e) {
+      const em = e instanceof Error ? e.message : String(e);
+      proxyLog(`import-url failed: ${em}`);
+      return { error: em };
     }
   });
-  app.post('/proxy/remove-subscription', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
+  app.post('/proxy/remove-subscription', async (req) => {
+    const body = (req.body ?? null) as { url?: unknown; removeEndpoints?: unknown } | null;
+    const url = typeof body?.url === 'string' ? body.url : null;
     if (!url) return { error: 'url required' };
     const __sub = proxyPool.subscriptions.find((s) => s.url === url || s.id === url);
-    const __sid = __sub?.id ?? url;
+    const __sid = (__sub?.id ?? (url as string));
     const affectedEndpointsList = proxyPool.endpoints.filter((e) => e.upstreamSubscription === __sid);
     const affected = affectedEndpointsList.length;
     const removeEndpoints = !!body?.removeEndpoints;
-    proxyPool.removeSubscription(__sid);
+    proxyPool.removeSubscription(__sid as string);
     if (removeEndpoints) {
       for (const e of affectedEndpointsList) proxyPool.deleteEndpoint(e.id);
     }
@@ -315,9 +321,9 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-remove-${Date.now()}`, null, 'user', 'subscription_removed', url, 'ok', Date.now(), JSON.stringify({ affectedEndpoints: affected, removeEndpoints })); } catch {}
     return { removedSubscription: url, affectedEndpoints: affected, removedEndpoints: removeEndpoints ? affected : 0, subscriptions: sortSubs(proxyPool.subscriptions) };
   });
-  app.post('/proxy/refresh', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
+  app.post('/proxy/refresh', async (req) => {
+    const body = (req.body ?? null) as { url?: unknown } | null;
+    const url = typeof body?.url === 'string' ? body.url : null;
     try {
       let imported = 0;
       const beforeUrls = new Set(proxyPool.subscriptionUrls);
@@ -332,25 +338,26 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
       for (const u of removed) {
         proxyLog(`subscription auto-removed (refresh failures): ${u}`);
-        const meta = beforeMeta.get(u) ?? {};
-        try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: (meta as any).failCount ?? null, lastError: (meta as any).lastError ?? null, lastRefreshAt: (meta as any).lastRefreshAt ?? null, status: (meta as any).status ?? null })) } catch {}
+        const meta = beforeMeta.get(u) ?? { failCount: null, lastError: null, lastRefreshAt: null, status: null };
+        try { storage.db.prepare('INSERT INTO audit_log (id,task_id,actor,action,target,result,ts,meta) VALUES (?,?,?,?,?,?,?,?)').run(`sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, null, 'system', 'subscription_auto_removed', u, 'removed', Date.now(), JSON.stringify({ failCount: meta.failCount ?? null, lastError: meta.lastError ?? null, lastRefreshAt: meta.lastRefreshAt ?? null, status: meta.status ?? null })) } catch {}
       }
       const __sub = url ? proxyPool.subscriptions.find((s) => s.url === url || s.id === url) : null;
-      const __sid = __sub?.id ?? url;
+      const __sid = __sub?.id ?? (url as unknown as string | null);
       const updated = url
         ? Math.max(0, proxyPool.endpoints.filter((e) => e.upstreamSubscription === __sid).length - imported)
         : Math.max(0, proxyPool.endpoints.filter((e) => e.upstreamSubscription !== null).length - imported);
       saveProxy();
       proxyLog(`refreshed ${url ?? 'all'}: imported ${imported} (total ${proxyPool.endpoints.length})`);
       return { imported, updated, removedSubscriptions: removed, total: proxyPool.endpoints.length };
-    } catch (e: any) {
-      proxyLog(`refresh failed: ${e?.message ?? e}`);
-      return { error: String(e?.message ?? e) };
+    } catch (e) {
+      const em = e instanceof Error ? e.message : String(e);
+      proxyLog(`refresh failed: ${em}`);
+      return { error: em };
     }
   });
-  app.post('/proxy/refresh-subscription', async (req: any) => {
-    const body = req.body as any;
-    const url = body?.url;
+  app.post('/proxy/refresh-subscription', async (req) => {
+    const body = (req.body ?? null) as { url?: unknown } | null;
+    const url = typeof body?.url === 'string' ? body.url : null;
     if (!url) return { error: 'url required' };
     try {
       const beforeUrls = new Set(proxyPool.subscriptionUrls);
@@ -358,12 +365,16 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
       saveProxy();
       return { url, imported: n, removed: removed.length > 0, removedSubscriptions: removed, total: proxyPool.endpoints.length };
-    } catch (e: any) {
-      return { error: String(e?.message ?? e) };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
     }
   });
-  app.post('/proxy/settings', async (req: any) => {
-    const body = req.body as any;
+  app.post('/proxy/settings', async (req) => {
+    const body = (req.body ?? null) as {
+      refreshIntervalMs?: unknown; autoRefresh?: unknown; pingIntervalMs?: unknown; maxProxyRetries?: unknown;
+      thresholds?: { pingDegraded?: unknown; pingUnhealthy?: unknown; pingRemove?: unknown; subscriptionFailRemove?: unknown };
+      maxParallel?: unknown; maxActive?: unknown;
+    } | null;
     const pending = ensurePendingProxySettings();
     if (body?.refreshIntervalMs !== undefined) {
       const v = Number(body.refreshIntervalMs);
@@ -427,18 +438,18 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     proxyLog(`health check: ${healthy}/${proxyPool.endpoints.length} healthy`);
     return { endpoints: sortEndpoints() };
   });
-  app.post('/proxy/delete-endpoint', async (req: any) => {
-    const body = req.body as any;
+  app.post('/proxy/delete-endpoint', async (req) => {
+    const body = (req.body ?? null) as { id?: unknown } | null;
     if (!body?.id) return { error: 'id required' };
-    proxyPool.deleteEndpoint(body.id);
+    proxyPool.deleteEndpoint(String(body.id));
     saveProxy();
     proxyLog(`deleted endpoint ${body.id}`);
     return { total: proxyPool.endpoints.length };
   });
-  app.post('/proxy/set-active', async (req: any) => {
-    const body = req.body as any;
+  app.post('/proxy/set-active', async (req) => {
+    const body = (req.body ?? null) as { id?: unknown; active?: unknown } | null;
     if (!body?.id) return { error: 'id required' };
-    const ok = proxyPool.setActive(body.id, !!body.active);
+    const ok = proxyPool.setActive(String(body.id), !!body.active);
     if (!ok) return { error: 'active pool full (max 10)' };
     saveProxy();
     proxyLog(`endpoint ${body.id} active=${!!body.active}`);
