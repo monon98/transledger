@@ -92,3 +92,16 @@
 - 路由无 `/api` 前缀；客户端需按实际路径调用。
 - 认证默认关闭；开启后 token 为内存随机串，重启失效。
 - 代理池仅支持 Clash YAML 订阅导入与基础端点管理，无 per-IP 令牌桶/轮换策略配置/凭据管理。
+
+## 模块补充：task-lifecycle（合并自 `docs/design/modules/task-lifecycle.md` · Round4 文档整合）
+
+## 模块：TaskLifecycle
+
+**职责**：任务状态机（部分实现）。
+
+- 状态：`draft → queued → running → paused → completed/failed/cancelled`（DB: pending/running/paused/done/failed/cancelled）。
+- 服务：create/get/list/pause/resume/cancel/delete；retry-failed；retranslate-marked。
+- 崩溃恢复：server runCleanup 将 `running` 重置为 `pending`。
+- 延迟删除：`pending_delete` + delete_after 5 分钟，runCleanup 清理。
+- 多任务隔离。
+- 测试：`tests/integration/task/task.test.ts`。

@@ -7,7 +7,7 @@
 自动刷新单开关已定版；翻译派发为全局条数批派发（先选代理、再按优先级选翻译节点，失败换下一个节点、
 全部失败才冷却；条数全局公用默认 5，节点页可改）；下载译文为 `{原文:译文}`；基于已有任务创建
 完整继承词条状态（译文、重译标记、翻译节点/次数/耗时、历史版本）。详见
-[docs/product/27-session-summary-2026-12-09.md](docs/product/27-session-summary-2026-12-09.md)。
+[docs/product/27-session-summary-2026-12-09.md](docs/audits/architecture-audit-archive.md)。
 
 ## 快速开始
 

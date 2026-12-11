@@ -22,7 +22,7 @@ ProxySubscription新增id。upstreamSubscription存ID。addSubscriptionFn生成I
 未翻译/需重译/已重译/翻译失败/翻译完成。判定优先级：failed>retranslated>retranslate>done>untranslated。失败记录：failed布尔+error字符串。
 
 ## 6. API变更
-web/index.html UI迁移。proxy-pool.ts订阅ID。storage.ts DB迁移。routes.ts ledger状态字段。web/app.js状态映射。
+web/index.html UI迁移。proxy-pool.ts订阅ID。storage.ts DB迁移。routes.ts ledger状态字段。web/src/state.ts 状态映射。
 
 ## 7. 验收条件
 1. 日志保留期设置位于日志管理页。

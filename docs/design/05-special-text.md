@@ -40,7 +40,7 @@
 - 编码检测仅 UTF-8 + NFC；不支持 GBK/Shift-JIS/BOM 解码。
 - `normalizeText` 移除所有控制字符，包括 `\t`/`\n`/`\r`，会改变多行文本格式。
 - 成人内容分类为简单子串匹配，无外部关键词库集成；关键词需人工配置与审计。
-- 占位符/遮罩校验与 UTF-8 损坏防御在文档中有描述，占位符遮罩/校验的旧纯函数实现（`src/domain/translation/mask.ts`、`validate.ts`）已于 Round 3 目录重构删除（零引用死代码，见 docs/domain-layer-and-web-separation-analysis.md）；现行特殊文本处理在 `src/domain/text/special.ts` 与 application 层。
+- 占位符/遮罩校验与 UTF-8 损坏防御在文档中有描述，占位符遮罩/校验的旧纯函数实现（`src/domain/translation/mask.ts`、`validate.ts`）已于 Round 3 目录重构删除（零引用死代码，见 docs/audits/architecture-audit-archive.md）；现行特殊文本处理在 `src/domain/text/special.ts` 与 application 层。
 - **UTF-8 损坏防御**：批量拼接可能切分多字节字符；保留解码校验 + per-entry fallback 三层防御。
 
 

@@ -1,7 +1,7 @@
 # 架构决策记录（ADR）
 
 每条 ADR 记录一个已落地的决策：背景、决策、后果与证据代码路径。
-原始决策素材源：[../15-decisions.md](../15-decisions.md)（确认记录）。
+原始决策素材源：15-decisions.md（已合并至本文件，确认记录）。
 
 ## ADR-0001 · 保留 domain 纯逻辑层但收缩（删死代码）
 
@@ -12,7 +12,7 @@
   `translation/mask.ts`、`translation/validate.ts`、`quality/gate.ts`（已被
   `src/application/quality/` 替代）、`ratelimit/policy.ts`。不新建第二套 domain 层。
 - 后果：`infrastructure/nodes/*` 实现 domain 端口、application 消费端口，
-  依赖方向不反转（ESLint Rule A 守护）。证据：[audits/domain-layer-and-web-separation-analysis.md](../../audits/domain-layer-and-web-separation-analysis.md)（t13）。
+  依赖方向不反转（ESLint Rule A 守护）。证据：[audits/architecture-audit-archive.md](../../audits/architecture-audit-archive.md)（t13）。
 
 ## ADR-0002 · Web 前端 TS+Vite，单一产物 dist-web（根目录）
 
@@ -61,4 +61,33 @@
   `buildServer`，产物路径 `dist/runtime/daemon/server.js` 保持不变（package.json `main`、
   PM2、Dockerfile 均依赖此路径）。
 - 后果：入口层与进程层解耦；后续路由改动不触及启动路径。证据：
-  [audits/architecture-audit-round3.md](../../audits/architecture-audit-round3.md) §8 与 t12 交付记录。
+  [audits/architecture-audit-archive.md](../../audits/architecture-audit-archive.md) §8 与 t12 交付记录。
+
+## 已确认事项（合并自 15-decisions.md）
+
+## 15 · 决策与确认记录
+
+### 已确认事项
+
+1. ✅ 技术栈：TypeScript + Fastify + 原生 HTML/JS（前端 web/ 改为 TypeScript + Vite 构建）
+2. ✅ 存储：SQLite (WAL) 主存储，保留 JSONL 导出；node:sqlite，Node ≥22.5
+3. ✅ 本地模型节点默认关闭
+4. ✅ 付费节点优先级放低（免费节点跑通后再开始）
+5. ✅ 成人内容分类仅关键词（低成本）；基础词表选用 `google-profanity-words`，不作为可配置项管理
+6. ✅ 简单认证：AUTH_ENABLED env-gated，默认关闭，单用户口令；生产必须显式开启
+7. ✅ 节点管理：节点 CRUD 通过 API；NodeRegistry 为内存列表（无健康检查）
+8. ✅ 任务三种创建场景 + 完成清理/强制导出
+
+### 已确认事项（追加）
+
+9. ✅ DuckDB/Parquet 离线分析：可以使用，作为 M5 可选能力（离线报表/术语聚合/质量趋势）。
+
+### 开放问题
+
+- （无）所有 M1–M5 所需方案已确认。
+
+### 变更记录
+
+- 2026-12-05：初版设计；按职责拆分文档。
+- 2026-12-11：Web 前端迁移到 TypeScript（web/src/）+ Vite 构建（输出 dist-web/），daemon 静态根指向 dist-web；旧 web JS（app.js/utils.js/js/**/apm.js）删除。
+- 2026-12-05：确认成人词表选用 google-profanity-words；认证方式用户名密码。

@@ -19,7 +19,7 @@
 - 运行时必须 Node >=22.5（`node:sqlite`）；低于该版本无法启动。
 - Web 为原生 HTML/JS + TypeScript（`web/src/`），由 Vite 构建到 `dist-web/`；不要假设存在 `src/frontend` 或 SPA 构建。
 - 存储引擎为 `node:sqlite`，不是 better-sqlite3；迁移/工具链需按 `DatabaseSync` API。
-- 日志为同步写入（`sync: true` + `appendFileSync` daemon.log），高并发下可能阻塞事件循环。
+- 日志为同步写入（`sync: true`，见 `src/infrastructure/logging/logger.ts:17`），高并发下可能阻塞事件循环。
 
 ## 实施路线
 
@@ -42,4 +42,4 @@
 7. ✅ 节点管理配置 UI 可管理（非仅代码）
 8. ✅ 任务三种创建场景 + 完成清理/强制导出
 
-详见 [15-decisions.md](15-decisions.md)。
+详见 [architecture/adr/README.md](adr/README.md)。

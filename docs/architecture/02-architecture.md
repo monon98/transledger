@@ -137,7 +137,7 @@ flowchart TB
 ```
 
 - Web UI：原生 HTML/JS + TypeScript（`web/index.html` + `web/src/main.ts`），Vite 构建到 `dist-web/`，非 SPA 框架。
-- QualityGate / AutoRepair：❌ 未实现（翻译流程图中 H/J 为设计目标）。
+- QualityGate：已实现（`src/application/quality/qa-gate.ts`）；AutoRepair：❌ 未实现（翻译流程图中 H/J 为设计目标）。
 - 术语抽取器：N-gram + DBSCAN 聚类；无 LLM 抽取。
 - EventBus：in-process（无 Redis）。
 - NodeRegistry：内存列表，持久化在 nodes 表但无健康检查/熔断。

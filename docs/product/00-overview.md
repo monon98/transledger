@@ -42,7 +42,7 @@
 - 预留扩展点：本地/付费/新免费节点、新存储、新匹配器、新术语抽取器。
 
 ## 实现现状（与代码对齐）
-- 本地模型/付费节点：❌ 未实现（免费节点：google-free、google-internal、bing、bilibili、alibaba、lara、lingvanex、mymemory；local-llama/paid-api 默认关闭）。
+- 本地模型/付费节点：代码已在仓内（`src/infrastructure/nodes/local/`、`paid/`）但默认关闭（免费节点：google-free、google-internal、bing、bilibili、alibaba、lara、lingvanex、mymemory；local-llama/paid-api 默认关闭）。
 - 前端：原生 HTML/JS + TypeScript（`web/index.html` + `web/src/main.ts`），由 Vite 构建到 `dist-web/`。
 - 存储：`node:sqlite`（同步 API），Node ≥22.5。
 - 术语聚类/规范化：✅ 已实现（DBSCAN + normalize）。

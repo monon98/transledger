@@ -11,3 +11,16 @@
 - **状态**：部分实现。`config/default.json` 的 `termAutoTranslate` 开关；开启时对无译文术语直连 Google Translate 生成译文（最多 50 个候选）。
 - **限制**：仅 Google 直连，无代理/重试；开关读取方式脆弱（globalThis/config 文件）。
 - **优先级**：低（可选增强）。
+
+## Round 4 待办事项（计划外，触发后建单）
+
+以下条目来自 Round 4 规划讨论，暂不进入当前 DAG，满足触发条件后建单执行：
+
+1. CI 门禁：GitHub Actions（或等价）push/PR 跑 eslint + 3×tsc + vitest + vite build，加 npm audit。
+2. 覆盖率门禁：vitest coverage 报告 + 阈值（先基线测量再设阈值，避免一次性卡死）。
+3. Playwright 浏览器冒烟：页面真实渲染与 WS 实时刷新路径（与 t7 构建冒烟互补）。
+4. 依赖卫生：knip/depcheck 清理未用依赖，纳入 CI。
+
+## plan.md 未完成项提取（Round4 文档整合）
+
+（plan.md 无未勾选条目；已完成条目见 git 历史。）
