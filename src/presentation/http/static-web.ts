@@ -1,18 +1,25 @@
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 
-export function registerStaticWeb(app: any): void {
-  const serveWeb = async (_req: any, reply: any) => {
-    for (const p of ['dist-web/index.html']) {
+export function registerStaticWeb(app: FastifyInstance): void {
+  const moduleRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+  const distWebRoot = existsSync(path.join(process.cwd(), 'dist-web'))
+    ? path.join(process.cwd(), 'dist-web')
+    : path.join(moduleRoot, 'dist-web');
+  const serveWeb = async (_req: FastifyRequest, reply: FastifyReply) => {
+    for (const p of [path.join(distWebRoot, 'index.html')]) {
       try { const html = await readFile(p, 'utf8'); reply.type('text/html').send(html); return; } catch { /* try next */ }
     }
     reply.code(404).send({ error: 'web app not found' });
   };
   app.get('/ui', serveWeb);
   app.get('/app', serveWeb);
-  app.get('/web/*', async (req: any, reply: any) => {
+  app.get('/web/*', { schema: { params: { type: 'object', properties: { '*': { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { '*': string } }>, reply: FastifyReply) => {
     const rel = String((req.params as { '*': string })['*'] || '').replace(/\.\./g, '');
-    const webRoot = path.resolve(process.cwd(), 'dist-web');
+    const webRoot = distWebRoot;
     const fp = path.resolve(webRoot, rel);
     if (fp !== webRoot && !fp.startsWith(webRoot + path.sep)) {
       reply.code(404).send({ error: 'not found' });

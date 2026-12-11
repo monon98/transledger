@@ -1,10 +1,9 @@
-// @ts-nocheck
 import { state } from '../state';
 import { api, downloadWithAuth } from '../api';
 import { esc, statusZh, statusBadge } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadTasks(ctx, force) {
+export async function loadTasks(ctx: any, force: any) {
   const tasks = await api('/tasks').catch(() => []);
   const _rawTasks = Array.isArray(tasks) ? tasks : [];
   const _sig = JSON.stringify({ d: _rawTasks, p: state.pageState.tasks });
@@ -65,8 +64,8 @@ export async function loadTasks(ctx, force) {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('tasksPager', allTasks.length, pg, (p) => { state.pageState.tasks = p; ctx.loadTasks(); });
-  tbody.querySelectorAll('button').forEach(btn => {
+  pager('tasksPager', allTasks.length, pg, (p: any) => { state.pageState.tasks = p; ctx.loadTasks(); });
+  tbody.querySelectorAll('button').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       state.forceTaskRender = true;
       const id = btn.dataset.id;
@@ -79,7 +78,7 @@ export async function loadTasks(ctx, force) {
            const r = await api('/tasks/' + id + '/terms/extract', { method: 'POST' });
            if (r && r.error) { showToast('术语分析失败：' + (r.message || r.error), 'error'); }
            else showToast('术语分析完成，共 ' + ((r && r.terms) ?? 0) + ' 个术语', 'ok');
-         } catch (e) { showToast('术语分析失败：' + (e && e.message ? e.message : e), 'error'); }
+         } catch (e: any) { showToast('术语分析失败：' + (e && e.message ? e.message : e), 'error'); }
          ctx.scheduleLoadAll();
          return;
        }
@@ -105,7 +104,7 @@ export async function loadTasks(ctx, force) {
            if (r && r.error === 'importing') { showToast('任务正在导入，请等待导入完成后再开始翻译', 'error'); ctx.scheduleLoadAll(); return; }
            if (r && r.error) { showToast('启动失败：' + (r.message || r.error), 'error'); ctx.scheduleLoadAll(); return; }
            showToast('已开始翻译', 'ok');
-         } catch (e) { showToast('启动失败：' + (e && e.message ? e.message : e), 'error'); }
+         } catch (e: any) { showToast('启动失败：' + (e && e.message ? e.message : e), 'error'); }
          ctx.scheduleLoadAll();
          return;
        }
@@ -119,7 +118,7 @@ export async function loadTasks(ctx, force) {
             if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); ctx.scheduleLoadAll(); return; }
             if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); ctx.scheduleLoadAll(); return; }
             showToast('已开始重译失败条目', 'ok');
-          } catch (e) { showToast('操作失败：' + (e && e.message ? e.message : e), 'error'); }
+          } catch (e: any) { showToast('操作失败：' + (e && e.message ? e.message : e), 'error'); }
           ctx.scheduleLoadAll();
           return;
         }
@@ -136,7 +135,7 @@ export async function loadTasks(ctx, force) {
              } else {
                showToast((r && (r.message||r.error)) || '无标记词条', r && r.error ? 'error' : 'ok');
              }
-           } catch (e) { showToast('操作失败：' + (e && e.message ? e.message : e), 'error'); }
+           } catch (e: any) { showToast('操作失败：' + (e && e.message ? e.message : e), 'error'); }
            ctx.scheduleLoadAll();
            return;
          }
@@ -145,7 +144,7 @@ export async function loadTasks(ctx, force) {
       const method = action === 'delete' ? 'DELETE' : 'POST';
       await api(path, { method }).catch(()=>{});
       const labels = { pause:'已暂停', resume:'已恢复', cancel:'已取消', run:'已开始翻译', delete:'已删除' };
-      showToast(labels[action] || '操作完成', 'ok');
+      showToast((labels as any)[action] || '操作完成', 'ok');
       ctx.scheduleLoadAll();
     });
   });

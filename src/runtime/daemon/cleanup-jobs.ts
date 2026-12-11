@@ -9,8 +9,9 @@ import { deleteEntryVersionsByTask } from '../../infrastructure/storage/reposito
 import { listExpiredOrDeletedArtifacts, deleteArtifactById } from '../../infrastructure/storage/repositories/artifacts.js';
 import { deleteAuditOlderThan } from '../../infrastructure/storage/repositories/audit.js';
 import { getSetting as repoGetSetting } from '../../infrastructure/storage/repositories/settings.js';
+import type { Storage } from '../../infrastructure/storage/storage.js';
 
-export async function runCleanup(storage: any, broadcast: (msg: any) => void, log: (msg: string) => void): Promise<void> {
+export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => void, log: (msg: string) => void): Promise<void> {
   try {
     const expiredIds = listExpiredPendingDeleteTaskIds(storage.db, Date.now());
     for (const id of expiredIds) {

@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { state } from '../state';
 import { api } from '../api';
 import { todayStr } from '../utils';
@@ -9,7 +8,7 @@ function logsRealtimeOn() {
   return !!(el && el.checked);
 }
 
-export async function loadLogs(ctx) {
+export async function loadLogs(ctx: any) {
   const dateInput = document.getElementById('logDate');
   if (dateInput && !dateInput.value) dateInput.value = todayStr();
   const date = dateInput?.value || '';
@@ -26,6 +25,6 @@ export async function loadLogs(ctx) {
   const data = await api(url).catch(() => ({ lines: [], total: 0 }));
   const lines = Array.isArray(data.lines) ? data.lines : (Array.isArray(data) ? data : []);
   document.getElementById('logTail').textContent = lines.join('\n');
-  pager('logsPager', (data.total ?? lines.length), realtime ? 1 : page, (p) => { state.pageState.logs = p; if (!logsRealtimeOn()) ctx.loadLogs(); }, pageSize);
+  pager('logsPager', (data.total ?? lines.length), realtime ? 1 : page, (p: any) => { state.pageState.logs = p; if (!logsRealtimeOn()) ctx.loadLogs(); }, pageSize);
 }
 

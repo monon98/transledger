@@ -1,10 +1,9 @@
-// @ts-nocheck
 import { state, pageSizeFor } from '../state';
 import { api } from '../api';
 import { esc, reviewStatusOf, reviewStatusZh, statusBadge, failureTypeZh } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadReview(ctx, taskId) {
+export async function loadReview(ctx: any, taskId: any) {
   const sel = document.getElementById('reviewTaskSelect');
   // populate task select
   const tasks = await api('/tasks').catch(() => []);
@@ -66,19 +65,19 @@ export async function loadReview(ctx, taskId) {
     tbody.appendChild(tr);
   });
 
-  pager('reviewPager', filtered.length, pg, (p) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
+  pager('reviewPager', filtered.length, pg, (p: any) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
   const summary = document.getElementById('reviewSummary');
   if (summary) {
     const counts = { untranslated:0, needs_retranslate:0, retranslated:0, failed:0, completed:0, no_translate:0 };
     (Array.isArray(rows) ? rows : []).forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
     const parts = [
       ['no_translate','无需翻译'],['untranslated','未翻译'],['needs_retranslate','需重译'],['retranslated','已重译'],['failed','翻译失败'],['completed','翻译完成']
-    ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
+    ].map(([k,label]) => ({ k, label, n: (counts as any)[k] || 0 }));
     const shown = parts.filter(p => p.n > 0 || p.k === 'no_translate');
     summary.textContent = `共 ${(Array.isArray(rows)?rows.length:0)} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');
   }
 
-  tbody.querySelectorAll('button[data-action=mark]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=mark]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task;
       const idx = btn.dataset.idx;
@@ -87,7 +86,7 @@ export async function loadReview(ctx, taskId) {
       ctx.loadRetranslate();
     });
   });
-  tbody.querySelectorAll('button[data-action=unmark]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=unmark]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task;
       const idx = btn.dataset.idx;
@@ -96,7 +95,7 @@ export async function loadReview(ctx, taskId) {
       ctx.loadRetranslate();
     });
   });
-  tbody.querySelectorAll('button[data-action=manual-target]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=manual-target]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task; const idx = btn.dataset.idx;
       const text = prompt('请输入译文');
@@ -106,7 +105,7 @@ export async function loadReview(ctx, taskId) {
       showToast('译文已保存', 'ok'); ctx.loadReview(); ctx.loadRetranslate();
     });
   });
-  tbody.querySelectorAll('button[data-action=manual-translate]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=manual-translate]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task; const idx = btn.dataset.idx;
       btn.disabled = true; btn.textContent = '翻译中…';
@@ -116,7 +115,7 @@ export async function loadReview(ctx, taskId) {
         const missing = (r && Array.isArray(r.missingNodes)) ? r.missingNodes : [];
         if (missing.length) { showToast('未全部输出译文，缺失节点：' + missing.join('、') + '（保持原文）', 'error'); ctx.loadReview(); return; }
         if (!cands.length) { showToast('无可用翻译候选（保持原文）', 'error'); ctx.loadReview(); return; }
-        const lines = cands.map((c, i) => (i + 1) + '. [' + c.nodeId + '] ' + c.text);
+        const lines = cands.map((c: any, i: any) => (i + 1) + '. [' + c.nodeId + '] ' + c.text);
         const pick = prompt('请选择译文（输入序号，取消则保持原文）：\n' + lines.join('\n'));
         if (pick === null || !pick.trim()) { showToast('已取消，保持原文', 'ok'); ctx.loadReview(); return; }
         const n = parseInt(pick, 10);
@@ -124,11 +123,11 @@ export async function loadReview(ctx, taskId) {
         const chosen = cands[n - 1];
         await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/apply-translation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: chosen.text, nodeId: chosen.nodeId }) });
         showToast('已选用 ' + chosen.nodeId + ' 译文', 'ok');
-      } catch (e) { showToast('翻译失败：' + (e && e.message ? e.message : e), 'error'); }
+      } catch (e: any) { showToast('翻译失败：' + (e && e.message ? e.message : e), 'error'); }
       ctx.loadReview(); ctx.loadRetranslate();
     });
   });
-  tbody.querySelectorAll('button[data-action=keep-original]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=keep-original]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task; const idx = btn.dataset.idx;
       await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) }).catch(()=>{});

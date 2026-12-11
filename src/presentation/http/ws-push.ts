@@ -1,7 +1,9 @@
+import type { Storage } from '../../infrastructure/storage/storage.js';
+import type { Env } from '../../config/env.js';
 import { listTaskPushRows } from '../../infrastructure/storage/repositories/tasks.js';
 import { listNodePushRows } from '../../infrastructure/storage/repositories/nodes.js';
 
-export function startWsPush(storage: any, broadcast: (msg: any) => void, env: any): ReturnType<typeof setInterval> {
+export function startWsPush(storage: Storage, broadcast: (msg: unknown) => void, env: Env): ReturnType<typeof setInterval> {
   return setInterval(() => {
     void (async () => {
       try {

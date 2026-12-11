@@ -25,7 +25,8 @@
 - 端点连续失败 3 次被移除；备选池大小 maxActive（默认 10）
 
 ## 监控
-- `GET /health` 健康检查
+- `GET /health` 存活探针（liveness）：仅表示进程已启动，不做任何依赖检查
+- `GET /readyz` 就绪探针（readiness）：执行 `SELECT 1` 验证 SQLite 可达；可达返回 200 `{ok:true,db:'reachable'}`，不可达返回 503 `{ok:false,db:'unreachable'}`。两端点均免鉴权，供 Docker HEALTHCHECK / 编排探针使用
 - `GET /audit` 审计日志
 - `GET /logs` 最近 100 行日志
 
@@ -42,7 +43,7 @@
 ## 14 · 部署与守护进程
 
 ### 运行时要求
-- Node.js >=22.5（使用 `node:sqlite`）；`package.json` engines 声明 `>=20` 为不准确。
+- Node.js >=22.5.0（使用 `node:sqlite`）；基线锁定见 `.nvmrc`（22.21.1）、`package.json` engines 与 Dockerfile（`node:22.21.1-alpine`），CI 通过 `node-version-file` 复用 `.nvmrc`。Docker 运行时以非 root 用户 `node` 运行，数据目录为容器内 `/app/data`（挂卷时卷根目录需对 uid 1000 可写）。
 - 数据库默认路径 `data/translate.sqlite`（env `DB_PATH` 覆盖）。
 - 日志文件默认 `data/daemon.log`（env `LOG_PATH` 覆盖）。
 
@@ -64,6 +65,7 @@
 - 默认关闭（`AUTH_ENABLED` 未设/非 `true`）。
 - 启用：`AUTH_ENABLED=true`，可选 `ADMIN_USER`（默认 admin）、`ADMIN_PASS`（默认 admin）。
 - 生产环境必须启用并设置强密码。
+- WS 票据：`POST /auth/ws-ticket`（需 Bearer 登录令牌）签发 60s 一次性票据，握手时以 `?ticket=` 消费；复用/过期/伪造返回 401，`token=` 与 `ticket=` 在访问日志中脱敏。过渡期决策：`?token=<登录令牌>` 与 Bearer 继续被接受（现有 Web 客户端仍以 `?token=` 连接 `/ws`），客户端切换至票据后移除该 legacy 接受面。
 
 ### 配置
 - `config/default.json`：端口、worker 数、存储路径、日志级别。

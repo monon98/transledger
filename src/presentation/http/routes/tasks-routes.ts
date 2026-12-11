@@ -1,5 +1,7 @@
 import { CheckpointPayloadSchema } from '../../../infrastructure/storage/checkpoint.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { Storage } from '../../../infrastructure/storage/storage.js';
+import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask } from '../../../infrastructure/storage/repositories/tasks.js';
 import { countLedgerByTask, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, countLedgerRetranslateTotalByTask, countLedgerRetranslatedByTask, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listRetranslateMarked, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, getEntryVersionById, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
@@ -11,7 +13,24 @@ import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositori
 type SqlVal = string | number | bigint | null | Uint8Array;
 type Row = Record<string, unknown>;
 
-export const registerTasksRoutes = (ctx: any): void => {
+export interface TasksRouteDeps {
+  app: FastifyInstance;
+  storage: Storage;
+  broadcast: (msg: unknown) => void;
+  log: Logger;
+  sanitizeName: (value: unknown) => string;
+  errMsg: (e: unknown) => string;
+  rowCount: (v: unknown) => number;
+  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; byNode: Record<string, number> }>;
+  taskStopFlags: Map<string, 'paused' | 'cancelled'>;
+  runningTasks: Set<string>;
+  importingTasks: Set<string>;
+  cancelledImports: Set<string>;
+  getTermAnalysisState: (id: string) => { complete: boolean; skipped: boolean; terms: number; error: string | null };
+  getRetentionDays: (storage: Storage, key: string, def: number) => number;
+}
+
+export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
   const {
     app, storage, broadcast, log, sanitizeName, errMsg, rowCount,
     runStats, taskStopFlags, runningTasks, importingTasks, cancelledImports,

@@ -10,6 +10,8 @@ import { runMigrations } from './migrations.js';
 export interface Storage {
   db: ReturnType<typeof openDb>;
   close: () => void;
+  /** 就绪探针：SQLite 可达性（SELECT 1）；连接关闭/损坏时返回 false 而不抛错。 */
+  ping: () => boolean;
 }
 
 /**
@@ -30,7 +32,8 @@ export function createStorage(dbPath: string): Storage {
     throw e;
   }
   let closed = false;
-  return { db, close: () => {
+  const pingStmt = db.prepare('SELECT 1');
+  return { db, ping: () => { try { pingStmt.get(); return true; } catch { return false; } }, close: () => {
     if (closed) return;
     closed = true;
     try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}

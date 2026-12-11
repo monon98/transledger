@@ -4,7 +4,7 @@
 
 | 层 | 技术 | 说明/限制 |
 |---|---|---|
-| 语言 | TypeScript (Node.js) | 运行时要求 **Node >=22.5**（使用 `node:sqlite`，`DatabaseSync`）；`package.json` 的 `engines.node` 仍写 `>=20`，属于声明不一致，以 `node:sqlite` 为准 |
+| 语言 | TypeScript (Node.js) | 运行时要求 **Node >=22.5.0**（使用 `node:sqlite`，`DatabaseSync`）；基线已锁定：`package.json` `engines.node` 为 `>=22.5.0`，`.nvmrc` 与 Dockerfile 固定 `22.21.1`，CI 经 `node-version-file: .nvmrc` 读取同一值 |
 | Web 框架 | Fastify (API) | HTTP/WebSocket；无 `/api` 前缀（路由直接 `/tasks` 等） |
 | Web 前端 | 原生 HTML/JS + TypeScript（`web/index.html`, `web/src/main.ts`） | Vite 构建链；输出 `dist-web/`；静态资源由 `/web/*` 提供 |
 | 存储 | `node:sqlite` (WAL) + 文件系统 | 非 better-sqlite3；数据库默认路径 `data/translate.sqlite` |

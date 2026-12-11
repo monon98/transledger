@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // DOM stub harness for loading real browser modules in Node/vitest.

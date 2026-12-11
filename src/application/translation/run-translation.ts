@@ -1,4 +1,7 @@
 import type { TranslationNode } from '../../domain/translation/node-port.js';
+import type { Storage } from '../../infrastructure/storage/storage.js';
+import type { ProxyPool } from '../proxy/proxy-pool.js';
+import type { Logger } from 'pino';
 import type { TermEntry } from '../../application/term/term-service.js';
 import { NodeRegistry } from '../../infrastructure/nodes/registry.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
@@ -42,21 +45,21 @@ function batchFirst<T>(batch: T[]): T {
 type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; ok?: unknown };
 
 export interface RunTranslationServiceDeps {
-  storage: any;
+  storage: Storage;
   runningTasks: Set<string>;
   importingTasks: Set<string>;
-  taskStopFlags: Map<string, any>;
-  runStats: Map<string, any>;
+  taskStopFlags: Map<string, 'paused' | 'cancelled'>;
+  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; byNode: Record<string, number> }>;
   broadcast: (msg: unknown) => void;
-  log: any;
+  log: Logger;
   errMsg: (e: unknown) => string;
   rowCount: (v: unknown) => number;
-  proxyPool: any;
+  proxyPool: ProxyPool;
   applyProxySettingsSnapshot: () => void;
   getEntryConcurrency: () => number;
   getTermAnalysisState: (id: string) => { complete: boolean; skipped: boolean; terms: number; error: string | null };
   sanitizeName: (s: unknown) => string;
-  getRetentionDays: (storage: any, key: string, def: number) => number;
+  getRetentionDays: (storage: Storage, key: string, def: number) => number;
 }
 
 export const createRunTranslationService = (deps: RunTranslationServiceDeps) => {
@@ -70,7 +73,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     return map;
   };
 
-  const runTask = async (rawId: string, targetLangInput?: string): Promise<any> => {
+  const runTask = async (rawId: string, targetLangInput?: string): Promise<Record<string, unknown>> => {
     const id = sanitizeName(rawId);
     const targetLang = typeof targetLangInput === 'string' && targetLangInput ? targetLangInput : 'zh-CN';
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
@@ -235,7 +238,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           log.info({ taskId: id, batchSize: batch.length, nodeId, proxy: usedProxy, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
           // 写入台账
           for (let i = 0; i < batch.length; i++) {
-            const b = batch[i]!;
+            const b = batch[i];
+            if (!b) continue;
             const rr = results[i] ?? { ok: false, text: '', error: 'no result' };
             // 是否为重译（已有历史版本）
             let isRetranslation = false;
@@ -351,12 +355,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           let avoidNodeId: string | null = firstRow.avoid_node ?? null;
           if (!avoidNodeId) {
             try {
-              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, firstRow.idx);
+              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, firstRow.idx ?? 0);
               if (hasVer) {
-                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, firstRow.idx));
+                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, firstRow.idx ?? 0));
                 avoidNodeId = vr?.node_id ?? null;
               } else {
-                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx));
+                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx ?? 0));
                 if (lr?.retranslate) avoidNodeId = lr?.node_id ?? null;
               }
             } catch {}

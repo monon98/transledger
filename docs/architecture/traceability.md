@@ -13,7 +13,7 @@
 | F5 | 任务生命周期：创建、暂停/继续/取消、进度、版本、回滚选择、删除 | [design/12-api.md](../design/12-api.md)、[design/12-api.md](../design/12-api.md) | `src/presentation/http/routes/tasks-routes.ts`、`src/application/task/`、`web/src/pages/tasks.ts` |
 | F6 | 大文件导入异步化：分片进度、导入中禁开跑 | [design/22-term-extraction.md](../design/22-term-extraction.md)、[audits/architecture-audit-archive.md](../audits/architecture-audit-archive.md) | `src/application/task/task-import-service.ts`、`src/presentation/http/routes/task-import-routes.ts` |
 | F7 | 术语管理：术语表、归一/聚类、术语门禁（未完成禁止开译）、纯数字/编号自动标记无需翻译 | [design/08-glossary.md](../design/08-glossary.md)、[design/22-term-extraction.md](../design/22-term-extraction.md)、[design/05-special-text.md](../design/05-special-text.md) | `src/domain/term/`、`src/domain/text/special.ts`、`src/application/term/`、`src/presentation/http/routes/glossary-routes.ts`、`web/src/pages/glossary.ts` |
-| F8 | 特殊文本处理与条目分类 | [design/05-special-text.md](../design/05-special-text.md) | `src/domain/translation/classify.ts`、`entry.ts`、`src/domain/text/special.ts` |
+| F8 | 特殊文本处理 | [design/05-special-text.md](../design/05-special-text.md) | `src/domain/text/special.ts` |
 | F9 | 增量翻译与任务场景、基于已有任务完整继承词条状态 | [product/07-incremental-tasks.md](../product/07-incremental-tasks.md)、[product/07-incremental-tasks.md](../product/07-incremental-tasks.md) | `src/application/incremental/`、`src/application/task/` |
 | F10 | 多任务隔离 | [product/09-multi-task-isolation.md](../product/09-multi-task-isolation.md) | `src/infrastructure/storage/repositories/`（按 task 维度隔离）、`src/application/task/` |
 | F11 | 断点续跑（Checkpoint） | [architecture/06-storage-scale.md](06-storage-scale.md) | `src/application/checkpoint/` |
@@ -21,7 +21,7 @@
 | F13 | 日志与审计追溯、日志分批 | [design/10-logging-audit.md](../design/10-logging-audit.md)、[design/10-logging-audit.md](../design/10-logging-audit.md) | `src/application/audit/audit-service.ts`、`src/infrastructure/logging/logger.ts`、`src/presentation/http/routes/ops-routes.ts`、`web/src/pages/logs.ts`、`audit.ts` |
 | F14 | 产物管理：产物列表、下载 `{原文:译文}`、设置 | [design/24-ui-proxy-artifacts-v2.md](../design/24-ui-proxy-artifacts-v2.md) | `src/presentation/http/routes/ops-routes.ts`、`web/src/pages/artifacts.ts` |
 | F15 | Web UI 与认证、全局状态统一、UI 放置（v2/v3） | [design/11-web-ui.md](../design/11-web-ui.md)、[design/24-ui-proxy-artifacts-v2.md](../design/24-ui-proxy-artifacts-v2.md)、[design/25-ui-placement-status-v3.md](../design/25-ui-placement-status-v3.md)、[audits/architecture-audit-archive.md](../audits/architecture-audit-archive.md) | `web/src/`（`main.ts`、`state.ts`、`ui.ts`、`pages/*`）、`src/presentation/http/routes/auth.ts`、`static-web.ts`、`ws-push.ts` |
-| F16 | API 契约（含请求校验 schema） | [design/12-api.md](../design/12-api.md) | `src/presentation/http/routes/*-routes.ts`（50/66 注册点带 schema；剩余为无输入 GET/POST、`/ws`、`/health`、静态端点）、`src/domain/translation/api-schemas.ts` |
+| F16 | API 契约（含请求校验 schema） | [design/12-api.md](../design/12-api.md) | `src/presentation/http/routes/*-routes.ts`（51/68 注册点带 schema；剩余为无输入 GET/POST、`/ws`、`/health`、静态端点）、`src/domain/translation/api-schemas.ts` |
 | F17 | 部署与守护进程（PM2/Docker、watchdog） | [implementation/19-deployment.md](../implementation/19-deployment.md)、[implementation/19-deployment.md](../implementation/19-deployment.md) | `src/runtime/daemon/server.ts`、`src/runtime/watchdog/`、`ecosystem.config.cjs`、`Dockerfile` |
 | F18 | 高规模存储策略与离线分析（可选） | [architecture/06-storage-scale.md](06-storage-scale.md)、[architecture/21-duckdb.md](21-duckdb.md) | `src/infrastructure/storage/`、`src/application/analytics/` |
 | F19 | 下载/导出合并（译文合并导出） | [design/12-api.md](../design/12-api.md) | `src/presentation/cli/merge.ts`、`src/presentation/http/routes/tasks-routes.ts`（export） |
@@ -36,5 +36,5 @@
 - 未落代码的需求：`product/19-future-optimizations.md`（未来优化）与
   `architecture/21-duckdb.md`（DuckDB 离线分析，可选）已实现（可选分析，`src/application/audit/duckdb-export.ts`），
   分别对应 F18 的 analytics 占位与未来项，不计入已交付功能。
-- 校验覆盖：F16 的 16 个无 schema 运行时端点为设计性省略（无 query/params/body 输入、
+- 校验覆盖：F16 的 17 个无 schema 运行时端点为设计性省略（无 query/params/body 输入、
   WS 升级与静态文件），详见 audits 分层 Round 3 审计与 t4 交付记录。

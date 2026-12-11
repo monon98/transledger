@@ -17,7 +17,7 @@ import { registerStaticWeb } from './static-web.js';
 import { runCleanup } from '../../runtime/daemon/cleanup-jobs.js';
 import { startWsPush } from './ws-push.js';
 
-const redactUrl = (url: unknown): string => String(url ?? '').replace(/([?&]token=)[^&\s]*/gi, '$1***');
+const redactUrl = (url: unknown): string => String(url ?? '').replace(/([?&](?:token|ticket)=)[^&\s]*/gi, '$1***');
 
 export async function buildServer(dbPath: string) {
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -38,22 +38,29 @@ export async function buildServer(dbPath: string) {
 
   const pushInterval = startWsPush(storage, broadcast, env);
 
-  app.addHook('onResponse', async (req: any, reply: any) => {
+  app.addHook('onResponse', async (req, reply) => {
     logger.debug({ method: req.method, url: redactUrl(req.url), status: reply.statusCode }, 'http');
   });
-  app.addHook('onSend', async (_req: any, reply: any) => {
+  app.addHook('onSend', async (_req, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'no-referrer');
     reply.header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   });
-  app.setErrorHandler(async (err: any, req: any, reply: any) => {
+  app.setErrorHandler(async (err, req, reply) => {
     const status = (err as { statusCode?: number })?.statusCode ?? 500;
     logger.error({ err, method: req.method, url: redactUrl(req.url) }, 'request error');
     if (reply.sent) return;
     reply.code(status >= 400 && status < 600 ? status : 500).send({ error: status >= 500 ? 'internal server error' : (err as Error).message });
   });
+  // Liveness: process is up (no dependency checks, never flaps on DB issues).
   app.get('/health', async () => ({ ok: true }));
+  // Readiness: SQLite reachable (cheap SELECT 1); 503 when the DB is wedged/closed.
+  app.get('/readyz', async (_req, reply) => {
+    return storage.ping()
+      ? { ok: true, db: 'reachable' }
+      : reply.code(503).send({ ok: false, db: 'unreachable' });
+  });
 
   app.addHook('onClose', async () => { clearInterval(pushInterval); clearInterval(cleanupInterval); storage.close(); });
   return app;

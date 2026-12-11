@@ -1,14 +1,13 @@
-// @ts-nocheck
 // Authentication helpers (moved from apm.js).
 export let authToken = '';
-try { authToken = localStorage.getItem('authToken') || ''; } catch (_) {}
+try { authToken = localStorage.getItem('authToken') || ''; } catch (_: any) {}
 
-export function setToken(t) {
+export function setToken(t: string) {
   authToken = t || '';
   try {
     if (authToken) localStorage.setItem('authToken', authToken);
     else localStorage.removeItem('authToken');
-  } catch (_) {}
+  } catch (_: any) {}
 }
 
 export async function ensureAuth() {
@@ -26,6 +25,6 @@ export async function ensureAuth() {
         return authToken;
       }
     }
-  } catch (_) {}
+  } catch (_: any) {}
   return '';
 }

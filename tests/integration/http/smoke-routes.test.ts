@@ -26,6 +26,14 @@ describe('daemon smoke routes (auth + domains)', () => {
     expect(JSON.parse(res.payload).ok).toBe(true);
   });
 
+  it('readyz is public and reports db reachable', async () => {
+    const res = await app.inject({ method: 'GET', url: '/readyz' });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.payload);
+    expect(body.ok).toBe(true);
+    expect(body.db).toBe('reachable');
+  });
+
   it('protected route requires auth', async () => {
     const res = await app.inject({ method: 'GET', url: '/tasks' });
     expect(res.statusCode).toBe(401);

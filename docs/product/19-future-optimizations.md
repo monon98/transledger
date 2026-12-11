@@ -21,6 +21,11 @@
 3. Playwright 浏览器冒烟：页面真实渲染与 WS 实时刷新路径（与 t7 构建冒烟互补）。
 4. 依赖卫生：knip/depcheck 清理未用依赖，纳入 CI。
 
-## plan.md 未完成项提取（Round4 文档整合）
+## 3. Web 前端显式 any 债务（Round 4 门禁 G4）
+
+- **状态**：延后。Round 4 为移除 `@ts-nocheck` 与开启 `tsconfig.web strict:true`，web/src 中仍保留约 151 处显式 `any`（含 DOM/全局存根与事件处理参数）。
+- **普查命令**：`grep -rn ': any\\|<any>\\|as any' web/src | wc -l`（当前 151）。
+- **建议顺序**：先为 `globals.d.ts` 引入最小 DOM/事件类型声明，再逐文件替换事件回调与 API 返回的 `any`，最后移除 `state: any` 宽类型；每步跑 `tsc -p tsconfig.web.json` + vitest runtime-smoke。
+- **优先级**：低（类型债务，不影响运行时）。
 
 （plan.md 无未勾选条目；已完成条目见 git 历史。）

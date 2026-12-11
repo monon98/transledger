@@ -1,13 +1,12 @@
-// @ts-nocheck
 import { state } from '../state';
 import { api } from '../api';
 import { esc, epStatus } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadProxy(ctx) {
+export async function loadProxy(ctx: any) {
   let p;
   try { p = await api('/proxy'); }
-  catch (e) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
+  catch (e: any) { document.getElementById('proxyStatus').textContent = '加载失败：' + e.message + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle').checked = !!p.enabled;
   if (p.maxActive) document.getElementById('proxyMaxActive').value = p.maxActive;
   if (p.maxProxyRetries !== undefined) document.getElementById('proxyMaxProxyRetries').value = p.maxProxyRetries;
@@ -27,9 +26,9 @@ export async function loadProxy(ctx) {
   subsBody.innerHTML = '';
   const subPg = state.pageState.subs;
   const subStart = (subPg - 1) * state.PAGE_SIZE;
-  subs.slice(subStart, subStart + state.PAGE_SIZE).forEach(u => {
+  subs.slice(subStart, subStart + state.PAGE_SIZE).forEach((u: any) => {
     const subId = u.id || u.url;
-    const activeCount = endpoints.filter(e => e.active && (e.upstreamSubscription === subId || e.upstreamSubscription === u.url)).length;
+    const activeCount = endpoints.filter((e: any) => e.active && (e.upstreamSubscription === subId || e.upstreamSubscription === u.url)).length;
     const lastRefresh = u.lastRefreshAt ? new Date(u.lastRefreshAt).toLocaleString() : '-';
     const tr = document.createElement('tr');
     tr.innerHTML = `<td style="max-width:260px;word-break:break-all;">${esc(u.url)}</td>
@@ -40,17 +39,17 @@ export async function loadProxy(ctx) {
       </td>`;
     subsBody.appendChild(tr);
   });
-  pager('subsPager', subs.length, subPg, (pp) => { state.pageState.subs = pp; ctx.loadProxy(); });
-  subsBody.querySelectorAll('.sub-refresh').forEach(b => b.addEventListener('click', async () => {
+  pager('subsPager', subs.length, subPg, (pp: any) => { state.pageState.subs = pp; ctx.loadProxy(); });
+  subsBody.querySelectorAll('.sub-refresh').forEach((b: any) => b.addEventListener('click', async () => {
     const key = b.dataset.id || b.dataset.url;
     try {
       const r = await api('/proxy/refresh-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: key, url: key }) });
       if (r.error) throw new Error(r.error);
       showToast('订阅已刷新', 'ok');
       await ctx.loadProxy();
-    } catch (e) { showToast('刷新失败：' + e.message, 'error'); }
+    } catch (e: any) { showToast('刷新失败：' + e.message, 'error'); }
   }));
-  subsBody.querySelectorAll('.sub-del').forEach(b => b.addEventListener('click', async () => {
+  subsBody.querySelectorAll('.sub-del').forEach((b: any) => b.addEventListener('click', async () => {
     const key = b.dataset.id || b.dataset.url;
     if (!confirm('删除订阅后代理将保留，仅置为无上游，确认？')) return;
     try {
@@ -58,10 +57,10 @@ export async function loadProxy(ctx) {
       if (r.error) throw new Error(r.error);
       showToast('已删除订阅，受影响端点 ' + (r.affectedEndpoints ?? 0), 'ok');
       await ctx.loadProxy();
-    } catch (e) { showToast('删除失败：' + e.message, 'error'); }
+    } catch (e: any) { showToast('删除失败：' + e.message, 'error'); }
   }));
 
-  const epRow = (e, showToggle) => {
+  const epRow = (e: any, showToggle: any) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}</td><td>${esc(epStatus(e))}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${esc(e.latency >= 0 ? e.latency : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td style="max-width:180px;word-break:break-all;">${esc(e.upstreamSubscription || '-')}</td>
       <td>
@@ -76,19 +75,19 @@ export async function loadProxy(ctx) {
   fullBody.innerHTML = '';
   const fullPg = state.pageState.full;
   const fullStart = (fullPg - 1) * state.PAGE_SIZE;
-  endpoints.slice(fullStart, fullStart + state.PAGE_SIZE).forEach(e => {
+  endpoints.slice(fullStart, fullStart + state.PAGE_SIZE).forEach((e: any) => {
     const tr = epRow(e, true);
     fullBody.appendChild(tr);
   });
-  pager('fullPager', endpoints.length, fullPg, (pp) => { state.pageState.full = pp; ctx.loadProxy(); });
-  fullBody.querySelectorAll('.act-btn').forEach(b => b.addEventListener('click', async () => {
+  pager('fullPager', endpoints.length, fullPg, (pp: any) => { state.pageState.full = pp; ctx.loadProxy(); });
+  fullBody.querySelectorAll('.act-btn').forEach((b: any) => b.addEventListener('click', async () => {
     const active = b.dataset.active !== 'true';
     const r = await api('/proxy/set-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, active }) });
     if (r.error) { showToast(r.error, 'error'); return; }
     showToast(active ? '已激活' : '已停用', 'ok');
     ctx.loadProxy();
   }));
-  fullBody.querySelectorAll('.del-btn').forEach(b => b.addEventListener('click', async () => {
+  fullBody.querySelectorAll('.del-btn').forEach((b: any) => b.addEventListener('click', async () => {
     await api('/proxy/delete-endpoint', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id }) });
     showToast('已删除端点', 'ok');
     ctx.loadProxy();
@@ -97,22 +96,22 @@ export async function loadProxy(ctx) {
   // candidate pool (active)
   const candBody = document.getElementById('candBody');
   candBody.innerHTML = '';
-  const allCand = endpoints.filter(e => e.active);
+  const allCand = endpoints.filter((e: any) => e.active);
   const candPg = state.pageState.cand;
   const candStart = (candPg - 1) * state.PAGE_SIZE;
-  allCand.slice(candStart, candStart + state.PAGE_SIZE).forEach(e => {
+  allCand.slice(candStart, candStart + state.PAGE_SIZE).forEach((e: any) => {
     const tr = epRow(e, true);
     candBody.appendChild(tr);
   });
-  pager('candPager', allCand.length, candPg, (pp) => { state.pageState.cand = pp; ctx.loadProxy(); });
-  candBody.querySelectorAll('.act-btn').forEach(b => b.addEventListener('click', async () => {
+  pager('candPager', allCand.length, candPg, (pp: any) => { state.pageState.cand = pp; ctx.loadProxy(); });
+  candBody.querySelectorAll('.act-btn').forEach((b: any) => b.addEventListener('click', async () => {
     const active = b.dataset.active !== 'true';
     const r = await api('/proxy/set-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, active }) });
     if (r.error) { showToast(r.error, 'error'); return; }
     showToast(active ? '已激活' : '已停用', 'ok');
     ctx.loadProxy();
   }));
-  candBody.querySelectorAll('.del-btn').forEach(b => b.addEventListener('click', async () => {
+  candBody.querySelectorAll('.del-btn').forEach((b: any) => b.addEventListener('click', async () => {
     await api('/proxy/delete-endpoint', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id }) });
     showToast('已删除端点', 'ok');
     ctx.loadProxy();
@@ -127,7 +126,7 @@ export async function loadProxy(ctx) {
   if (autoMin) autoMin.disabled = false;
   const toggleEl = document.getElementById('proxyToggle');
   if (toggleEl) toggleEl.disabled = false;
-  const candCount = endpoints.filter(e => e.active).length;
+  const candCount = endpoints.filter((e: any) => e.active).length;
   document.getElementById('proxyStatus').textContent = `全池 ${endpoints.length} · 备选(激活) ${candCount}` + (p.enabled ? ' · 已启用' : '') + ` · 订阅 ${subs.length}`;
 }
 

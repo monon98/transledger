@@ -25,7 +25,6 @@ export default tseslint.config(
       "old/**",
       "work/**",
       "ecosystem.config.*",
-      "scripts/**",
     ],
   },
   js.configs.recommended,
@@ -49,8 +48,18 @@ export default tseslint.config(
       "prefer-const": "off",
     },
   },
-  {
-    files: ["tests/**/*.ts"],
+  // t13 (Round 4): explicit `any` eradicated from src/** (fresh census 25 sites -> 0:
+    // precise types / unknown+boundary parsing / inferred Fastify handler params).
+    // Error-level here guards regression. web/src keeps "off" from the combined block
+    // above (covered by t5 web typing; tighten separately if desired).
+    {
+      files: ["src/**/*.ts"],
+      rules: {
+        "@typescript-eslint/no-explicit-any": "error",
+      },
+    },
+    {
+      files: ["tests/**/*.ts"],
     rules: {
       "@typescript-eslint/no-explicit-any": "off",
       "@typescript-eslint/no-unused-vars": "off",
@@ -64,12 +73,19 @@ export default tseslint.config(
     },
   },
   // CRLF line endings enforced by ESLint (t15, Round 3): replaces one-off
-  // conversion scripts. Scoped to src/tests TS and root *.mjs; web/** is
-  // intentionally excluded until t7 (TS+Vite migration) completes -- activate
-  // linebreak-style for web/**/*.{js,ts,mjs,jsx,tsx,vue} in a follow-up after
-  // t7 lands. Keep this aligned with .gitattributes (*.ts/*.js/*.mjs/*.json/*.md eol=crlf).
+  // conversion scripts. Covers src/tests TS, root *.mjs, web/src TS, scripts/*.ts,
+  // vitest.config.ts, web/vite.config.ts, web/index.html, web/styles/styles.css.
+  // Web TS migrated (t5/t7); html/css enforced via .gitattributes eol=crlf + noop
+  // parser block below. Keep aligned with .gitattributes.
   {
-    files: ["src/**/*.ts", "tests/**/*.ts", "web/src/**/*.ts"],
+    files: [
+      "src/**/*.ts",
+      "tests/**/*.ts",
+      "web/src/**/*.ts",
+      "scripts/**/*.ts",
+      "vitest.config.ts",
+      "web/vite.config.ts",
+    ],
     rules: {
       "linebreak-style": ["error", "windows"],
     },
@@ -179,6 +195,17 @@ export default tseslint.config(
       // warn-level source for web/**.
       "@typescript-eslint/no-unused-vars": "off",
       "no-empty": "off",
+    },
+  },
+
+  // HTML/CSS files: only enforce CRLF line endings (no JS parsing).
+  {
+    files: ["web/index.html", "web/styles/styles.css"],
+    languageOptions: {
+      parser: { parseForESLint() { return { ast: { type: "Program", body: [], sourceType: "script", loc: { start: { line: 1, column: 0 }, end: { line: 1, column: 0 } }, range: [0, 0], tokens: [], comments: [] } }; } },
+    },
+    rules: {
+      "linebreak-style": ["error", "windows"],
     },
   },
 );

@@ -1,10 +1,9 @@
-// @ts-nocheck
 import { ensureAuth, setToken } from './auth';
 
 // Re-export authToken live binding is not possible as mutable; expose getter via function.
 export { ensureAuth } from './auth';
 
-export async function downloadWithAuth(url, filename) {
+export async function downloadWithAuth(url: string, filename: string) {
   const token = await ensureAuth();
   const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
   if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
@@ -18,7 +17,7 @@ export async function downloadWithAuth(url, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export async function api(path, opts) {
+export async function api(path: string, opts?: any) {
   const o = Object.assign({}, opts || {});
   o.headers = Object.assign({}, o.headers || {});
   let token0 = await ensureAuth();

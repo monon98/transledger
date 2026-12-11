@@ -43,13 +43,15 @@
 | 模块 | 代码路径 | 职责 | 设计文档 |
 |---|---|---|---|
 | 节点端口契约 | `src/domain/translation/node-port.ts` | 节点适配器接口（infra 实现、application 消费） | [design/04-node-management.md](../design/04-node-management.md) |
-| 条目类型与分类 | `src/domain/translation/entry.ts`、`classify.ts` | 翻译条目类型、特殊条目分类（classify 当前仅测试引用） | [design/05-special-text.md](../design/05-special-text.md) |
 | API 模式校验 | `src/domain/translation/api-schemas.ts` | 外部 API 响应的运行时校验边界（Rule B 豁免） | [design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
 | 术语纯函数 | `src/domain/term/`（`normalize`、`cluster`） | 术语归一与聚类（539 行级纯逻辑） | [design/08-glossary.md](../design/08-glossary.md)、[design/08-glossary.md](../design/08-glossary.md) |
 | 文本纯函数 | `src/domain/text/special.ts` | 特殊文本（纯数字/编号等）判定 | [design/05-special-text.md](../design/05-special-text.md) |
 
 已删除的死 domain 文件（t12，零引用）：`glossary/glossary.ts`、`translation/mask.ts`、
 `translation/validate.ts`、`quality/gate.ts`、`ratelimit/policy.ts`。详见 audits 分层 t13 分析。
+Round 4（t3）另删除零生产引用、仅被自身测试引用的 `translation/classify.ts` 与仅被其引用
+`EntryKind` 的 `translation/entry.ts`（调度实际使用 `application/scheduler/types.ts` 的 `EntryKind`）；
+纯数字判定回归用例迁入 `tests/unit/text/special.test.ts`，活逻辑仍在 `domain/text/special.ts`。
 
 ## infrastructure（基础设施层）
 

@@ -40,7 +40,7 @@ pnpm tsc --noEmit  # 类型检查
 ## 部署
 
 - PM2: `pm2 start ecosystem.config.cjs`
-- Docker: `docker build -t translate . && docker run -p 3000:3000 translate`
+- Docker: `docker build -t translate . && docker run -p 3000:3000 -v translate-data:/app/data translate`（Node 22.21.1、非 root 用户运行，HEALTHCHECK 探针为就绪端点 `/readyz`，存活探针为 `/health`；要求 Node >=22.5，见 `.nvmrc`）
 
 ## 配置
 

@@ -1,10 +1,9 @@
-// @ts-nocheck
 import { state, pageSizeFor } from '../state';
 import { api } from '../api';
 import { esc, reviewStatusOf, reviewStatusZh } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadRetranslate(ctx, taskId) {
+export async function loadRetranslate(ctx: any, taskId: any) {
   const sel = document.getElementById('rtTaskSelect');
   const tasks = await api('/tasks').catch(() => []);
   const cur = taskId || sel.value;
@@ -19,7 +18,7 @@ export async function loadRetranslate(ctx, taskId) {
   const tid = sel.value;
   // F1: 展示“需重译或已有重译版本”的词条（含已重译）
   const data = tid ? await api('/tasks/' + encodeURIComponent(tid) + '/versions').catch(() => ({ entries: [] })) : { entries: [] };
-  const entries = (Array.isArray(data.entries) ? data.entries : []).filter(e => {
+  const entries = (Array.isArray(data.entries) ? data.entries : []).filter((e: any) => {
     const hasVersions = Array.isArray(e.versions) && e.versions.length >= 2;
     const needs = !!e.retranslate && !e.retranslated;
     const done = !!e.retranslated;
@@ -30,9 +29,9 @@ export async function loadRetranslate(ctx, taskId) {
   const pg = state.pageState.retranslate;
   const rtPs = pageSizeFor('retranslate');
   const start = (pg - 1) * rtPs;
-  entries.slice(start, start + rtPs).forEach(e => {
+  entries.slice(start, start + rtPs).forEach((e: any) => {
     const tr = document.createElement('tr');
-    const versionsHtml = (e.versions || []).map((v, i) => {
+    const versionsHtml = (e.versions || []).map((v: any, i: any) => {
       const label = esc(v.target || '-');
       return `<div style="margin:2px 0;"><span style="font-size:11px;color:#666;">v${i + 1}</span> ${label} <button data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(e.idx)}" style="font-size:11px;">${v.selected ? '已选' : '选择'}</button></div>`;
     }).join('') || '<span style="color:#999;">无历史版本</span>';
@@ -55,9 +54,9 @@ export async function loadRetranslate(ctx, taskId) {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('rtPager', entries.length, pg, (p) => { state.pageState.retranslate = p; ctx.loadRetranslate(); }, pageSizeFor('retranslate'), 'retranslate');
+  pager('rtPager', entries.length, pg, (p: any) => { state.pageState.retranslate = p; ctx.loadRetranslate(); }, pageSizeFor('retranslate'), 'retranslate');
 
-  tbody.querySelectorAll('button[data-action=select-version]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=select-version]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const t = btn.dataset.task;
       const vid = btn.dataset.version;
@@ -69,7 +68,7 @@ export async function loadRetranslate(ctx, taskId) {
       ctx.loadReview();
     });
   });
-  tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const t = btn.dataset.task;
       const idx = btn.dataset.idx;
@@ -81,7 +80,7 @@ export async function loadRetranslate(ctx, taskId) {
       ctx.loadReview();
     });
   });
-  tbody.querySelectorAll('button[data-action=keep-original]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=keep-original]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       const t = btn.dataset.task;
       const idx = btn.dataset.idx;

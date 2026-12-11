@@ -1,9 +1,8 @@
-// @ts-nocheck
-function esc(v) {
+function esc(v: any) {
   return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function formatBytes(n) {
+function formatBytes(n: any) {
   const v = Number(n);
   if (!Number.isFinite(v) || v < 0) return '-';
   if (v < 1024) return v + ' B';
@@ -11,7 +10,7 @@ function formatBytes(n) {
   return (v / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
-function epStatus(e) {
+function epStatus(e: any) {
   if (e.healthy && (e.priority ?? 0) >= 60) return '健康';
   if ((e.priority ?? 0) > 0) return '降级';
   return '失效';
@@ -19,11 +18,11 @@ function epStatus(e) {
 
 function todayStr() {
   const d = new Date();
-  const pad = (x) => String(x).padStart(2, '0');
+  const pad = (x: any) => String(x).padStart(2, '0');
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
 
-function statusZh(s) {
+function statusZh(s: any) {
   const m = {
     pending: '待翻译',
     running: '翻译中',
@@ -42,10 +41,10 @@ function statusZh(s) {
     noop: '无需翻译',
     skipped: '已跳过',
   };
-  return m[s] || s;
+  return (m as any)[s] || s;
 }
 
-function importStageZh(stage) {
+function importStageZh(stage: any) {
   const m = {
     started: '已创建',
     terms: '术语分析',
@@ -54,10 +53,10 @@ function importStageZh(stage) {
     imported: '导入完成',
     'import-error': '导入失败',
   };
-  return m[stage] || stage || '-';
+  return (m as any)[stage] || stage || '-';
 }
 
-function failureTypeZh(err) {
+function failureTypeZh(err: any) {
   const s = String(err || '');
   const low = s.toLowerCase();
   if (s.startsWith('node_error') || low.includes('node_error')) return '节点报错';
@@ -69,12 +68,12 @@ function failureTypeZh(err) {
   return s.length > 40 ? s.slice(0, 40) + '…' : s;
 }
 
-function isNoTranslateStatus(s) {
+function isNoTranslateStatus(s: any) {
   const v = String(s || '').toLowerCase();
   return v === 'no_translate' || v === 'no-translation' || v === 'no_translation' || v === 'no-op' || v === 'no_op' || v === 'noop' || v === 'skipped' || v === 'skip';
 }
 
-function reviewStatusOf(r) {
+function reviewStatusOf(r: any) {
   const rawStatus = String(r.status || r.translation_status || r.translationStatus || r.state || '').toLowerCase();
   const reason = String(r.reason || r.skip_reason || r.skipReason || r.error || '').toLowerCase();
   const channel = String(r.channel || r.translation_channel || r.translationChannel || '').toLowerCase();
@@ -98,7 +97,7 @@ function reviewStatusOf(r) {
   return 'untranslated';
 }
 
-function reviewStatusZh(status) {
+function reviewStatusZh(status: any) {
   const m = {
     untranslated: '未翻译',
     needs_retranslate: '需重译',
@@ -107,10 +106,10 @@ function reviewStatusZh(status) {
     completed: '翻译完成',
     no_translate: '无需翻译',
   };
-  return m[status] || status;
+  return (m as any)[status] || status;
 }
 
-function statusBadge(status, text) {
+function statusBadge(status: any, text: any) {
   const s = String(status || 'unknown');
   const label = text || reviewStatusZh(s) || statusZh(s) || s;
   return '<span class="status-badge status-' + esc(s) + '">' + esc(label) + '</span>';

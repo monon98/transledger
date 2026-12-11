@@ -1,7 +1,6 @@
-// @ts-nocheck
 import { state, pageSizeFor } from './state';
 
-export function showToast(msg, type) {
+export function showToast(msg: any, type: any) {
   const t = document.getElementById('toast');
   if (!t) return;
   t.textContent = msg;
@@ -11,7 +10,7 @@ export function showToast(msg, type) {
   t._timer = setTimeout(() => { t.style.display = 'none'; }, 3000);
 }
 
-export function pager(id, total, page, onChange, size, sizeKey) {
+export function pager(id: any, total: any, page: any, onChange: any, size: any = null, sizeKey: any = null) {
   const ps = sizeKey ? pageSizeFor(sizeKey) : (size || state.PAGE_SIZE);
   const pages = Math.max(1, Math.ceil(total / ps));
   const el = document.getElementById(id);
@@ -28,7 +27,7 @@ export function pager(id, total, page, onChange, size, sizeKey) {
     }
   }
   el.innerHTML = html;
-  el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+  el.querySelectorAll('button').forEach((b: any) => b.addEventListener('click', () => {
     const p = b.dataset.p;
     if (p === 'first') onChange(1);
     else if (p === 'last') onChange(pages);
@@ -45,5 +44,5 @@ export function pager(id, total, page, onChange, size, sizeKey) {
   const sizeSel = el.querySelector('select[data-pagesize]');
   if (sizeSel) sizeSel.addEventListener('change', () => { state.pageSizes[sizeKey] = parseInt(sizeSel.value, 10) || 10; onChange(1); });
   const inp = el.querySelector('input[data-jump]');
-  if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const btn = el.querySelector('button[data-p="jump"]'); if (btn) btn.click(); } });
+  if (inp) inp.addEventListener('keydown', (e: any) => { if (e.key === 'Enter') { const btn = el.querySelector('button[data-p="jump"]'); if (btn) btn.click(); } });
 }

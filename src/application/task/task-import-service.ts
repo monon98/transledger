@@ -3,6 +3,8 @@ import type { CandidateTerm } from '../term/candidate-extractor.js';
 import type { IncrementalEntry } from '../incremental/matcher.js';
 import type { NormalizedCandidate } from '../term/term-normalizer.js';
 import { GlossaryRowSchema, EntryVersionRowSchema } from '../../domain/translation/api-schemas.js';
+import type { Storage } from '../../infrastructure/storage/storage.js';
+import type { Logger } from 'pino';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
@@ -12,12 +14,12 @@ type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?
 type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown };
 
 export interface TaskImportServiceDeps {
-  storage: any;
-  importDb: any;
+  storage: Storage;
+  importDb: Storage['db'];
   runInTransaction: <T>(fn: () => T) => T;
   yieldToLoop: () => Promise<void>;
   broadcast: (msg: unknown) => void;
-  log: any;
+  log: Logger;
   cancelledImports: Set<string>;
   IMPORT_BATCH: number;
   setImportCheckpoint: (id: string, stage: string, data: unknown) => void;

@@ -1,10 +1,9 @@
-// @ts-nocheck
 import { state } from '../state';
 import { api, downloadWithAuth } from '../api';
 import { esc, formatBytes } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadArtifacts(ctx) {
+export async function loadArtifacts(ctx: any) {
   try {
     const r = await api('/settings/artifacts');
     const el = document.getElementById('artifactRetentionDays');
@@ -23,7 +22,7 @@ export async function loadArtifacts(ctx) {
   const tbody = document.getElementById('artifactsBody');
   if (!tbody) return;
   tbody.innerHTML = '';
-  items.forEach(a => {
+  items.forEach((a: any) => {
     const tr = document.createElement('tr');
     const sizeText = formatBytes(a.sizeBytes);
     const downloadHref = a.downloadUrl || ('/artifacts/' + encodeURIComponent(a.id) + '/download');
@@ -34,13 +33,13 @@ export async function loadArtifacts(ctx) {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('artifactsPager', (data.total ?? items.length), page, (pp) => { state.pageState.artifacts = pp; ctx.loadArtifacts(); });
-  tbody.querySelectorAll('button[data-action=download-artifact]').forEach(btn => {
+  pager('artifactsPager', (data.total ?? items.length), page, (pp: any) => { state.pageState.artifacts = pp; ctx.loadArtifacts(); });
+  tbody.querySelectorAll('button[data-action=download-artifact]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
-      try { await downloadWithAuth(btn.dataset.url, btn.dataset.file || 'artifact'); } catch (e) { showToast('下载失败：' + (e && e.message ? e.message : e), 'error'); }
+      try { await downloadWithAuth(btn.dataset.url, btn.dataset.file || 'artifact'); } catch (e: any) { showToast('下载失败：' + (e && e.message ? e.message : e), 'error'); }
     });
   });
-  tbody.querySelectorAll('button[data-action=delete-artifact]').forEach(btn => {
+  tbody.querySelectorAll('button[data-action=delete-artifact]').forEach((btn: any) => {
     btn.addEventListener('click', async () => {
       if (!confirm('确认删除该产物？')) return;
       await api('/artifacts/' + encodeURIComponent(btn.dataset.id), { method: 'DELETE' }).catch(() => {});

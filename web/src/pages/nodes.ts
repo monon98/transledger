@@ -1,9 +1,8 @@
-// @ts-nocheck
 import { api } from '../api';
 import { esc } from '../utils';
 import { showToast } from '../ui';
 
-export async function loadNodes(ctx) {
+export async function loadNodes(ctx: any) {
   // 编辑进行中（焦点在节点表格内）时不重建 DOM，避免输入被刷新冲掉
   const active = document.activeElement;
   if (active && active.closest && active.closest('#nodesBody')) return;
@@ -25,8 +24,8 @@ export async function loadNodes(ctx) {
     tbody.appendChild(tr);
   });
   const np = document.getElementById('nodesPager'); if (np) np.innerHTML = '共 ' + allNodes.length + ' 个节点';
-  tbody.querySelectorAll('input').forEach(inp => {
-    inp.addEventListener('change', async (e) => {
+  tbody.querySelectorAll('input').forEach((inp: any) => {
+    inp.addEventListener('change', async (e: any) => {
       const id = e.target.dataset.id;
       const field = e.target.dataset.field;
       const val = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);

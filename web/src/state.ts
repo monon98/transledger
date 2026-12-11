@@ -1,6 +1,5 @@
-// @ts-nocheck
 // Shared mutable state for the web client.
-export const state = {
+export const state: any = {
   routes: ['tasks', 'terms', 'review', 'retranslate', 'artifacts', 'nodes', 'proxy', 'logs', 'audit'],
   termScopeFilter: 'global',
   PAGE_SIZE: 10,
@@ -16,7 +15,7 @@ export const state = {
   importJob: null,
 };
 
-export function pageSizeFor(key) {
-  const v = parseInt(state.pageSizes[key], 10);
+export function pageSizeFor(key: any) {
+  const v = parseInt((state.pageSizes as any)[key], 10);
   return Number.isFinite(v) && v >= 1 ? Math.min(200, v) : 10;
 }

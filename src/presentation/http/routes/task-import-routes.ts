@@ -1,4 +1,8 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { Storage } from '../../../infrastructure/storage/storage.js';
+import type { Logger } from 'pino';
+import type { createTaskImportService } from '../../../application/task/task-import-service.js';
+import type { createRunTranslationService } from '../../../application/translation/run-translation.js';
 
 type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown };
 import { insertImportingTask, getTaskStatus } from '../../../infrastructure/storage/repositories/tasks.js';
@@ -6,13 +10,29 @@ import { listLedgerSourcesByTask } from '../../../infrastructure/storage/reposit
 import { getCheckpointData } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { CheckpointPayloadSchema, type CheckpointPayload } from '../../../infrastructure/storage/checkpoint.js';
 
-export const registerTaskImportRoutes = (ctx: any): void => {
+export interface TaskImportRouteDeps {
+  app: FastifyInstance;
+  storage: Storage;
+  broadcast: (msg: unknown) => void;
+  log: Logger;
+  sanitizeName: (value: unknown) => string;
+  errMsg: (e: unknown) => string;
+  importingTasks: Set<string>;
+  runningTasks: Set<string>;
+  runTaskImport: ReturnType<typeof createTaskImportService>['runTaskImport'];
+  runTermExtraction: ReturnType<typeof createTaskImportService>['runTermExtraction'];
+  runTranslationService: ReturnType<typeof createRunTranslationService>;
+  broadcastImportProgress: (id: string, stage: string, done: number, total: number) => void;
+  setImportCheckpoint: (id: string, stage: string, data: unknown) => void;
+}
+
+export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
   const {
     app, storage, broadcast, log, sanitizeName, errMsg,
     importingTasks, runningTasks, runTaskImport, runTermExtraction, runTranslationService, broadcastImportProgress, setImportCheckpoint,
   } = ctx;
 
-    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' } } } } }, async (req: any, reply: any) => {
+    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' } } } } }, async (req, reply) => {
       const body = req.body as ImportBody | null;
       const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
       const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');
@@ -52,7 +72,7 @@ export const registerTaskImportRoutes = (ctx: any): void => {
       try { const r = getCheckpointData(storage.db, id); if (r?.data != null) { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) prevData = parsed.data; } } catch {}
       try {
         broadcastImportProgress(id, 'terms', 0, sources.length);
-        const { termCount, derivedCount } = await runTermExtraction(id, sources, (doneCount: any, tot: any) => broadcastImportProgress(id, 'terms', doneCount, tot));
+        const { termCount, derivedCount } = await runTermExtraction(id, sources, (doneCount, tot) => broadcastImportProgress(id, 'terms', doneCount, tot));
         const data: CheckpointPayload = prevData && prevData.stage === 'done' ? { ...prevData } : { stage: 'done', done: sources.length, total: sources.length };
         data.stage = 'done';
         data.terms = termCount;
