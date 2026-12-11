@@ -13,13 +13,39 @@ import { DatabaseSync } from 'node:sqlite';
 
 interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'http' | 'socks5'; healthy: boolean; }
 
+// 复用数据库连接，避免每次请求重新打开/关闭 SQLite（热路径性能）
+let cachedProxyDb: DatabaseSync | null = null;
+let cachedProxyDbPath: string | null = null;
+
+function getProxyDb(dbPath: string): DatabaseSync | null {
+  if (!existsSync(dbPath)) {
+    if (cachedProxyDb && cachedProxyDbPath === dbPath) {
+      try { cachedProxyDb.close(); } catch {}
+      cachedProxyDb = null;
+      cachedProxyDbPath = null;
+    }
+    return null;
+  }
+  if (cachedProxyDb && cachedProxyDbPath === dbPath) return cachedProxyDb;
+  try { cachedProxyDb?.close(); } catch {}
+  try {
+    cachedProxyDb = new DatabaseSync(dbPath);
+    cachedProxyDbPath = dbPath;
+    return cachedProxyDb;
+  } catch (error) {
+    logger.debug({ scope: 'proxy', error: error instanceof Error ? error.message : String(error) }, 'proxy db open failed');
+    cachedProxyDb = null;
+    cachedProxyDbPath = null;
+    return null;
+  }
+}
+
 /** 读取代理配置（从 SQLite）。 */
 function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxParallel: number } {
   const dbPath = env.DB_PATH;
-  let db: DatabaseSync | undefined;
+  const db = getProxyDb(dbPath);
+  if (!db) return { enabled: false, endpoints: [], maxParallel: 3 };
   try {
-    if (!existsSync(dbPath)) return { enabled: false, endpoints: [], maxParallel: 3 };
-    db = new DatabaseSync(dbPath);
     const enabledRow = db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as { value?: unknown } | undefined;
     const mpRow = db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as { value?: unknown } | undefined;
     const endpoints = db.prepare('SELECT * FROM proxy_endpoints').all() as unknown as { id?: unknown; host?: unknown; port?: unknown; protocol?: unknown; healthy?: unknown }[];
@@ -31,8 +57,6 @@ function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxP
   } catch (error) {
     logger.debug({ scope: 'proxy', error: error instanceof Error ? error.message : String(error) }, 'proxy config load failed');
     return { enabled: false, endpoints: [], maxParallel: 3 };
-  } finally {
-    db?.close();
   }
 }
 

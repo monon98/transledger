@@ -143,6 +143,8 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_expires ON artifacts(expires_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at);
+CREATE INDEX IF NOT EXISTS idx_glossary_task_id ON glossary(task_id);
+CREATE INDEX IF NOT EXISTS idx_ledger_retranslate ON ledger(task_id, retranslate);
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -207,6 +209,8 @@ export function createStorage(dbPath: string): Storage {
         SELECT term, kind, target, COALESCE(task_id, ''), retranslate, count, created_at FROM glossary`);
       db.exec('DROP TABLE glossary');
       db.exec('ALTER TABLE glossary_new RENAME TO glossary');
+       // 升级后重建任务索引（DROP TABLE 会连带删除旧索引）
+       db.exec('CREATE INDEX IF NOT EXISTS idx_glossary_task_id ON glossary(task_id)');
     }
   } catch {}
   // 兼容旧库：术语表补齐频次 count
@@ -251,10 +255,20 @@ export function createStorage(dbPath: string): Storage {
     const stmt = db.prepare('INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config) VALUES (?,?,?,?,?,?,?,?)');
     for (const n of DEFAULT_NODES) stmt.run(n.id, n.type, n.enabled, n.priority, n.maxChars, n.batch, n.adult, '{}');
   }
+  // 记录 schema 版本（便于后续版本化迁移与诊断）：仅在未记录版本时写入
+  const currentVersion = Number((db.prepare('PRAGMA user_version').get() as { user_version?: unknown } | undefined)?.user_version ?? 0);
+  if (currentVersion === 0) db.exec('PRAGMA user_version = 1');
   db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch {}
     throw e;
   }
-  return { db, close: () => { try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {} try { db.exec('PRAGMA optimize'); } catch {} try { db.close(); } catch {} } };
+  let closed = false;
+  return { db, close: () => {
+    if (closed) return;
+    closed = true;
+    try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+    try { db.exec('PRAGMA optimize'); } catch {}
+    try { db.close(); } catch {}
+  } };
 }

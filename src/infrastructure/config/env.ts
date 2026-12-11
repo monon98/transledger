@@ -25,11 +25,28 @@ const schema = z.object({
     .transform((v) => v === 'true'),
 });
 
+const ENV_KEYS = ['NODE_ENV', 'PORT', 'DB_PATH', 'LOG_PATH', 'LOG_LEVEL', 'AUTH_ENABLED', 'ADMIN_USER', 'ADMIN_PASS', 'PROXY_ENABLED', 'TRUST_PROXY'] as const;
+
+let cachedEnv: Env | null = null;
+const cachedSource: Record<string, string | undefined> = {};
+
+function envChanged(): boolean {
+  if (!cachedEnv) return true;
+  for (const key of ENV_KEYS) {
+    if (process.env[key] !== cachedSource[key]) return true;
+  }
+  return false;
+}
+
 /**
- * 解析当前 process.env。每次访问 env 时重新解析，以支持测试中动态覆盖环境变量。
+ * 解析当前 process.env。缓存解析结果，仅在相关环境变量变化时重新解析，以支持测试中动态覆盖环境变量。
  */
 export function loadEnv(): Env {
-  return schema.parse(process.env);
+  if (!envChanged()) return cachedEnv as Env;
+  const parsed = schema.parse(process.env);
+  cachedEnv = parsed;
+  for (const key of ENV_KEYS) cachedSource[key] = process.env[key];
+  return parsed;
 }
 
 export const env = new Proxy({} as Env, {

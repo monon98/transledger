@@ -24,7 +24,7 @@
   <button onclick="location.reload()">刷新页面</button>
   <button onclick="document.getElementById('wsBanner').style.display='none'">忽略</button>
 </div>
-<div id="toast" style="display:none;position:fixed;top:16px;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:6px;color:#fff;z-index:9999;box-shadow:0 2px 8px rgba(0,0,0,.2);"></div>
+<div id="toast" role="status" aria-live="polite" style="display:none;position:fixed;top:16px;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:6px;color:#fff;z-index:9999;box-shadow:0 2px 8px rgba(0,0,0,.2);"></div>
 <main>
   <div id="view-tasks" class="view">
     <section>
@@ -266,6 +266,6 @@
   </div>
 </main>
 
-<script src="/web/app.js"></script>
+<script type="module" src="/web/app.js"></script>
 </body>
 </html>
