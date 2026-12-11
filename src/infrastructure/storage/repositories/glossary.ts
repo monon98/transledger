@@ -1,0 +1,126 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare, cachedAll, cachedGet } from '../statement-cache.js';
+
+export interface GlossaryRow {
+  term: string;
+  kind: string;
+  target?: string | null;
+  task_id: string;
+  retranslate: number;
+  count: number;
+  source: string;
+  normalized_key?: string | null;
+  cluster_id?: string | null;
+  created_at: number;
+  [key: string]: unknown;
+}
+
+export const GLOSSARY_COLUMNS = 'term, kind, target, task_id, retranslate, count, source, normalized_key, cluster_id, created_at';
+
+type SqlVal = string | number | bigint | null;
+
+export function listGlossaryByTask(db: DatabaseSync, taskId: string): GlossaryRow[] {
+  return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary WHERE task_id=?`, taskId);
+}
+
+export function getGlossaryKindTarget(db: DatabaseSync, term: string, taskId: string): { kind?: unknown; target?: unknown } | undefined {
+  return cachedGet<{ kind?: unknown; target?: unknown }>(db, 'SELECT kind, target FROM glossary WHERE term=? AND task_id=?', term, taskId);
+}
+
+export function upsertGlossary(db: DatabaseSync, g: {
+  term: string;
+  kind: string;
+  target: string | null;
+  taskId: string;
+  retranslate: number;
+  count: number;
+  createdAt: number;
+  source: string;
+}): void {
+  cachedPrepare(db, `INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count, source=CASE WHEN excluded.source='manual' THEN 'manual' ELSE glossary.source END`)
+    .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.source);
+}
+
+export function updateGlossaryTargetByTerm(db: DatabaseSync, term: string, target: string): void {
+  cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0 WHERE term=?').run(target, term);
+}
+
+export function updateGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string): void {
+  cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=?').run(target, term, taskId);
+}
+
+export function glossaryTermExists(db: DatabaseSync, term: string): boolean {
+  return !!cachedPrepare(db, 'SELECT 1 FROM glossary WHERE term=? LIMIT 1').get(term);
+}
+
+export function insertGlossaryRow(db: DatabaseSync, g: {
+  term: string;
+  kind: string;
+  target: string;
+  taskId: string;
+  retranslate: number;
+  count: number;
+  createdAt: number;
+  source: string;
+}): void {
+  cachedPrepare(db, 'INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)')
+    .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.source);
+}
+
+export function deleteGlossaryByTermTask(db: DatabaseSync, term: string, taskId: string): void {
+  cachedPrepare(db, 'DELETE FROM glossary WHERE term=? AND task_id=?').run(term, taskId);
+}
+
+export function deleteGlossaryByTermGlobal(db: DatabaseSync, term: string): void {
+  cachedPrepare(db, "DELETE FROM glossary WHERE term=? AND (task_id IS NULL OR task_id='')").run(term);
+}
+
+export function deleteGlossaryByTask(db: DatabaseSync, taskId: string): void {
+  cachedPrepare(db, 'DELETE FROM glossary WHERE task_id=?').run(taskId);
+}
+
+export function batchDeleteCandidateGlossary(db: DatabaseSync, opts: { maxCount: number; scope: unknown }): number {
+  const where: string[] = ["kind='candidate'", 'COALESCE(count,1)<=?', "(source IS NULL OR source<>'manual')"];
+  const params: SqlVal[] = [Math.floor(opts.maxCount)];
+  if (opts.scope === 'global' || opts.scope === '') where.push("(task_id IS NULL OR task_id='')");
+  else if (opts.scope && opts.scope !== 'all') { where.push('task_id=?'); params.push(String(opts.scope)); }
+  const info = cachedPrepare(db, `DELETE FROM glossary WHERE ${where.join(' AND ')}`).run(...params) as { changes?: number | bigint };
+  return Number(info?.changes ?? 0);
+}
+
+export function listGlossaryTerms(db: DatabaseSync, taskId: string): { term: string; kind?: unknown }[] {
+  if (taskId) {
+    return cachedAll<{ term: string; kind?: unknown }>(db, 'SELECT term, kind FROM glossary WHERE task_id=?', taskId);
+  }
+  return cachedAll<{ term: string; kind?: unknown }>(db, 'SELECT term, kind FROM glossary');
+}
+
+function listWhere(scope: string, kind: string): { whereSql: string; params: SqlVal[] } {
+  const where: string[] = [];
+  const params: SqlVal[] = [];
+  if (scope === 'global') where.push("(task_id IS NULL OR task_id='')");
+  else if (scope !== 'all' && scope !== '') { where.push('task_id=?'); params.push(scope); }
+  if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
+  return { whereSql: where.length ? ` WHERE ${where.join(' AND ')}` : '', params };
+}
+
+export function countGlossaryFiltered(db: DatabaseSync, opts: { scope: string; kind: string }): number {
+  const { whereSql, params } = listWhere(opts.scope, opts.kind);
+  const row = cachedGet<{ c?: unknown }>(db, `SELECT COUNT(*) c FROM glossary${whereSql}`, ...params);
+  const v = row?.c;
+  return (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
+}
+
+export function listGlossaryPage(db: DatabaseSync, opts: { scope: string; kind: string; limit: number; offset: number }): GlossaryRow[] {
+  const { whereSql, params } = listWhere(opts.scope, opts.kind);
+  return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary${whereSql} ORDER BY COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`, ...params, opts.limit, opts.offset);
+}
+
+export function listGlossaryDedupCandidates(db: DatabaseSync, kind: string): GlossaryRow[] {
+  const orphanCond = "(task_id IS NULL OR task_id='' OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = glossary.task_id))";
+  const where: string[] = [orphanCond];
+  const params: SqlVal[] = [];
+  if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
+  return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary WHERE ${where.join(' AND ')}`, ...params);
+}

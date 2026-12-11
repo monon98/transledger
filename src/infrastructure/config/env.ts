@@ -42,11 +42,11 @@ function envChanged(): boolean {
  * 解析当前 process.env。缓存解析结果，仅在相关环境变量变化时重新解析，以支持测试中动态覆盖环境变量。
  */
 export function loadEnv(): Env {
-  if (!envChanged()) return cachedEnv as Env;
+  if (!envChanged()) return Object.freeze({ ...(cachedEnv as Env) }) as Env;
   const parsed = schema.parse(process.env);
-  cachedEnv = parsed;
+  cachedEnv = Object.freeze({ ...parsed }) as Env;
   for (const key of ENV_KEYS) cachedSource[key] = process.env[key];
-  return parsed;
+  return Object.freeze({ ...(cachedEnv as Env) }) as Env;
 }
 
 export const env = new Proxy({} as Env, {

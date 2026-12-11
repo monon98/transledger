@@ -10,6 +10,12 @@ function formatBytes(n) {
   return (v / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
+function epStatus(e) {
+  if (e.healthy && (e.priority ?? 0) >= 60) return '健康';
+  if ((e.priority ?? 0) > 0) return '降级';
+  return '失效';
+}
+
 function todayStr() {
   const d = new Date();
   const pad = (x) => String(x).padStart(2, '0');
@@ -109,4 +115,4 @@ function statusBadge(status, text) {
   return '<span class="status-badge status-' + esc(s) + '">' + esc(label) + '</span>';
 }
 
-export { esc, formatBytes, todayStr, statusZh, importStageZh, failureTypeZh, isNoTranslateStatus, reviewStatusOf, reviewStatusZh, statusBadge };
+export { esc, formatBytes, epStatus, todayStr, statusZh, importStageZh, failureTypeZh, isNoTranslateStatus, reviewStatusOf, reviewStatusZh, statusBadge };

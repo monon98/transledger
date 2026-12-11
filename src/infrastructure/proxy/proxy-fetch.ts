@@ -3,7 +3,7 @@
  * 支持多个代理节点并行，但每个 IP 同一时间只处理一条请求（串行）。
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { env } from '../config/env.js';
@@ -16,6 +16,14 @@ interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'htt
 // 复用数据库连接，避免每次请求重新打开/关闭 SQLite（热路径性能）
 let cachedProxyDb: DatabaseSync | null = null;
 let cachedProxyDbPath: string | null = null;
+let cachedProxyDbSig: string | null = null;
+
+function fileSig(dbPath: string): string | null {
+  try {
+    const st = statSync(dbPath);
+    return `${st.ino}:${st.mtimeMs}:${st.size}`;
+  } catch { return null; }
+}
 
 function getProxyDb(dbPath: string): DatabaseSync | null {
   if (!existsSync(dbPath)) {
@@ -23,19 +31,30 @@ function getProxyDb(dbPath: string): DatabaseSync | null {
       try { cachedProxyDb.close(); } catch {}
       cachedProxyDb = null;
       cachedProxyDbPath = null;
+      cachedProxyDbSig = null;
     }
     return null;
   }
-  if (cachedProxyDb && cachedProxyDbPath === dbPath) return cachedProxyDb;
+  const sig = fileSig(dbPath);
+  if (cachedProxyDb && cachedProxyDbPath === dbPath) {
+    if (sig && sig === cachedProxyDbSig) return cachedProxyDb;
+    // same path but file replaced: reopen
+    try { cachedProxyDb.close(); } catch {}
+    cachedProxyDb = null;
+    cachedProxyDbPath = null;
+    cachedProxyDbSig = null;
+  }
   try { cachedProxyDb?.close(); } catch {}
   try {
     cachedProxyDb = new DatabaseSync(dbPath);
     cachedProxyDbPath = dbPath;
+    cachedProxyDbSig = sig;
     return cachedProxyDb;
   } catch (error) {
     logger.debug({ scope: 'proxy', error: error instanceof Error ? error.message : String(error) }, 'proxy db open failed');
     cachedProxyDb = null;
     cachedProxyDbPath = null;
+    cachedProxyDbSig = null;
     return null;
   }
 }

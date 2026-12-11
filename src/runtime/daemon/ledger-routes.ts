@@ -6,6 +6,10 @@
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { TranslationNode } from '../../domain/translation/node-port.js';
+import { markLedgerRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, listLedgerByTask, listLedgerRecent } from '../../infrastructure/storage/repositories/ledger.js';
+import { deleteQueueEntry } from '../../infrastructure/storage/repositories/queue.js';
+import { deleteEntryVersion, insertEntryVersion } from '../../infrastructure/storage/repositories/versions.js';
+import { listEnabledNodeIds } from '../../infrastructure/storage/repositories/nodes.js';
 
 export interface LedgerRouteDeps {
   app: FastifyInstance;
@@ -13,20 +17,18 @@ export interface LedgerRouteDeps {
 }
 
 export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
-  app.post('/ledger/batch-retranslate', async (req) => {
+  app.post('/ledger/batch-retranslate', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
     let affected = 0;
     try {
-      const del = storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=?');
-      const upd = storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?');
+      const db = storage.db;
       for (const e of entries) {
         const taskId = e?.taskId !== undefined ? String(e.taskId) : '';
         const idx = Number(e?.idx);
         if (!taskId || !Number.isFinite(idx)) continue;
-        try { del.run(taskId, idx); } catch {}
-        const info = upd.run(taskId, idx);
-        affected += info && typeof info.changes === 'number' ? info.changes : 1;
+        try { deleteEntryVersion(db, taskId, idx); } catch {}
+        affected += markLedgerRetranslate(db, taskId, idx);
       }
       return { ok: true, affected };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
@@ -35,29 +37,29 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
   app.get('/ledger', async (req: import('fastify').FastifyRequest<{ Querystring: { taskId?: string; task_id?: string } }>) => {
     const taskId = req.query?.taskId ?? req.query?.task_id;
     try {
-      if (taskId) return storage.db.prepare('SELECT * FROM ledger WHERE task_id=? ORDER BY idx').all(taskId);
-      return storage.db.prepare('SELECT * FROM ledger ORDER BY task_id, idx LIMIT 500').all();
+      if (taskId) return listLedgerByTask(storage.db, taskId);
+      return listLedgerRecent(storage.db, 500);
     } catch { return []; }
   });
-  app.post('/ledger/:taskId/:idx/retranslate', async (req) => {
+  app.post('/ledger/:taskId/:idx/retranslate', { schema: { body: { type: 'object', properties: { keepOriginal: { type: 'boolean' }, retranslate: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown } | null;
     try {
       if (body?.keepOriginal) {
         // 保持原文：target=原文、通道 no-translation、ok=1，清重译标记并删除队列行（不再送翻译节点）
-        const row = storage.db.prepare('SELECT source FROM ledger WHERE task_id=? AND idx=?').get(taskId, Number(idx)) as { source?: unknown } | undefined;
+        const row = getLedgerSource(storage.db, taskId, Number(idx));
         if (!row) return { error: 'entry not found' };
-        storage.db.prepare("UPDATE ledger SET target=source, channel='no-translation', ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?").run(taskId, Number(idx));
-        try { storage.db.prepare('DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, Number(idx)); } catch {}
-        try { storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, Number(idx)); } catch {}
+        keepOriginalLedgerEntry(storage.db, taskId, Number(idx));
+        try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
+        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
         return { ok: true, keepOriginal: true };
       }
       if (body?.retranslate) {
         // 置为需重译：删除全部译文版本，仅置状态（不改译文本身）
-        try { storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, Number(idx)); } catch {}
-        storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(taskId, Number(idx));
+        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
+        markLedgerRetranslate(storage.db, taskId, Number(idx));
       } else {
-        storage.db.prepare('UPDATE ledger SET retranslate=0 WHERE task_id=? AND idx=?').run(taskId, Number(idx));
+        clearLedgerRetranslate(storage.db, taskId, Number(idx));
       }
       return { ok: true };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
@@ -65,7 +67,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
 
   app.post('/ledger/:taskId/:idx/translate-candidates', async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
-    const row = storage.db.prepare('SELECT source FROM ledger WHERE task_id=? AND idx=?').get(taskId, Number(idx)) as { source?: unknown } | undefined;
+    const row = getLedgerSource(storage.db, taskId, Number(idx));
     if (!row) return { error: 'entry not found' };
     const adapters: Map<string, TranslationNode> = new Map();
     try {
@@ -83,7 +85,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       adapters.set('lingvanex', new LingvanexNode()); adapters.set('bilibili', new BilibiliNode());
     } catch {}
     let enabledIds: string[] = [];
-    try { enabledIds = (storage.db.prepare('SELECT id FROM nodes WHERE enabled=1').all() as unknown as { id: unknown }[]).map((x) => String(x.id)); } catch {}
+    try { enabledIds = listEnabledNodeIds(storage.db); } catch {}
     const ordered = enabledIds.filter((id) => adapters.has(id));
     const idsToTry = ordered.length ? ordered : [...adapters.keys()];
     const candidates: { nodeId: string; text: string }[] = [];
@@ -102,22 +104,21 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     return { ok: true, source: row.source, candidates, missingNodes };
   });
 
-  app.post('/ledger/:taskId/:idx/apply-translation', async (req) => {
+  app.post('/ledger/:taskId/:idx/apply-translation', { schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, nodeId: { type: 'string' } } } } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const body = (req.body ?? null) as { text?: unknown; nodeId?: unknown } | null;
     const text = body?.text !== undefined ? String(body.text) : '';
     const nodeId = body?.nodeId ? String(body.nodeId) : null;
     try {
-      const row = storage.db.prepare('SELECT source FROM ledger WHERE task_id=? AND idx=?').get(taskId, Number(idx)) as { source?: unknown } | undefined;
+      const row = getLedgerSource(storage.db, taskId, Number(idx));
       if (!row) return { error: 'entry not found' };
       if (!text.trim()) return { error: 'text required' };
       const isOriginal = text === String(row.source ?? '');
-      storage.db.prepare("UPDATE ledger SET target=?, channel=?, ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?")
-        .run(String(isOriginal ? (row.source ?? '') : text), isOriginal ? 'no-translation' : (nodeId ?? 'manual'), taskId, Number(idx));
-      try { storage.db.prepare('DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, Number(idx)); } catch {}
-        try { storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, Number(idx)); } catch {}
+      applyLedgerTranslation(storage.db, taskId, Number(idx), String(isOriginal ? (row.source ?? '') : text), isOriginal ? 'no-translation' : (nodeId ?? 'manual'));
+      try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
+        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
       if (!isOriginal) {
-        try { storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(taskId, Number(idx), text, nodeId ?? 'manual', 1, Date.now()); } catch {}
+        try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: text, nodeId: nodeId ?? 'manual', selected: 1, createdAt: Date.now() }); } catch {}
       }
       return { ok: true };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }

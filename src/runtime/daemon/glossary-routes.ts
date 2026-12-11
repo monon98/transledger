@@ -11,11 +11,15 @@ import { childLogger } from '../../infrastructure/logging/logger.js';
 import { createHash } from 'node:crypto';
 import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
+import { getGlossaryKindTarget, upsertGlossary, updateGlossaryTargetByTerm, updateGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, type GlossaryRow } from '../../infrastructure/storage/repositories/glossary.js';
+import { markLedgerRetranslate, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike } from '../../infrastructure/storage/repositories/ledger.js';
+import { insertQueuePending, updateQueuePendingPreferred } from '../../infrastructure/storage/repositories/queue.js';
+import { listAllTaskIds, setTaskStatusFrom } from '../../infrastructure/storage/repositories/tasks.js';
+import { listEnabledNodeIds, listNodeSchedulerRows } from '../../infrastructure/storage/repositories/nodes.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown };
-type GlossaryListRow = { term: string; kind?: unknown; target?: unknown; task_id?: unknown; count?: number; [k: string]: unknown };
 type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; channel?: unknown };
 
 const log = childLogger('daemon');
@@ -34,69 +38,63 @@ export interface GlossaryRouteDeps {
 export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop }: GlossaryRouteDeps): void {
   // 批量删除低频候选术语：仅 kind=candidate 且 count<=maxCount，按 scope（global/任务id/all）限定。
   // 注册在 /glossary/:term 之前，避免参数路由捕获 batch-delete。
-  app.post('/glossary/batch-delete', async (req) => {
+  app.post('/glossary/batch-delete', { schema: { body: { type: 'object', properties: { maxCount: { type: 'number' }, max_count: { type: 'number' }, scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { maxCount?: unknown; max_count?: unknown; scope?: unknown; taskId?: unknown; task_id?: unknown } | null;
     const maxCount = Number(body?.maxCount ?? body?.max_count);
     if (!Number.isFinite(maxCount) || maxCount < 0) return { ok: false, error: 'maxCount 无效' };
     const scope = body?.scope ?? body?.taskId ?? body?.task_id;
-    const where: string[] = ["kind='candidate'", 'COALESCE(count,1)<=?', "(source IS NULL OR source<>'manual')"];
-    const params: SqlVal[] = [Math.floor(maxCount)];
-    if (scope === 'global' || scope === '') where.push("(task_id IS NULL OR task_id='')");
-    else if (scope && scope !== 'all') { where.push('task_id=?'); params.push(String(scope)); }
-    const info = storage.db.prepare(`DELETE FROM glossary WHERE ${where.join(' AND ')}`).run(...params) as { changes?: number | bigint };
-    const deleted = Number(info?.changes ?? 0);
+    const deleted = batchDeleteCandidateGlossary(storage.db, { maxCount, scope });
     if (deleted) log.info({ deleted, maxCount, scope: scope ?? 'all' }, 'glossary batch delete by count');
     return { ok: true, deleted, maxCount };
   });
 
-  app.post('/glossary/:term', async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term', { schema: { body: { type: 'object', properties: { kind: { type: 'string' }, target: { type: ['string', 'null'] }, taskId: { type: 'string' }, task_id: { type: 'string' }, source: { type: 'string' }, retranslate: { type: 'boolean' }, count: { type: 'number' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as GlossaryUpsertBody | null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const taskIdNorm = taskId ? String(taskId) : '';
-    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNorm) as unknown as { kind?: unknown; target?: unknown } | undefined;
+    const g = getGlossaryKindTarget(storage.db, term, taskIdNorm);
     const kind = body?.kind ?? g?.kind ?? 'candidate';
     const target = body?.target !== undefined ? body.target : (g?.target ?? null);
     // 保留原文类型不保存译文（选择保留原文时删除对应译文）
     const finalTarget = kind === 'keep' ? null : target;
     const sourceIn = body?.source === 'manual' ? 'manual' : 'extracted';
-    storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)
-      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count, source=CASE WHEN excluded.source='manual' THEN 'manual' ELSE glossary.source END`).run(term, String(kind), finalTarget != null ? String(finalTarget) : null, taskIdNorm, body?.retranslate ? 1 : 0, Number(body?.count ?? 1), Date.now(), sourceIn);
+    upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: Number(body?.count ?? 1), createdAt: Date.now(), source: sourceIn });
     return { ok: true };
   });
-  app.post('/glossary/:term/translate', async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term/translate', { schema: { body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as { taskId?: unknown; task_id?: unknown; nodeId?: unknown; node_id?: unknown } | null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const nodeIdRaw = body?.nodeId ?? body?.node_id ?? null;
     const nodeId = nodeIdRaw != null ? String(nodeIdRaw) : null;
     const taskIdNormTr = taskId ? String(taskId) : '';
-    const g = storage.db.prepare('SELECT kind, target FROM glossary WHERE term=? AND task_id=?').get(term, taskIdNormTr) as unknown as { kind?: unknown; target?: unknown } | undefined;
+    const g = getGlossaryKindTarget(storage.db, term, taskIdNormTr);
     const kind = g?.kind ?? 'candidate';
     const target = g?.target ?? term;
     // 找出包含该术语的词条
-    const tasks: string[] = taskId ? [String(taskId)] : (storage.db.prepare('SELECT id FROM tasks').all() as unknown as { id: unknown }[]).map((x) => String(x.id));
+    const tasks: string[] = taskId ? [String(taskId)] : listAllTaskIds(storage.db);
     let count = 0;
     for (const tid of tasks) {
-      const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=?').all(tid) as unknown as { idx: unknown; source?: unknown }[];
+      const rows = listLedgerEntriesByTask(storage.db, tid);
       for (const r of rows) {
         if (r.source == null || !String(r.source).includes(term)) continue;
         // 标记需重译
-        storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(tid, Number(r.idx));
+        markLedgerRetranslate(storage.db, tid, Number(r.idx));
         // 重新入队（若未在队列）
-        try { storage.db.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority) VALUES (?,?,?,?,?,?)').run(tid, Number(r.idx), createHash('sha256').update(String(r.source)).digest('hex'), 'pending', nodeId, 1); } catch {}
+        try { insertQueuePending(storage.db, { taskId: tid, idx: Number(r.idx), sourceHash: createHash('sha256').update(String(r.source)).digest('hex'), preferredNode: nodeId, priority: 1 }); } catch {}
         // 若已存在队列行，重置为 pending 并提升优先级、更新节点
-        try { storage.db.prepare("UPDATE queue SET status='pending', preferred_node=?, priority=1 WHERE task_id=? AND idx=?").run(nodeId, tid, Number(r.idx)); } catch {}
+        try { updateQueuePendingPreferred(storage.db, { taskId: tid, idx: Number(r.idx), preferredNode: nodeId }); } catch {}
         count++;
       }
       // 将任务状态置为 pending，便于重新运行
-      try { storage.db.prepare("UPDATE tasks SET status='pending', updated_at=? WHERE id=? AND status IN ('done','running','pending_delete')").run(Date.now(), tid); } catch {}
+      try { setTaskStatusFrom(storage.db, tid, 'pending', Date.now(), ['done', 'running', 'pending_delete']); } catch {}
     }
     broadcast({ type: 'glossary-translated', term, kind, target, count });
     return { ok: true, term, kind, target, affected: count };
   });
 
-  app.post('/glossary/:term/translate-single', async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term/translate-single', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as { nodeId?: unknown; node_id?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
@@ -129,7 +127,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       // 未指定节点：用全部已启用节点各译一次，收集候选供用户选择（不落库）
       let enabledIds: string[] = [];
       try {
-        enabledIds = (storage.db.prepare('SELECT id FROM nodes WHERE enabled=1').all() as unknown as { id: unknown }[]).map((x) => String(x.id));
+        enabledIds = listEnabledNodeIds(storage.db);
       } catch {}
       const ordered = enabledIds.filter((id) => adapterMap.has(id));
       const idsToTry = ordered.length ? ordered : [...adapterMap.keys()];
@@ -157,12 +155,10 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       if (!r.ok) return { ok: false, error: r.error ?? 'translate failed' };
       const translated = (r.text ?? '').trim() || term;
       // 回填译文到所有范围（全局 + 各任务）的该术语行，不修改类型
-      storage.db.prepare(`UPDATE glossary SET target=?, retranslate=0 WHERE term=?`).run(translated, term);
+      updateGlossaryTargetByTerm(storage.db, term, translated);
       // 若不存在任何行，则插入全局行
-      const exists = storage.db.prepare('SELECT 1 FROM glossary WHERE term=? LIMIT 1').get(term);
-      if (!exists) {
-        storage.db.prepare(`INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)`)
-          .run(term, 'fixed', translated, '', 0, 1, Date.now(), 'extracted');
+      if (!glossaryTermExists(storage.db, term)) {
+        insertGlossaryRow(storage.db, { term, kind: 'fixed', target: translated, taskId: '', retranslate: 0, count: 1, createdAt: Date.now(), source: 'extracted' });
       }
       return { ok: true, translated, nodeId: wanted };
     } catch (e) {
@@ -170,14 +166,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     }
   });
 
-  app.post('/glossary/translate-all', async (req) => {
+  app.post('/glossary/translate-all', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const scopeNorm = taskId ? String(taskId) : '';
-    const rows = taskId
-      ? storage.db.prepare('SELECT term, kind FROM glossary WHERE task_id=?').all(scopeNorm) as unknown as { term: string; kind?: unknown }[]
-      : storage.db.prepare('SELECT term, kind FROM glossary').all() as unknown as { term: string; kind?: unknown }[];
+    const rows = listGlossaryTerms(storage.db, scopeNorm);
     const adapterMap = new Map<string, TranslationNode>();
     try {
       const { GoogleFreeNode } = await import('../../infrastructure/nodes/free/google-node.js');
@@ -202,7 +196,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     // 一键翻译使用默认调度策略（优先级/失败率轮换选节点，失败换下一个节点），不使用专属节点
     const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
     try {
-      const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all() as unknown as DbNodeRow[];
+      const dbNodes = listNodeSchedulerRows(storage.db);
       const schedNodes = dbNodes
         .filter((n) => !!n.enabled)
         .map((n) => ({ id: String(n.id), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: 5, batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }));
@@ -228,7 +222,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         if (!tr) tr = { ok: false, error: 'no adapter' };
         if (tr.ok) {
           const translated = (tr.text ?? '').trim() || r.term;
-          storage.db.prepare(`UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=?`).run(translated, r.term, scopeNorm);
+          updateGlossaryTargetByTermTask(storage.db, r.term, scopeNorm, translated);
           okCount++;
           results.push({ term: r.term, ok: true, translated });
         } else {
@@ -248,21 +242,19 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const taskId = String(req.query?.taskId ?? req.body?.taskId ?? '');
     const retranslateAffected = req.query?.retranslateAffected === '1' || req.body?.retranslateAffected === true;
     try {
-      if (taskId) storage.db.prepare('DELETE FROM glossary WHERE term=? AND task_id=?').run(term, taskId);
-      else storage.db.prepare('DELETE FROM glossary WHERE term=? AND (task_id IS NULL OR task_id=\'\')').run(term);
+      if (taskId) deleteGlossaryByTermTask(storage.db, term, taskId);
+      else deleteGlossaryByTermGlobal(storage.db, term);
       if (retranslateAffected) {
         // 异步标记受影响词条：SQL 侧 LIKE 过滤 + 分片让出事件循环，避免大 ledger 全表同步扫描阻塞删除响应（此前删除卡顿主因）
         void (async () => {
           try {
             const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
-            const targets = taskId
-              ? storage.db.prepare("SELECT task_id, idx FROM ledger WHERE task_id=? AND source LIKE ? ESCAPE '\\'").all(taskId, like) as unknown as { task_id: unknown; idx: unknown }[]
-              : storage.db.prepare("SELECT task_id, idx FROM ledger WHERE source LIKE ? ESCAPE '\\'").all(like) as unknown as { task_id: unknown; idx: unknown }[];
+            const targets = findLedgerBySourceLike(storage.db, like, taskId);
             let marked = 0;
-            const upd = storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?');
+
             for (let i = 0; i < targets.length; i += 500) {
               const batch = targets.slice(i, i + 500);
-              runInTransaction(() => { for (const r of batch) { upd.run(String(r.task_id), Number(r.idx)); marked++; } });
+              runInTransaction(() => { for (const r of batch) { markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx)); marked++; } });
               await yieldToLoop();
             }
             log.info({ term, marked }, 'async glossary retranslate marking done');
@@ -280,15 +272,13 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const { term } = req.params;
     const taskId = String(req.query?.taskId ?? req.body?.taskId ?? '');
     try {
-      const rows = taskId
-        ? storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger WHERE task_id=?').all(taskId) as unknown as RetranslateAffectedRow[]
-        : storage.db.prepare('SELECT task_id, idx, source, target, channel FROM ledger').all() as unknown as RetranslateAffectedRow[];
+      const rows = listLedgerForRetranslateAffected(storage.db, taskId);
       let n = 0;
       for (const r of rows) {
         if (r.channel === 'no-translation') continue;
         if (r.target && String(r.target).includes(term)) continue;
         if (r.source && String(r.source).includes(term)) {
-          storage.db.prepare('UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(String(r.task_id), Number(r.idx));
+          markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx));
           n++;
         }
       }
@@ -303,19 +293,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const kind = q.kind === undefined ? 'all' : String(q.kind);
       const pageSize = Math.min(200, Math.max(1, Number.parseInt(String(q.pageSize ?? '10'), 10) || 10));
       const page = Math.max(1, Number.parseInt(String(q.page), 10) || 1);
-      const where: string[] = [];
-      const params: SqlVal[] = [];
-      if (scope === 'global') where.push("(task_id IS NULL OR task_id='')");
-      else if (scope !== 'all' && scope !== '') { where.push('task_id=?'); params.push(scope); }
-      if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
-      const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+
       // 全部范围按术语去重：同一术语在多个任务各有一行时只展示一行（全局行优先，其次频次最高任务行，count 求和）；
       // 同时过滤已删除任务残留的孤儿术语行（task_id 指向不存在任务）
       if (scope === 'all' || scope === '') {
-        const orphanCond = "(task_id IS NULL OR task_id='' OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = glossary.task_id))";
-        const effWhere = whereSql ? `${whereSql} AND ${orphanCond}` : ` WHERE ${orphanCond}`;
-        const allRows = storage.db.prepare(`SELECT * FROM glossary${effWhere}`).all(...params) as unknown as GlossaryListRow[];
-        const byTerm = new Map<string, GlossaryListRow>();
+        const allRows = listGlossaryDedupCandidates(storage.db, kind);
+        const byTerm = new Map<string, GlossaryRow>();
         for (const r of allRows) {
           const cur = byTerm.get(r.term);
           if (!cur) { byTerm.set(r.term, { ...r }); continue; }
@@ -331,8 +314,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const total = deduped.length;
         return { rows: deduped.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
       }
-      const total = (rowCount((storage.db.prepare(`SELECT COUNT(*) c FROM glossary${whereSql}`).get(...params) as unknown as { c?: unknown } | undefined)?.c));
-      const rows = storage.db.prepare(`SELECT * FROM glossary${whereSql} ORDER BY COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`).all(...params, pageSize, (page - 1) * pageSize);
+      const total = countGlossaryFiltered(storage.db, { scope, kind });
+      const rows = listGlossaryPage(storage.db, { scope, kind, limit: pageSize, offset: (page - 1) * pageSize });
       return { rows, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
     } catch { return { rows: [], total: 0, page: 1, pageSize: 10, totalPages: 1 }; }
   });

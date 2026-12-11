@@ -6,6 +6,9 @@
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import { env } from '../../infrastructure/config/env.js';
+import { listAuditRecent, listAuditAll } from '../../infrastructure/storage/repositories/audit.js';
+import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArtifactDeleted, deleteArtifactByIdOrFileName } from '../../infrastructure/storage/repositories/artifacts.js';
+import { setSetting as repoSetSetting } from '../../infrastructure/storage/repositories/settings.js';
 
 type ArtifactRow = {
   id?: unknown; task_id?: unknown; task_name?: unknown; file_name?: unknown; file_path?: unknown;
@@ -23,10 +26,10 @@ export interface OpsRouteDeps {
 }
 
 export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, setSetting, getRetentionDays, getEntryConcurrency }: OpsRouteDeps): void {
-  app.get('/audit', async () => storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 100').all());
+  app.get('/audit', async () => listAuditRecent(storage.db, 100));
   app.get('/audit/export', async (req, reply) => {
-    const rows = storage.db.prepare('SELECT * FROM audit_log ORDER BY ts DESC').all() as unknown as { id: unknown; ts: unknown; action: unknown; detail?: unknown }[];
-    const csv = ['id,ts,action,detail', ...rows.map((r) => `${r.id},${r.ts},"${r.action}","${String(r.detail ?? '').replace(/"/g, '""')}"`)].join('\\n');
+    const rows = listAuditAll(storage.db);
+    const csv = ['id,ts,action,detail', ...rows.map((r) => `${r.id},${r.ts},"${r.action}",""`)].join('\\n');
     reply.header('Content-Type', 'text/csv');
     reply.header('Content-Disposition', 'attachment; filename="audit.csv"');
     return csv;
@@ -41,10 +44,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const offset = Number(req.query?.offset ?? ((page - 1) * pageSize)) || 0;
     const now = Date.now();
     // 仅展示 DB 已登记且未删除、未过期的产物
-    const rows = storage.db.prepare('SELECT * FROM artifacts WHERE deleted_at IS NULL AND expires_at > ?').all(now) as unknown as {
-      id: unknown; task_id?: unknown; task_name?: unknown; file_name: unknown; file_path?: unknown;
-      size_bytes?: unknown; target_lang?: unknown; created_at: unknown; expires_at: unknown; deleted_at?: unknown;
-    }[];
+    const rows = listActiveArtifacts(storage.db, now);
     type ArtifactListItem = {
       id: string; taskId: unknown; taskName: unknown; fileName: string; sizeBytes: unknown;
       targetLang: unknown; createdAt: unknown; expiresAt: unknown; downloadUrl: string; deletedAt: unknown; _path: string | null;
@@ -77,7 +77,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   app.get('/artifacts/:id', async (req, reply) => {
     const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
     let rec: ArtifactRow | undefined = undefined;
-    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as unknown as ArtifactRow | undefined; } catch {}
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch {}
     if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
@@ -105,7 +105,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   app.get('/artifacts/:id/download', async (req, reply) => {
     const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
     let rec: ArtifactRow | undefined = undefined;
-    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as unknown as ArtifactRow | undefined; } catch {}
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch {}
     if (!rec || rec.deleted_at || (typeof rec.expires_at === 'number' && rec.expires_at <= Date.now())) { reply.code(404); return { error: 'not found' }; }
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
@@ -120,7 +120,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     return buf;
   });
 
-  app.post('/artifacts', async (req, reply) => {
+  app.post('/artifacts', { schema: { body: { type: 'object', properties: { sourceFileName: { type: 'string' }, source_file_name: { type: 'string' }, fileName: { type: 'string' }, filename: { type: 'string' }, file_name: { type: 'string' }, lang: { type: 'string' }, suffix: { type: 'string' }, filePath: { type: 'string' }, file_path: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, taskName: { type: 'string' }, task_name: { type: 'string' }, targetLang: { type: 'string' }, target_lang: { type: 'string' }, id: { type: 'string' }, kind: { type: 'string' }, sizeBytes: { type: 'number' }, size_bytes: { type: 'number' } } } } }, async (req, reply) => {
     const body = (req.body ?? null) as {
       sourceFileName?: unknown; source_file_name?: unknown; fileName?: unknown; filename?: unknown; file_name?: unknown;
       lang?: unknown; suffix?: unknown; filePath?: unknown; file_path?: unknown;
@@ -144,41 +144,40 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
       try { const { stat } = await import('node:fs/promises'); sizeBytes = (await stat(filePath)).size; } catch { sizeBytes = 0; }
     }
     const id = sanitizeName(body?.id ?? `artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-    storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(id, taskId as string, taskName as string, fileName, filePath, String(body?.kind ?? 'final'), targetLang as string, Number(sizeBytes ?? 0) || 0, sourceFileName, now, now + retentionDays * 86400000, null);
+    upsertArtifact(storage.db, { id, taskId: taskId as string, taskName: taskName as string, fileName, filePath, kind: String(body?.kind ?? 'final'), targetLang: targetLang as string, sizeBytes: Number(sizeBytes ?? 0) || 0, sourceFileName, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
     return { ok: true, id, fileName, expiresAt: now + retentionDays * 86400000 };
   });
 
   app.delete('/artifacts/:id', async (req) => {
     const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
     let rec: ArtifactRow | undefined = undefined;
-    try { rec = storage.db.prepare('SELECT * FROM artifacts WHERE id=? OR file_name=?').get(dec, dec) as unknown as ArtifactRow | undefined; } catch {}
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch {}
     const fileName = rec ? sanitizeName(rec.file_name ?? dec) : dec;
     const fp = rec ? safeOutputPath(rec.file_path ?? fileName) : safeOutputPath(fileName);
     if (fp) {
       try { const { unlink } = await import('node:fs/promises'); await unlink(fp); } catch {}
     }
-    try { storage.db.prepare('UPDATE artifacts SET deleted_at=? WHERE id=? OR file_name=?').run(Date.now(), dec, dec); } catch {}
-    try { storage.db.prepare('DELETE FROM artifacts WHERE id=? OR file_name=?').run(dec, dec); } catch {}
+    try { markArtifactDeleted(storage.db, dec, Date.now()); } catch {}
+    try { deleteArtifactByIdOrFileName(storage.db, dec); } catch {}
     return { ok: true };
   });
 
   // 保留期设置
   app.get('/settings/artifacts', async () => ({ retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) }));
-  app.post('/settings/artifacts', async (req) => {
+  app.post('/settings/artifacts', { schema: { body: { type: 'object', properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as { retentionDays?: unknown; retention_days?: unknown } | null;
     const n = Number(body?.retentionDays ?? body?.retention_days);
     if (Number.isFinite(n) && n > 0) setSetting('artifactRetentionDays', String(Math.floor(n)));
     return { retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) };
   });
   app.get('/settings/entry-concurrency', async () => ({ value: getEntryConcurrency() }));
-  app.post('/settings/entry-concurrency', async (req) => {
+  app.post('/settings/entry-concurrency', { schema: { body: { type: 'object', required: ['value'], properties: { value: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
     const v = Math.max(1, Math.min(200, Math.floor(Number((req.body as { value?: unknown } | null)?.value)) || 5));
-    try { storage.db.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('entryConcurrency', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(String(v), Date.now()); } catch {}
+    try { repoSetSetting(storage.db, 'entryConcurrency', String(v)); } catch {}
     return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
-  app.post('/settings/logs', async (req) => {
+  app.post('/settings/logs', { schema: { body: { type: 'object', properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as { retentionDays?: unknown; retention_days?: unknown } | null;
     const n = Number(body?.retentionDays ?? body?.retention_days);
     if (Number.isFinite(n) && n > 0) setSetting('logRetentionDays', String(Math.floor(n)));
@@ -188,10 +187,13 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   // 日志：支持 date 查询与分批
   app.post('/logs/refresh', async () => {
     try {
-      const { readFile } = await import('node:fs/promises');
-      const content = await readFile(env.LOG_PATH, 'utf8');
-      const lines = content.split('\n');
-      return { ok: true, count: lines.length };
+      const fsMod = await import('node:fs');
+      const readline = await import('node:readline');
+      const stream = fsMod.createReadStream(env.LOG_PATH, { encoding: 'utf8' });
+      const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      let count = 0;
+      for await (const _ of rl) count++;
+      return { ok: true, count };
     } catch { return { ok: true, count: 0 }; }
   });
 
@@ -199,46 +201,50 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const date = req.query?.date;
     const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined || req.query?.q !== undefined || req.query?.level !== undefined || req.query?.tail !== undefined;
     const tail = req.query?.tail === '1' || req.query?.tail === 'true';
-    const limit = Number(req.query?.limit ?? 100) || 100;
+    const limit = Math.min(1000, Math.max(1, Number(req.query?.limit ?? 100) || 100));
     const offset = Number(req.query?.offset ?? 0) || 0;
     try {
-      const { readFile } = await import('node:fs/promises');
-      const content = await readFile(env.LOG_PATH, 'utf8');
-      let lines = content.split('\n');
-      if (date) {
-        // 纯文本行含 ISO 日期字符串；pino JSON 行只有 epoch 毫秒 time 字段——两种都匹配当日（本地时区）
-        const dayStart = new Date(`${date}T00:00:00`).getTime();
-        const dayEndDate = new Date(dayStart);
-        dayEndDate.setDate(dayEndDate.getDate() + 1);
-        const dayEnd = dayEndDate.getTime();
-        lines = lines.filter(l => {
-          if (l.includes(String(date))) return true;
-          const m = l.match(/"time":(\d{10,})/);
-          if (!m) return false;
-          const t = Number(m[1]);
-          return Number.isFinite(t) && t >= dayStart && t < dayEnd;
-        });
-      }
+      const fsMod = await import('node:fs');
+      const readline = await import('node:readline');
+      const stream = fsMod.createReadStream(env.LOG_PATH, { encoding: 'utf8' });
+      const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      // 有界保留（M2）：仅保留当页窗口，或 tail/无参数模式下末尾 N 行；total 用计数器精确统计，不再全量驻留
+      const keepLast = tail ? limit : 100;
+      const ring: string[] = [];
+      const page: string[] = [];
+      let total = 0;
+      const dayStart = date ? new Date(`${date}T00:00:00`).getTime() : 0;
+      const dayEnd = date ? dayStart + 86400000 : 0;
       const q = req.query?.q ? String(req.query.q).toLowerCase() : '';
-      if (q) lines = lines.filter(l => l.toLowerCase().includes(q));
       const levelRaw = req.query?.level ? String(req.query.level).toLowerCase() : '';
-      if (levelRaw && levelRaw !== 'all') {
-        // pino 级别：trace10 debug20 info30 warn40 error50 fatal60；level 参数表示最低级别（及以上）
-        const levelMap: Record<string, number> = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
-        const minLevel = levelMap[levelRaw] ?? (Number.isFinite(Number(levelRaw)) ? Number(levelRaw) : NaN);
+      const levelMap: Record<string, number> = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
+      const minLevel = levelRaw && levelRaw !== 'all' ? (levelMap[levelRaw] ?? (Number.isFinite(Number(levelRaw)) ? Number(levelRaw) : NaN)) : NaN;
+      for await (const line of rl) {
+        if (date) {
+          if (!line.includes(String(date))) {
+            const m = line.match(/"time":(\d{10,})/);
+            if (!m) continue;
+            const t = Number(m[1]);
+            if (!Number.isFinite(t) || t < dayStart || t >= dayEnd) continue;
+          }
+        }
+        if (q && !line.toLowerCase().includes(q)) continue;
         if (Number.isFinite(minLevel)) {
-          lines = lines.filter(l => {
-            const m = l.match(/"level":(\d{1,3})/);
-            return !!m && Number(m[1]) >= minLevel;
-          });
+          const m = line.match(/"level":(\d{1,3})/);
+          if (!m || Number(m[1]) < minLevel) continue;
+        }
+        const idx = total++;
+        if (!hasPaging || tail) {
+          ring.push(line);
+          if (ring.length > keepLast) ring.shift();
+        } else if (idx >= offset && idx < offset + limit) {
+          page.push(line);
         }
       }
-      const total = lines.length;
-      const page = tail ? lines.slice(-limit) : lines.slice(offset, offset + limit);
       if (!hasPaging) {
-        return lines.slice(-100);
+        return ring;
       }
-      return { date: date ?? null, lines: page, total, offset, limit };
+      return { date: date ?? null, lines: tail ? ring : page, total, offset, limit };
     } catch {
       if (!hasPaging) return [];
       return { date: date ?? null, lines: [], total: 0, offset, limit };

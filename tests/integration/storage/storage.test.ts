@@ -3,9 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
+import { DatabaseSync } from 'node:sqlite';
 import { appendLedger, getLedger } from '../../../src/infrastructure/storage/ledger.js';
 import { enqueue, claimNext, markDone } from '../../../src/infrastructure/storage/queue.js';
 import { saveCheckpoint, loadCheckpoint } from '../../../src/infrastructure/storage/checkpoint.js';
+import { listTasks, getTask, TASK_COLUMNS } from '../../../src/infrastructure/storage/repositories/tasks.js';
+import { listNodes } from '../../../src/infrastructure/storage/repositories/nodes.js';
 
 describe('storage', () => {
   it('ledger append + get', () => {
@@ -90,6 +93,52 @@ describe('storage', () => {
     expect(byId['google-free']?.enabled).toBe(1);
     expect(byId['bing']?.priority).toBeGreaterThan(byId['google-internal']?.priority);
     expect(byId['google-internal']?.priority).toBeGreaterThan(byId['google-free']?.priority);
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('legacy DB (user_version=1, missing task_id) migrates without throw', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-'));
+    const dbPath = join(dir, 'legacy.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE glossary (term TEXT NOT NULL, kind TEXT NOT NULL, target TEXT, created_at INTEGER NOT NULL)');
+    db.exec("INSERT INTO glossary (term, kind, target, created_at) VALUES ('t', 'k', 'v', 1)");
+    db.exec('CREATE TABLE ledger (idx INTEGER NOT NULL, source_hash TEXT NOT NULL, target TEXT, created_at INTEGER NOT NULL)');
+    db.exec("INSERT INTO ledger (idx, source_hash, target, created_at) VALUES (0, 'h', 'hi', 1)");
+    db.exec('CREATE TABLE nodes (id TEXT PRIMARY KEY)');
+    db.exec("INSERT INTO nodes (id) VALUES ('n1')");
+    db.exec('CREATE TABLE audit_log (id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL)');
+    db.exec('CREATE TABLE artifacts (id TEXT PRIMARY KEY, file_name TEXT NOT NULL, file_path TEXT NOT NULL, created_at INTEGER NOT NULL)');
+    db.exec('PRAGMA user_version = 1');
+    db.close();
+    const s = createStorage(dbPath);
+    const idx = s.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_glossary_task_id'").get() as { name?: unknown } | undefined;
+    expect(idx?.name).toBe('idx_glossary_task_id');
+    const g = s.db.prepare('SELECT term, target, task_id FROM glossary').get() as { term?: unknown; target?: unknown; task_id?: unknown };
+    expect(g.term).toBe('t');
+    expect(g.target).toBe('v');
+    expect(g.task_id).toBe('');
+    const l = s.db.prepare('SELECT idx, target, task_id FROM ledger').get() as { idx?: unknown; target?: unknown; task_id?: unknown };
+    expect(l.target).toBe('hi');
+    expect(l.idx).toBe(0);
+    expect(l.task_id).toBe('');
+    for (const name of ['idx_nodes_priority', 'idx_audit_created', 'idx_artifacts_task', 'idx_artifacts_expires', 'idx_ledger_task_idx', 'idx_ledger_retranslate']) {
+      const row = s.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(name) as { name?: unknown } | undefined;
+      expect(row?.name, name).toBe(name);
+    }
+    const node = s.db.prepare('SELECT id, priority FROM nodes').get() as { id?: unknown; priority?: unknown };
+    expect(node.id).toBe('n1');
+    expect(node.priority).toBe(0);
+    // t23: 盖戳旧库必须真正可用——tasks 仓储列可 SELECT 可 INSERT、nodes 仓储列可读、glossary 复合主键已升级
+    expect(listTasks(s.db)).toEqual([]);
+    s.db.prepare(`INSERT INTO tasks (${TASK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?)`).run('lt1', 'p', 'pending', 1, 2, 'nm', 'dn', null);
+    expect(getTask(s.db, 'lt1')?.name).toBe('nm');
+    expect(listNodes(s.db).some((n) => n.id === 'n1')).toBe(true);
+    const gcols = s.db.prepare('PRAGMA table_info(glossary)').all() as { name?: unknown; notnull?: unknown; pk?: unknown }[];
+    const gmap = Object.fromEntries(gcols.map((c) => [String(c.name ?? ''), c]));
+    expect(gmap['task_id']?.notnull).toBe(1);
+    expect(gmap['term']?.pk).toBe(1);
+    expect(gmap['task_id']?.pk).toBe(2);
     s.close();
     rmSync(dir, { recursive: true, force: true });
   });

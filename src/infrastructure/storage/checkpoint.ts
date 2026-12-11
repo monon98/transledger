@@ -4,6 +4,26 @@
 
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
+
+const CheckpointRowSchema = z.object({ stage: z.string().nullish(), data: z.string().nullish(), checksum: z.string().nullish() });
+
+/** 检查点 data 载荷的真实结构（导入/术语分析进度与计数；passthrough 保留前向兼容字段）。 */
+export const CheckpointPayloadSchema = z.object({
+  stage: z.string().optional(),
+  done: z.number().optional(),
+  total: z.number().optional(),
+  terms: z.number().optional(),
+  termSkipped: z.boolean().optional(),
+  termsError: z.string().optional(),
+  error: z.string().optional(),
+  reused: z.number().optional(),
+  imported: z.number().optional(),
+  noTranslation: z.number().optional(),
+  pending: z.number().optional(),
+}).passthrough();
+
+export type CheckpointPayload = z.infer<typeof CheckpointPayloadSchema>;
 
 /** 检查点。 */
 export interface Checkpoint { stage: string; data: unknown; }
@@ -30,10 +50,12 @@ export function saveCheckpoint(db: DatabaseSync, taskId: string, cp: Checkpoint)
  * @returns 检查点或 undefined。
  */
 export function loadCheckpoint(db: DatabaseSync, taskId: string): Checkpoint | undefined {
-  const row = db.prepare('SELECT stage, data, checksum FROM checkpoint WHERE task_id=?').get(taskId) as unknown as { stage?: unknown; data?: unknown; checksum?: unknown } | undefined;
-  if (!row) return undefined;
-  const rowData = String(row.data ?? '');
+  const row = db.prepare('SELECT stage, data, checksum FROM checkpoint WHERE task_id=?').get(taskId);
+  const parsedRow = CheckpointRowSchema.safeParse(row);
+  if (!parsedRow.success) return undefined;
+  const rowData = String(parsedRow.data.data ?? '');
   const checksum = createHash('sha256').update(rowData).digest('hex');
-  if (checksum !== String(row.checksum ?? '')) throw new Error('checkpoint checksum mismatch');
-  return { stage: String(row.stage ?? ''), data: JSON.parse(rowData) as unknown };
+  if (checksum !== String(parsedRow.data.checksum ?? '')) throw new Error('checkpoint checksum mismatch');
+  const parsedData = CheckpointPayloadSchema.safeParse(JSON.parse(rowData || 'null'));
+  return { stage: String(parsedRow.data.stage ?? ''), data: parsedData.success ? parsedData.data : null };
 }

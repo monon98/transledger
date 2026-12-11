@@ -5,6 +5,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../infrastructure/storage/storage.js';
+import { listNodes, setNodeEnabled, updateNodeFields } from '../../infrastructure/storage/repositories/nodes.js';
 
 export interface NodesRouteDeps {
   app: FastifyInstance;
@@ -13,26 +14,22 @@ export interface NodesRouteDeps {
 }
 
 export function registerNodesRoutes({ app, storage, sanitizeName }: NodesRouteDeps): void {
-  app.get('/nodes', async () => storage.db.prepare('SELECT * FROM nodes ORDER BY priority DESC, id ASC').all());
+  app.get('/nodes', async () => listNodes(storage.db));
 
-  app.post('/nodes/:id/enabled', async (req) => {
+  app.post('/nodes/:id/enabled', { schema: { body: { type: 'object', properties: { enabled: { type: 'boolean' }, priority: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
     const id = sanitizeName((req.params as { id?: unknown }).id);
     const body = (req.body ?? null) as { enabled?: unknown; priority?: unknown } | null;
-    storage.db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(body?.enabled ? 1 : 0, id);
+    setNodeEnabled(storage.db, id, body?.enabled ? 1 : 0);
     return { ok: true };
   });
 
-  app.post('/nodes/:id', async (req) => {
+  app.post('/nodes/:id', { schema: { body: { type: 'object', properties: { enabled: { type: 'boolean' }, priority: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
     const id = sanitizeName((req.params as { id?: unknown }).id);
     const body = (req.body ?? null) as { enabled?: unknown; priority?: unknown } | null;
-    const fields: string[] = [];
-    const vals: (string | number)[] = [];
-    if (body?.enabled !== undefined) { fields.push('enabled=?'); vals.push(body.enabled ? 1 : 0); }
-    if (body?.priority !== undefined) { fields.push('priority=?'); vals.push(Number(body.priority)); }
-    if (fields.length) {
-      vals.push(id);
-      storage.db.prepare(`UPDATE nodes SET ${fields.join(',')} WHERE id=?`).run(...vals);
-    }
+    updateNodeFields(storage.db, id, {
+      ...(body?.enabled !== undefined ? { enabled: body.enabled ? 1 : 0 } : {}),
+      ...(body?.priority !== undefined ? { priority: Number(body.priority) } : {}),
+    });
     return { ok: true };
   });
 }

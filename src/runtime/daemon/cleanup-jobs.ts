@@ -1,0 +1,107 @@
+import { readdir, rename, rm, stat, unlink } from 'node:fs/promises';
+import { isAbsolute, join, resolve, sep } from 'node:path';
+import { env } from '../../infrastructure/config/env.js';
+import { listExpiredPendingDeleteTaskIds, listRunningTaskIds, taskExists, deleteTask, setTaskStatus } from '../../infrastructure/storage/repositories/tasks.js';
+import { deleteQueueByTask, resetClaimedQueue } from '../../infrastructure/storage/repositories/queue.js';
+import { deleteLedgerByTask } from '../../infrastructure/storage/repositories/ledger.js';
+import { deleteCheckpointByTask } from '../../infrastructure/storage/repositories/checkpoint.js';
+import { deleteEntryVersionsByTask } from '../../infrastructure/storage/repositories/versions.js';
+import { listExpiredOrDeletedArtifacts, deleteArtifactById } from '../../infrastructure/storage/repositories/artifacts.js';
+import { deleteAuditOlderThan } from '../../infrastructure/storage/repositories/audit.js';
+import { getSetting as repoGetSetting } from '../../infrastructure/storage/repositories/settings.js';
+
+export async function runCleanup(storage: any, broadcast: (msg: any) => void, log: (msg: string) => void): Promise<void> {
+  try {
+    const expiredIds = listExpiredPendingDeleteTaskIds(storage.db, Date.now());
+    for (const id of expiredIds) {
+      try { deleteTask(storage.db, id); } catch {}
+      try { deleteQueueByTask(storage.db, id); } catch {}
+      try { deleteLedgerByTask(storage.db, id); } catch {}
+      try { deleteCheckpointByTask(storage.db, id); } catch {}
+      try { deleteEntryVersionsByTask(storage.db, id); } catch {}
+      // clean task files and exported output
+      try {
+        for (const pp of [`data/tasks/${id}.json`, `data/output/${id}.json`]) {
+          try { await unlink(pp); } catch {}
+        }
+        const workDir = `data/work/${id}`;
+        try { await rm(workDir, { recursive: true, force: true }); } catch {}
+      } catch {}
+      try { broadcast({ type: 'task-deleted', id }); } catch {}
+    }
+  } catch {}
+
+  // 崩溃恢复：将上次异常退出时遗留的 running 任务标记为 pending（可重新运行）
+  try {
+    const running = listRunningTaskIds(storage.db).map((id) => ({ id }));
+    for (const r of running) {
+      try { setTaskStatus(storage.db, r.id, 'pending', Date.now()); } catch {}
+      // 队列 claimed 残留一并回滚 pending，否则崩溃时在途批次永远不会被重新认领
+      try { resetClaimedQueue(storage.db, r.id); } catch {}
+      log(`crash recovery: task ${r.id} reset from running to pending`);
+    }
+  } catch {}
+
+  // 孤儿文件清理：删除 data/tasks/ 和 data/output/ 中无对应 DB 记录的文件
+  try {
+    for (const dir of ['data/tasks', 'data/output']) {
+      let files: string[];
+      try { files = await readdir(dir); } catch { continue; }
+      for (const f of files) {
+        if (!f.endsWith('.json')) continue;
+        const id = f.replace(/\.json$/, '');
+        const exists = taskExists(storage.db, id);
+        if (!exists) {
+          try { await unlink(join(dir, f)); } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  // 产物保留期清理：删除过期/已删除登记的产物文件与记录
+  try {
+    const now = Date.now();
+    const base = resolve(process.cwd(), 'data/output');
+    const safeArtifactPath = (input: unknown): string | null => {
+      if (input == null) return null;
+      let s = String(input);
+      s = s.replace(/^\.?[\\\/]/, '');
+      if (/^data[\\\/]output[\\\/]/i.test(s)) s = s.replace(/^data[\\\/]output[\\\/]/i, '');
+      const r = isAbsolute(s) ? resolve(s) : resolve(base, s);
+      if (r === base || r.startsWith(base + sep)) return r;
+      return null;
+    };
+    const rows = listExpiredOrDeletedArtifacts(storage.db, now);
+    for (const r of rows) {
+      const fp = safeArtifactPath(r.file_path ?? r.file_name);
+      if (fp) { try { await unlink(fp); } catch {} }
+      try { deleteArtifactById(storage.db, r.id); } catch {}
+    }
+  } catch {}
+
+  // 审计日志保留期清理（默认30天，可配置）
+  try {
+    const getSetting = (key: string): string | null => {
+      try { return repoGetSetting(storage.db, key) ?? null; } catch {}
+      return null;
+    };
+    const v = getSetting('logRetentionDays');
+    const n = v != null ? Number(v) : 30;
+    const days = Number.isFinite(n) && n > 0 ? n : 30;
+    const cutoff = Date.now() - days * 86400000;
+    try { deleteAuditOlderThan(storage.db, cutoff); } catch {}
+  } catch {}
+
+  // 可选日志轮转：超过 10MB 时轮转 daemon.log
+  try {
+    const logPath = env.LOG_PATH;
+    let size = 0;
+    try { size = (await stat(logPath)).size; } catch {}
+    if (size > 10 * 1024 * 1024) {
+      const rotated = `${logPath}.1`;
+      try { await unlink(rotated); } catch {}
+      await rename(logPath, rotated);
+    }
+  } catch {}
+
+}

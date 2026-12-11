@@ -3,6 +3,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 
 /** 熔断器状态。 */
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
@@ -41,7 +42,7 @@ export interface NodeService {
 export function createNodeService(db: DatabaseSync): NodeService {
   const rowToRecord = (r: { id: unknown; type: unknown; enabled: unknown; priority: unknown; max_chars: unknown; batch: unknown; adult: unknown; config: unknown; circuit?: unknown; cooldown_until?: unknown; failure_count?: unknown }): NodeRecord => ({
     id: String(r.id), type: String(r.type), enabled: !!r.enabled, priority: Number(r.priority ?? 0), maxChars: Number(r.max_chars ?? 0),
-    batch: !!r.batch, adult: !!r.adult, config: r.config ? JSON.parse(String(r.config)) as Record<string, unknown> : {},
+    batch: !!r.batch, adult: !!r.adult, config: r.config ? (() => { const p = z.record(z.unknown()).safeParse(JSON.parse(String(r.config))); return p.success ? p.data : {}; })() : {},
     circuit: (r.circuit as CircuitState | undefined) ?? 'CLOSED',
     cooldownUntil: Number(r.cooldown_until ?? 0),
     failureCount: Number(r.failure_count ?? 0),
