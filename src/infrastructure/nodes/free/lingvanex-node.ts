@@ -4,6 +4,7 @@
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
 import { proxyFetch } from '../../proxy/proxy-fetch.js';
+import { LingvanexTranslateResponseSchema, type LingvanexTranslateResponse } from '../../../domain/translation/api-schemas.js';
 
 /** Lingvanex 翻译节点。 */
 export class LingvanexNode implements TranslationNode {
@@ -20,9 +21,10 @@ export class LingvanexNode implements TranslationNode {
   async translate(req: TranslateRequest): Promise<TranslateResponse> {
     try {
       const res = await proxyFetch('https://api-b2b.backenster.com/b1/api/v3/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'api', text: req.text, to: req.targetLang, from: 'auto' }) }, req.proxy);
-      const data = await res.json() as unknown as { result?: unknown; translatedText?: unknown; translation?: unknown; responseData?: { translatedText?: unknown } };
-      const text = String(data?.translatedText ?? data?.translation ?? data?.result ?? data?.responseData?.translatedText ?? '');
-      return { text: String(data?.result ?? ''), ok: res.ok && text.length > 0 };
+      const rawData = await res.json();
+      const data = LingvanexTranslateResponseSchema.parse(rawData) as LingvanexTranslateResponse;
+      const text = String(data.result ?? data.translatedText ?? data.translation ?? data.responseData?.translatedText ?? '');
+      return { text, ok: res.ok && text.length > 0 };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }
 }

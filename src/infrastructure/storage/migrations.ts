@@ -3,6 +3,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_NODES } from './seeds.js';
+import { PragmaTableInfoRowSchema } from '../../domain/translation/api-schemas.js';
 
 export const MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -205,7 +206,7 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 function upgradeGlossaryPk(db: DatabaseSync): void {
   // glossary 主键升级：旧库 task_id 可空（单主键）→ (term, task_id) 复合主键。幂等：已升级则跳过。
   try {
-    const cols = db.prepare('PRAGMA table_info(glossary)').all() as unknown as { name?: unknown; notnull?: unknown }[];
+    const cols = PragmaTableInfoRowSchema.array().parse(db.prepare('PRAGMA table_info(glossary)').all());
     const tk = cols.find((c) => String(c.name ?? '') === 'task_id');
     if (tk && tk.notnull === 0) {
       db.exec(`CREATE TABLE glossary_new (term TEXT NOT NULL, kind TEXT NOT NULL, target TEXT, task_id TEXT NOT NULL DEFAULT '', retranslate INTEGER NOT NULL DEFAULT 0, count INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'extracted', normalized_key TEXT, cluster_id TEXT, created_at INTEGER NOT NULL, PRIMARY KEY (term, task_id))`);
@@ -258,7 +259,7 @@ function ensureColumns(db: DatabaseSync): void {
     if (!tableExists(db, table)) continue;
     let existing = new Set<string>();
     try {
-      const rows = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name?: unknown }[];
+      const rows = PragmaTableInfoRowSchema.array().parse(db.prepare(`PRAGMA table_info(${table})`).all());
       existing = new Set(rows.map((r) => String(r.name ?? '')));
     } catch {}
     for (const col of cols) {

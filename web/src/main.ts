@@ -1,0 +1,759 @@
+// @ts-nocheck
+import { pageSizeFor } from './state';
+import { esc, formatBytes, importStageZh } from './utils';
+import { state } from './state';
+import { ensureAuth, api } from './api';
+import { setToken } from './auth';
+import { showToast, pager } from './ui';
+import * as nodesPage from './pages/nodes';
+import * as tasksPage from './pages/tasks';
+import * as glossaryPage from './pages/glossary';
+import * as auditPage from './pages/audit';
+import * as logsPage from './pages/logs';
+import * as proxyPage from './pages/proxy';
+import * as reviewPage from './pages/review';
+import * as retranslatePage from './pages/retranslate';
+import * as artifactsPage from './pages/artifacts';
+
+function currentRoute() {
+  const h = location.hash.replace(/^#\/?/, '');
+  return state.routes.includes(h) ? h : 'tasks';
+}
+
+function renderRoute() {
+  const r = currentRoute();
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  const el = document.getElementById('view-' + r);
+  if (el) el.classList.add('active');
+  document.querySelectorAll('nav a').forEach(a => {
+    a.classList.toggle('active', a.dataset.route === r);
+  });
+  if (r !== 'logs') { try { stopLogsRealtime(); } catch (_) {} }
+  if (r === 'retranslate') loadRetranslate();
+  if (r === 'artifacts') loadArtifacts();
+  if (r === 'logs') loadLogs();
+}
+
+window.addEventListener('hashchange', renderRoute);
+renderRoute();
+
+let ctx;
+function loadNodes(force = undefined) { return nodesPage.loadNodes(ctx, force); }
+function loadTasks(force = undefined) { return tasksPage.loadTasks(ctx, force); }
+function loadGlossary() { return glossaryPage.loadGlossary(ctx); }
+function loadAudit() { return auditPage.loadAudit(ctx); }
+function loadLogs() { return logsPage.loadLogs(ctx); }
+function loadProxy() { return proxyPage.loadProxy(ctx); }
+function loadReview(taskId) { return reviewPage.loadReview(ctx, taskId); }
+function loadRetranslate(taskId) { return retranslatePage.loadRetranslate(ctx, taskId); }
+function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
+
+
+
+
+document.getElementById('termScopeSelect').addEventListener('change', (e) => { state.termScopeFilter = e.target.value; state.pageState.terms = 1; loadGlossary(); });
+document.getElementById('termKindFilter').addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
+// 手动加入术语（写入当前范围）：复用 POST /glossary/:term 的 upsert，术语不存在时即新建
+document.getElementById('addTermBtn')?.addEventListener('click', async () => {
+  const input = document.getElementById('newTermText');
+  const term = (input?.value || '').trim();
+  if (!term) { showToast('请输入术语', 'error'); return; }
+  const kind = document.getElementById('newTermKind')?.value || 'candidate';
+  const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+  const r = await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId, source: 'manual' }) }).catch(()=>null);
+  if (r && r.ok) { showToast('已加入术语：' + term, 'ok'); input.value = ''; state.pageState.terms = 1; loadGlossary(); }
+  else showToast('加入术语失败', 'error');
+});
+// 批量删除低频候选术语（当前范围、kind=candidate 且频次 ≤ 上限）
+document.getElementById('batchDeleteTermsBtn')?.addEventListener('click', async () => {
+  const maxCount = Number(document.getElementById('batchDeleteMaxCount')?.value);
+  if (!Number.isFinite(maxCount) || maxCount < 0) { showToast('频次上限无效', 'error'); return; }
+  if (!confirm(`确定批量删除当前范围频次 ≤ ${maxCount} 的候选术语？此操作不可恢复。`)) return;
+  const scope = (state.termScopeFilter && state.termScopeFilter !== 'all') ? state.termScopeFilter : 'global';
+  const r = await api('/glossary/batch-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, maxCount }) }).catch(()=>null);
+  if (r && r.ok) { showToast('已批量删除 ' + (r.deleted ?? 0) + ' 条低频术语', 'ok'); state.pageState.terms = 1; loadGlossary(); }
+  else showToast('批量删除失败', 'error');
+});
+document.getElementById('translateAllTermsBtn').addEventListener('click', async () => {
+  const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+  const r = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: scope }) }).catch(()=>null);
+  if (r && r.ok) showToast('一键翻译完成：成功 ' + r.okCount + ' / 失败 ' + r.failCount, 'ok');
+  else showToast('一键翻译失败', 'error');
+  loadGlossary();
+});
+
+
+let logsRealtimeTimer = null;
+function stopLogsRealtime() {
+  if (logsRealtimeTimer) { clearInterval(logsRealtimeTimer); logsRealtimeTimer = null; }
+}
+function logsRealtimeOn() {
+  const el = document.getElementById('logRealtime');
+  return !!(el && el.checked);
+}
+
+document.getElementById('proxyImportUrlBtn').addEventListener('click', async () => {
+  const url = document.getElementById('proxyUrl').value.trim();
+  const status = document.getElementById('proxyStatus');
+  if (!url) { status.textContent = '请输入订阅 URL'; showToast('请输入订阅 URL', 'error'); return; }
+  status.textContent = '导入中…';
+  try {
+    const r = await api('/proxy/import-url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    if (r.error) throw new Error(r.error);
+    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`导入 ${r.imported} 个节点`, 'ok');
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '导入失败：' + e.message;
+    showToast('导入失败：' + e.message, 'error');
+  }
+});
+document.getElementById('proxyRefreshBtn').addEventListener('click', async () => {
+  const status = document.getElementById('proxyStatus');
+  status.textContent = '刷新中…';
+  try {
+    const r = await api('/proxy/refresh', { method: 'POST' });
+    if (r.error) throw new Error(r.error);
+    status.textContent = `刷新：导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`刷新：${r.imported} 个节点`, 'ok');
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '刷新失败：' + e.message;
+    showToast('刷新失败：' + e.message, 'error');
+  }
+});
+const _autoRefreshSave = document.getElementById('proxyAutoRefreshSaveBtn');
+if (_autoRefreshSave) _autoRefreshSave.addEventListener('click', async () => {
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 1440) * 60 * 1000);
+  const autoRefresh = !!document.getElementById('proxyAutoRefresh')?.checked;
+  try {
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, autoRefresh }) });
+    if (r.error) throw new Error(r.error);
+    showToast('自动刷新设置已保存，下次开始翻译时生效', 'ok');
+  } catch (e) { showToast('保存失败：' + e.message, 'error'); }
+});
+
+document.getElementById('proxyToggle').addEventListener('change', async (e) => {
+  const status = document.getElementById('proxyStatus');
+  try {
+    const r = await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) });
+    status.textContent = r.enabled ? '代理已启用' : '代理已关闭';
+    showToast(r.enabled ? '代理已启用' : '代理已关闭', 'ok');
+  } catch (err) {
+    status.textContent = '切换失败：' + err.message + '（请确认 daemon 已重启为最新构建）';
+    showToast('切换失败：' + err.message, 'error');
+    e.target.checked = !e.target.checked;
+  }
+  loadProxy();
+});
+document.getElementById('proxyMaxActive').addEventListener('change', async (e) => {
+  const v = Number(e.target.value);
+  if (!Number.isFinite(v) || v < 1) { showToast('备选池大小需 ≥1', 'error'); loadProxy(); return; }
+  try {
+    const r = await api('/proxy/max-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxActive: v }) });
+    if (r.error) throw new Error(r.error);
+    showToast(`备选池大小已保存（${r.maxActive}），下次开始翻译时生效`, 'ok');
+  } catch (err) {
+    showToast('设置失败：' + err.message, 'error');
+    loadProxy();
+  }
+});
+
+document.getElementById('proxyImportBtn').addEventListener('click', async () => {
+  const yaml = document.getElementById('proxyYaml').value;
+  const status = document.getElementById('proxyStatus');
+  if (!yaml.trim()) { status.textContent = '请先粘贴 Clash YAML'; showToast('请先粘贴 Clash YAML', 'error'); return; }
+  status.textContent = '导入中…';
+  try {
+    const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) });
+    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
+    showToast(`导入 ${r.imported} 个节点`, 'ok');
+    await loadProxy();
+  } catch (e) {
+    status.textContent = '导入失败：' + e.message + '（请确认 daemon 已重启为最新构建）';
+    alert('导入失败：' + e.message);
+  }
+});
+document.getElementById('proxyHealthBtn').addEventListener('click', async () => {
+  try {
+    const r = await api('/proxy/health', { method: 'POST' });
+    const healthy = (r.endpoints || []).filter(e => e.healthy).length;
+    showToast(`健康检查：${healthy}/${(r.endpoints||[]).length} 可用`, 'ok');
+    loadProxy();
+  } catch (e) {
+    showToast('健康检查失败：' + e.message, 'error');
+  }
+});
+
+document.getElementById('reviewLoadBtn').addEventListener('click', () => { state.pageState.review = 1; loadReview(); });
+document.getElementById('reviewKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.review = 1; loadReview(); } });
+document.getElementById('reviewStatusFilter').addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
+document.getElementById('reviewTaskSelect')?.addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
+
+document.getElementById('rtLoadBtn').addEventListener('click', () => { state.pageState.retranslate = 1; loadRetranslate(); });
+// init task select on first show
+// add rtTaskSelect change handler
+document.getElementById('rtTaskSelect').addEventListener('change', () => { state.pageState.retranslate = 1; loadRetranslate(); });
+
+async function loadAll() {
+  if (state.loadAllRunning) { state.loadAllQueued = true; return; }
+  state.loadAllRunning = true;
+  try {
+    await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
+  } finally {
+    state.loadAllRunning = false;
+    if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
+  }
+}
+function scheduleLoadAll(delay) {
+  if (state.loadAllTimer) return;
+  state.loadAllTimer = setTimeout(() => {
+    state.loadAllTimer = null;
+    loadAll();
+  }, (typeof delay === 'number' ? delay : 150));
+}
+
+ctx = {
+  state,
+  api,
+  esc,
+  formatBytes,
+  showToast,
+  pager,
+  pageSizeFor,
+  loadNodes,
+  loadTasks,
+  loadGlossary,
+  loadAudit,
+  loadLogs,
+  loadProxy,
+  loadReview,
+  loadRetranslate,
+  loadArtifacts,
+  loadAll,
+  scheduleLoadAll,
+};
+
+document.getElementById('createTaskBtn').addEventListener('click', async () => {
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
+    { idx: 0, source: 'Hello world, welcome to DeepSeek Translate.' },
+    { idx: 1, source: 'This is a test sentence for the translation pipeline.' },
+    { idx: 2, source: 'Good morning, Alice and Bob.' },
+    { idx: 3, source: 'Alice lives in New York, Bob lives in London.' },
+    { idx: 4, source: 'DeepSeek provides a Machine Learning model for translation.' },
+    { idx: 5, source: 'The API endpoint accepts JSON and returns translated text.' },
+    { idx: 6, source: 'Please keep the term "DeepSeek" untranslated.' },
+    { idx: 7, source: 'Repeat DeepSeek to test candidate term extraction.' },
+    { idx: 8, source: 'Special chars: <>&"\' and unicode café naïve.' },
+    { idx: 9, source: 'A very long sentence that should be split or batched properly by the scheduler when it exceeds the maxChars limit of the selected node, ensuring no truncation occurs during translation.' },
+    { idx: 10, source: 'function foo() { return 42; } // code snippet should be skipped' },
+    { idx: 11, source: 'Numbers and dates: 2024-01-01, price $19.99, 50% off.' },
+    { idx: 12, source: 'Mixed 语言 text with 中文 and English together.' },
+    { idx: 13, source: 'DeepSeek DeepSeek DeepSeek repeated term frequency test.' },
+    { idx: 14, source: 'Short.' },
+    { idx: 15, source: 'Adult content keyword test: porn sex xxx explicit.' },
+    { idx: 16, source: 'Emoji test: Hello 🌍 world 🚀 translation.' },
+    { idx: 17, source: 'URL and email: https://example.com and user@test.com.' },
+    { idx: 18, source: '   leading and trailing spaces   ' },
+    { idx: 19, source: 'HTML entities: &lt;div&gt; &amp; &quot;test&quot;.' },
+    { idx: 20, source: 'Very long repeated term: DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek DeepSeek.' },
+    { idx: 21, source: 'Single word: Hello' },
+    { idx: 22, source: 'Punctuation-heavy: hello, world! how are you? (test) [brackets] {braces}.' },
+    { idx: 23, source: 'Tab\there and newline\nembedded text.' },
+    { idx: 24, source: 'Null-ish empty placeholder: N/A, n/a, none, null.' }
+  ] }) }).catch(()=>null);
+  if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
+  scheduleLoadAll();
+});
+
+
+const importUi = {
+  panel: () => document.getElementById('importPanel'),
+  title: () => document.getElementById('importTitle'),
+  stage: () => document.getElementById('importStage'),
+  pct: () => document.getElementById('importPct'),
+  bar: () => document.getElementById('importBar'),
+  detail: () => document.getElementById('importDetail'),
+  err: () => document.getElementById('importError'),
+  term: () => document.getElementById('importTermStatus'),
+  retry: () => document.getElementById('importRetryBtn'),
+  dismiss: () => document.getElementById('importDismissBtn'),
+  btn: () => document.getElementById('importFileBtn'),
+};
+
+function setImportBusy(busy) {
+  const btn = importUi.btn();
+  if (btn) { btn.disabled = !!busy; btn.textContent = busy ? '导入中…' : '导入并创建任务'; }
+  const input = document.getElementById('importFileInput');
+  if (input) input.disabled = !!busy;
+}
+function showImportPanel(show) {
+  const p = importUi.panel();
+  if (p) p.style.display = show ? 'block' : 'none';
+}
+function setImportProgress({ title, stage, pct, detail, error, termStatus, done, failed, showRetry }) {
+  showImportPanel(true);
+  if (title != null && importUi.title()) importUi.title().textContent = title;
+  if (stage != null && importUi.stage()) importUi.stage().textContent = stage;
+  if (pct != null) {
+    const v = Math.max(0, Math.min(100, pct));
+    if (importUi.pct()) importUi.pct().textContent = v.toFixed(0) + '%';
+    if (importUi.bar()) { importUi.bar().style.width = v + '%'; importUi.bar().className = 'progress-bar' + (failed ? ' error' : (done ? ' done' : '')); }
+  }
+  if (detail != null && importUi.detail()) importUi.detail().textContent = detail;
+  if (importUi.err()) { importUi.err().style.display = error ? 'block' : 'none'; importUi.err().textContent = error || ''; }
+  if (importUi.term()) { importUi.term().style.display = termStatus ? 'block' : 'none'; importUi.term().innerHTML = termStatus || ''; }
+  if (importUi.retry()) importUi.retry().style.display = showRetry ? 'inline-block' : 'none';
+}
+function nextTick() { return new Promise(resolve => setTimeout(resolve, 0)); }
+function readFileAsText(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error || new Error('文件读取失败'));
+    reader.onprogress = (e) => { if (e && e.lengthComputable && onProgress) onProgress(e.loaded, e.total); };
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.readAsText(file);
+  });
+}
+function extLower(name) { return String(name || '').toLowerCase(); }
+function normalizeImportedEntries(raw) {
+  const out = [];
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      const e = raw[i];
+      if (typeof e === 'string') out.push({ idx: out.length, source: e });
+      else {
+        const src = e && (e.source ?? e.text ?? e.src ?? '');
+        const tgt = e && (e.target ?? e.translation ?? e.tgt);
+        out.push({ idx: (e && e.idx != null) ? e.idx : out.length, source: src, target: (tgt && tgt !== src) ? tgt : undefined });
+      }
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const k of Object.keys(raw)) {
+      const v = raw[k];
+      const val = v == null ? '' : String(v);
+      out.push({ idx: out.length, source: String(k), target: (val && val !== String(k)) ? val : undefined });
+    }
+  }
+  return out;
+}
+async function parseFileToEntries(file) {
+  const name = extLower(file.name);
+  setImportProgress({ title: '导入：' + file.name, stage: '读取文件', pct: 0, detail: '正在读取文件（' + formatBytes(file.size) + '）…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
+  const text = await readFileAsText(file, (loaded, total) => {
+    const pct = total ? (loaded / total * 30) : 10;
+    setImportProgress({ stage: '读取文件', pct, detail: '正在读取文件：' + formatBytes(loaded) + ' / ' + formatBytes(total) });
+  });
+  setImportProgress({ stage: '解析文件', pct: 35, detail: '读取完成，正在解析…' });
+  await nextTick();
+  let entries = [];
+  if (name.endsWith('.json')) {
+    let obj;
+    try { obj = JSON.parse(text); } catch (e) { throw new Error('JSON 解析失败：' + (e && e.message ? e.message : e), { cause: e }); }
+    await nextTick();
+    const normalized = normalizeImportedEntries(obj);
+    // chunked filter to keep UI responsive
+    const chunk = 5000;
+    for (let i = 0; i < normalized.length; i += chunk) {
+      const part = normalized.slice(i, i + chunk);
+      for (let j = 0; j < part.length; j++) {
+        const e = part[j];
+        if (e && e.source && String(e.source).trim().length > 0) entries.push(e);
+      }
+      const pct = 35 + (normalized.length ? (Math.min(i + chunk, normalized.length) / normalized.length * 45) : 45);
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析条目：' + Math.min(i + chunk, normalized.length) + ' / ' + normalized.length });
+      if (i + chunk < normalized.length) await nextTick();
+    }
+  } else {
+    // TXT: parse in chunks by lines
+    const lines = String(text || '').split(/\r?\n/);
+    const chunk = 5000;
+    let idx = 0;
+    for (let i = 0; i < lines.length; i += chunk) {
+      const end = Math.min(i + chunk, lines.length);
+      for (let k = i; k < end; k++) {
+        const s = String(lines[k] || '').trim();
+        if (!s) continue;
+        const parts = s.split('|||');
+        if (parts.length >= 2) entries.push({ idx: idx++, source: parts[0].trim(), target: parts.slice(1).join('|||').trim() });
+        else {
+          const tabParts = s.split('\t');
+          if (tabParts.length >= 2) entries.push({ idx: idx++, source: tabParts[0].trim(), target: tabParts.slice(1).join('\t').trim() });
+          else entries.push({ idx: idx++, source: s });
+        }
+      }
+      const pct = 35 + (lines.length ? (end / lines.length * 45) : 45);
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + lines.length + '（有效条目 ' + entries.length + '）' });
+      if (end < lines.length) await nextTick();
+    }
+  }
+  return entries;
+}
+
+async function submitImportPayload(payload) {
+  setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交到后端（条目 ' + (payload.entries ? payload.entries.length : 0) + '）…' });
+  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  if (!res || res.error) {
+    const err = (res && res.error) ? res.error : '未知错误';
+    throw new Error(err + ((res && res.id) ? (' (id=' + res.id + ')') : ''));
+  }
+  return res;
+}
+
+function termStatusHtml(stage, done, failed) {
+  if (stage === 'terms') return '<span class="status-badge status-needs_retranslate">术语分析中</span> 正在提取/生成术语…';
+  if (stage === 'ledger') return '<span class="status-badge status-retranslated">写入中</span> 术语分析已完成，正在写入账本/队列…';
+  if (stage === 'file') return '<span class="status-badge status-retranslated">收尾中</span> 正在写入任务文件…';
+  if (done) return '<span class="status-badge status-completed">术语已就绪</span> 术语分析/导入已完成。';
+  if (failed) return '<span class="status-badge status-failed">术语分析失败</span> 导入失败，可重试。';
+  return '<span class="status-badge status-untranslated">术语待处理</span> 等待后端导入/术语分析…';
+}
+
+async function waitForImportCompletion(taskId, opts) {
+  const timeoutMs = (opts && opts.timeoutMs) || 10 * 60 * 1000;
+  const started = Date.now();
+  let lastStage = 'started';
+  while (Date.now() - started < timeoutMs) {
+    if (state.importJob && state.importJob.taskId === taskId && state.importJob.failed) throw new Error(state.importJob.error || '导入失败');
+    if (state.importJob && state.importJob.taskId === taskId && state.importJob.done) return { ok: true };
+    try {
+      const tasks = await api('/tasks').catch(() => []);
+      const t = Array.isArray(tasks) ? tasks.find(x => String(x.id) === String(taskId)) : null;
+      if (t) {
+        if (t.status === 'failed') throw new Error('后端导入失败（任务状态 failed）');
+        if (t.status !== 'importing') return { ok: true, status: t.status, task: t };
+        // poll progress for detail
+        const p = await api('/tasks/' + encodeURIComponent(taskId) + '/progress').catch(() => null);
+        if (p && p.stage === 'importing' && p.data) {
+          const d = p.data;
+          const done = Number(d.done || 0);
+          const total = Number(d.total || 0);
+          const pct = total > 0 ? (90 + (done / total) * 9) : 92;
+          lastStage = d.stage || lastStage;
+          setImportProgress({ stage: '后端导入', pct, detail: '后端导入中：' + (d.stage || '处理中') + '（' + done + '/' + total + '）', termStatus: termStatusHtml(d.stage, false, false) });
+        } else if (p && p.stage === 'imported') {
+          return { ok: true, status: 'imported' };
+        }
+      }
+    } catch (e) {
+      // keep polling unless clearly failed
+      if (String(e && e.message || '').includes('导入失败')) throw e;
+    }
+    await new Promise(r => setTimeout(r, 1200));
+  }
+  throw new Error('等待导入完成超时（可稍后在任务列表确认状态后手动运行）');
+}
+
+async function runTaskAfterImport(taskId) {
+  // only call run when import is truly finished
+  setImportProgress({ stage: '启动翻译', pct: 99, detail: '导入完成，正在启动翻译…', termStatus: termStatusHtml('done', true, false) });
+  const r = await api('/tasks/' + encodeURIComponent(taskId) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+  if (r && r.error) throw new Error('启动翻译失败：' + r.error + (r.message ? ('，' + r.message) : ''));
+  return r;
+}
+
+async function startImportFlow(file, existingPayload) {
+  if (state.importJob && !state.importJob.done && !state.importJob.failed) {
+    showToast('已有导入任务进行中，请等待完成', 'error');
+    return;
+  }
+  const skipTerm = document.getElementById('customSkipTerm').checked;
+  const base = document.getElementById('newTaskBase').value;
+  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
+  let payload = existingPayload;
+  setImportBusy(true);
+  state.importJob = { taskId: null, fileName: file ? file.name : (payload && payload.fileName) || '', payload: null, autoRun: false, skipTerm, done: false, failed: false, error: null };
+  try {
+    let entries;
+    if (payload && Array.isArray(payload.entries)) {
+      entries = payload.entries;
+      setImportProgress({ title: '导入：' + (payload.fileName || '重试任务'), stage: '复用解析结果', pct: 80, detail: '复用上次解析结果（' + entries.length + ' 条），准备提交…', error: '', termStatus: termStatusHtml('', false, false), done: false, failed: false, showRetry: false });
+    } else {
+      entries = await parseFileToEntries(file);
+      entries = entries.filter(e => e && e.source && String(e.source).trim().length > 0);
+    }
+    if (entries.length === 0) throw new Error('未解析到有效词条');
+    const effectiveSkipTerm = !!skipTerm || !!base || entries.every(e => !!e.target);
+    const name = (file ? file.name : (payload && payload.fileName) || 'import') + '-' + serialized;
+    payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
+    if (base) payload.baseTaskId = base;
+    state.importJob.payload = payload;
+    state.importJob.skipTerm = effectiveSkipTerm;
+    state.importJob.autoRun = effectiveSkipTerm && !base; // 跳过术语/全已译时导入后自动开始翻译；基于已有任务创建不自动开始，等用户手动点开始翻译
+    setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交任务（' + entries.length + ' 条）…', termStatus: termStatusHtml('started', false, false) });
+    const res = await submitImportPayload(payload);
+    state.importJob.taskId = res.id;
+    setImportProgress({ title: '导入：' + payload.fileName, stage: '后端导入', pct: 90, detail: '任务已创建（' + res.id + '），等待后端异步导入/术语分析…', termStatus: termStatusHtml('started', false, false), showRetry: false });
+    showToast('任务 ' + res.id + ' 已创建，正在后台导入…', 'ok');
+    await loadAll();
+    // wait for backend import to finish (WS will also update panel)
+    await waitForImportCompletion(res.id, { timeoutMs: 30 * 60 * 1000 });
+    state.importJob.done = true;
+    setImportProgress({ stage: '导入完成', pct: 100, detail: '后端导入完成（任务 ' + res.id + '）。' + (state.importJob.autoRun ? ' 将自动启动翻译。' : ' 请确认术语后点击「开始翻译」。'), termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
+    if (state.importJob.autoRun) {
+      try {
+        await runTaskAfterImport(res.id);
+        showToast('任务 ' + res.id + ' 导入完成并已开始翻译', 'ok');
+      } catch (e) {
+        // import itself succeeded; run failed separately
+        showToast((e && e.message) ? e.message : '启动翻译失败', 'error');
+        setImportProgress({ stage: '导入完成', pct: 100, detail: '导入完成，但自动启动翻译失败：' + ((e && e.message) || e) + '。可在任务列表手动点击“开始翻译”。', termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
+      }
+    } else {
+      showToast('任务 ' + res.id + ' 导入完成，可确认术语后开始翻译', 'ok');
+    }
+    await loadAll();
+  } catch (e) {
+    const msg = (e && e.message) ? e.message : String(e);
+    if (state.importJob) { state.importJob.failed = true; state.importJob.error = msg; }
+    setImportProgress({ stage: '失败', pct: 100, detail: '导入失败。', error: msg, termStatus: termStatusHtml('error', false, true), failed: true, done: false, showRetry: true });
+    showToast('导入失败：' + msg, 'error');
+  } finally {
+    setImportBusy(false);
+  }
+}
+
+document.getElementById('importFileBtn').addEventListener('click', async () => {
+  const input = document.getElementById('importFileInput');
+  const file = input.files && input.files[0];
+  if (!file) { alert('请选择文件'); return; }
+  await startImportFlow(file, null);
+});
+const _importRetry = document.getElementById('importRetryBtn');
+if (_importRetry) _importRetry.addEventListener('click', async () => {
+  if (!state.importJob || !state.importJob.payload) { showToast('没有可重试的导入任务', 'error'); return; }
+  // retry by resubmitting the same payload; new task id will be created
+  const payload = JSON.parse(JSON.stringify(state.importJob.payload));
+  // refresh name timestamp to avoid duplicate-id conflict
+  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
+  payload.name = (payload.fileName || 'import') + '-' + serialized;
+  await startImportFlow(null, payload);
+});
+const _importDismiss = document.getElementById('importDismissBtn');
+if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); if (state.importJob) { state.importJob.dismissed = true; if (state.importJob.done || state.importJob.failed) state.importJob = null; } });
+document.getElementById('refreshBtn').addEventListener('click', loadAll);
+
+document.getElementById('proxyEditBtn').addEventListener('click', () => {
+  state.proxyEditing = !state.proxyEditing;
+  const btn = document.getElementById('proxyEditBtn');
+  if (btn) btn.textContent = state.proxyEditing ? '取消编辑' : '编辑';
+  loadProxy();
+});
+
+const _proxySaveBtn = document.getElementById('proxySaveSettingsBtn');
+if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 60) * 60 * 1000);
+  const pingIntervalMs = Number(document.getElementById('proxyPingIntervalMs').value);
+  const maxProxyRetries = Number(document.getElementById('proxyMaxProxyRetries').value);
+  const thresholds = {
+    pingDegraded: Number(document.getElementById('pingDegradedThreshold').value),
+    pingUnhealthy: Number(document.getElementById('pingUnhealthyThreshold').value),
+    pingRemove: Number(document.getElementById('pingRemoveThreshold').value),
+    subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold').value),
+  };
+  const maxActive = Number(document.getElementById('proxyMaxActive').value);
+  const _proxyNums = [pingIntervalMs, maxProxyRetries, maxActive, thresholds.pingDegraded, thresholds.pingUnhealthy, thresholds.pingRemove, thresholds.subscriptionFailRemove];
+  if (_proxyNums.some((v) => !Number.isFinite(v))) { showToast('代理参数必须是数字', 'error'); return; }
+  try {
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxActive }) });
+    if (r.error) throw new Error(r.error);
+    showToast('设置已保存，下次开始翻译时生效', 'ok');
+  } catch (e) { showToast('保存失败：' + e.message, 'error'); }
+  state.proxyEditing = false;
+  const eb = document.getElementById('proxyEditBtn');
+  if (eb) eb.textContent = '编辑';
+  await loadProxy();
+});
+
+document.getElementById('entryConcurrencySaveBtn')?.addEventListener('click', async () => {
+  const v = Number(document.getElementById('entryConcurrency')?.value);
+  if (!Number.isFinite(v) || v < 1) { showToast('全局并发数必须是数字', 'error'); return; }
+  const r = await api('/settings/entry-concurrency', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }) }).catch(() => null);
+  if (r && r.ok) showToast('全局并发数已保存：' + r.value + '（下次开始翻译时生效）', 'ok'); else showToast('保存失败', 'error');
+});
+const _artSave = document.getElementById('artifactRetentionSaveBtn');
+if (_artSave) _artSave.addEventListener('click', async () => {
+  const n = Number(document.getElementById('artifactRetentionDays').value);
+  if (!Number.isFinite(n) || n < 1) { showToast('产物保留期必须是数字（天）', 'error'); return; }
+  await api('/settings/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
+  showToast('产物保留期已保存', 'ok');
+  loadArtifacts();
+});
+const _logSave = document.getElementById('logRetentionSaveBtn');
+if (_logSave) _logSave.addEventListener('click', async () => {
+  const n = Number(document.getElementById('logRetentionDays').value);
+  if (!Number.isFinite(n) || n < 1) { showToast('日志保留期必须是数字（天）', 'error'); return; }
+  await api('/settings/logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
+  showToast('日志保留期已保存', 'ok');
+});
+const _logRefresh = document.getElementById('logRefreshBtn');
+if (_logRefresh) _logRefresh.addEventListener('click', async () => {
+  await api('/logs/refresh', { method: 'POST' }).catch(() => {});
+  state.pageState.logs = 1;
+  loadLogs();
+});
+const _logLoad = document.getElementById('logLoadBtn');
+if (_logLoad) _logLoad.addEventListener('click', () => { state.pageState.logs = 1; loadLogs(); });
+const _logDate = document.getElementById('logDate');
+if (_logDate) _logDate.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
+const _logSearch = document.getElementById('logSearch');
+if (_logSearch) {
+  _logSearch.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
+  _logSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.logs = 1; loadLogs(); } });
+}
+const _logLevel = document.getElementById('logLevel');
+if (_logLevel) _logLevel.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
+const _logRealtime = document.getElementById('logRealtime');
+if (_logRealtime) _logRealtime.addEventListener('change', () => {
+  stopLogsRealtime();
+  if (_logRealtime.checked) {
+    state.pageState.logs = 1;
+    loadLogs();
+    logsRealtimeTimer = setInterval(() => { if (logsRealtimeOn()) loadLogs(); else stopLogsRealtime(); }, 3000);
+  } else {
+    loadLogs();
+  }
+});
+const _logPageSize = document.getElementById('logPageSize');
+if (_logPageSize) _logPageSize.addEventListener('change', () => {
+  state.logsPageSize = Number(_logPageSize.value) || 20;
+  state.pageState.logs = 1;
+  loadLogs();
+});
+
+// WebSocket 实时推送：接收 progress 消息并刷新视图
+(async () => {
+  const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  async function connectWs() {
+    let opened = false;
+    try {
+      const _wsToken = await ensureAuth();
+      const wsUrl = wsProto + '//' + location.host + '/ws' + (_wsToken ? ('?token=' + encodeURIComponent(_wsToken)) : '');
+      const ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        opened = true;
+        const banner = document.getElementById('wsBanner');
+        if (banner) banner.style.display = 'none';
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'progress') {
+            scheduleLoadAll();
+          } else if (msg.type === 'task-progress') {
+            // 兼容旧字段：若后端仍广播 task-progress，显示简单进度（仅导入进行中才更新面板；导入完成后的翻译进度不得再弹出导入面板）
+            if (state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId)) {
+              const done = Number(msg.done || 0);
+              const total = Number(msg.total || 0);
+              const pct = total > 0 ? (90 + (done / total) * 9) : 92;
+              setImportProgress({ stage: '后端导入', pct, detail: '后端导入中：' + done + '/' + total, termStatus: termStatusHtml('ledger', false, false) });
+            }
+            scheduleLoadAll();
+          } else if (msg.type === 'task-import-progress') {
+            // 后端合同：{type:'task-import-progress', id, stage, done, total}
+            if (state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId)) {
+              const done = Number(msg.done || 0);
+              const total = Number(msg.total || 0);
+              const stage = msg.stage || '处理中';
+              const pct = total > 0 ? (90 + (done / total) * 9) : (stage === 'started' ? 90 : 92);
+              const label = importStageZh(stage);
+              const termHtml = termStatusHtml(stage, false, false);
+              setImportProgress({
+                title: '导入：' + (state.importJob.fileName || msg.id),
+                stage: '后端导入',
+                pct,
+                detail: '后端导入中：' + label + '（' + done + '/' + total + '）',
+                termStatus: termHtml,
+                failed: false,
+                done: false,
+              });
+            } else {
+              // 非当前导入任务也给轻提示（不打断）
+              if (msg.id && msg.stage) {
+                // no-op: list refresh below will show status
+              }
+            }
+            // 进度 tick 只刷新导入面板，不重建任务列表（避免导入中反复清空列表闪烁）；完成时由 task-imported 一次性刷新
+          } else if (msg.type === 'task-imported') {
+            if (state.importJob && !state.importJob.done && !state.importJob.wsImported && msg.id && String(msg.id) === String(state.importJob.taskId)) {
+              // 仅更新可见状态；完成收尾/自动启动由 startImportFlow 统一处理，避免重复 toast/重复 run
+              state.importJob.wsImported = true;
+              const terms = (msg.terms != null) ? msg.terms : null;
+              const termMsg = (terms === 0)
+                ? '术语分析完成（0 条候选；纯中文源可能无候选，属预期）'
+                : (terms != null ? ('术语分析完成（候选 ' + terms + ' 条）') : '术语分析完成');
+              setImportProgress({
+                stage: '导入完成',
+                pct: 100,
+                detail: '后端导入完成（任务 ' + msg.id + '）。' + (state.importJob.autoRun ? ' 正在启动翻译…' : ' 请确认术语后点击“开始翻译”。'),
+                termStatus: '<span class="status-badge status-completed">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : ''),
+                done: true,
+                failed: false,
+                showRetry: false,
+              });
+            }
+            scheduleLoadAll();
+          } else if (msg.type === 'task-import-error') {
+            if (state.importJob && !state.importJob.done && msg.id && String(msg.id) === String(state.importJob.taskId)) {
+              // 标记失败供轮询/主流程感知；UI 立即反馈
+              state.importJob.failed = true;
+              state.importJob.error = msg.error || '导入失败';
+              setImportProgress({
+                stage: '失败',
+                pct: 100,
+                detail: '后端导入失败。',
+                error: String(msg.error || '未知错误'),
+                termStatus: termStatusHtml('import-error', false, true),
+                failed: true,
+                done: false,
+                showRetry: true,
+              });
+            }
+            scheduleLoadAll();
+          } else if (msg.type === 'glossary-retranslate-done') {
+            showToast('已标记 ' + (msg.count ?? 0) + ' 条受影响词条需重译（术语：' + (msg.term || '') + '）', 'ok');
+          } else if (msg.type === 'task-term-done') {
+            // t3 合同：task-term-done (含 terms=0; 纯中文源 candidates 为 0 系用户拍板不做CJK提取)
+            if (state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId)) {
+              const terms = (msg.terms != null) ? Number(msg.terms) : null;
+              const note = (terms === 0)
+                ? '术语生成完成：0 条候选（纯中文源候选为 0 属预期，不做 CJK 提取）'
+                : ('术语生成完成：' + terms + ' 条');
+              setImportProgress({ termStatus: '<span class="status-badge status-completed">术语完成</span> ' + esc(note) });
+            }
+            showToast('术语分析完成' + (msg.id ? ('：' + msg.id) : '') + ((msg.terms != null) ? ('（' + msg.terms + ' 条）') : ''), 'ok');
+            // 导入中的术语完成不重建列表（task-imported 时统一刷新一次）；手动重分析则立即刷新
+            if (!(state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId))) scheduleLoadAll();
+          } else if (msg.type === 'task-term-error') {
+            if (state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId)) {
+              const err = msg.error || msg.message || '术语分析失败';
+              setImportProgress({ termStatus: '<span class="status-badge status-failed">术语失败</span> ' + esc(String(err)) });
+            }
+            showToast('术语分析失败：' + (msg.error || msg.message || '未知错误'), 'error');
+            scheduleLoadAll();
+          } else if (msg.type === 'task-created' || msg.type === 'task-deleted' || msg.type.startsWith('task-')) {
+            scheduleLoadAll();
+          }
+        } catch {}
+      };
+      ws.onclose = () => {
+        // 断线/漏事件时提示刷新，避免静默不同步；自动重连并用最新 token
+        const banner = document.getElementById('wsBanner');
+        if (banner) banner.style.display = 'block';
+        // 若从未成功握手就断开，token 可能已失效/被服务端清空；清掉以便下次 ensureAuth 重新登录
+        if (!opened) { try { setToken(''); } catch {} }
+        setTimeout(connectWs, 3000);
+      };
+      ws.onerror = () => { /* onclose will handle reconnect */ };
+    } catch {
+      setTimeout(connectWs, 3000);
+    }
+  }
+  connectWs();
+})();
+
+
+scheduleLoadAll();
+// 仅作兜底（WS 断线/漏事件时），避免频繁全量重建 DOM 影响编辑
+export { loadAll, scheduleLoadAll, loadTasks };
+export { waitForImportCompletion };

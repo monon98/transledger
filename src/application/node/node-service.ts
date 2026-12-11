@@ -4,6 +4,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { cachedAll, cachedGet } from '../../infrastructure/storage/statement-cache.js';
 
 /** 熔断器状态。 */
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
@@ -56,12 +57,12 @@ export function createNodeService(db: DatabaseSync): NodeService {
         .run(n.id, n.type, n.enabled ? 1 : 0, n.priority, n.maxChars, n.batch ? 1 : 0, n.adult ? 1 : 0, JSON.stringify(n.config), n.circuit, n.cooldownUntil, n.failureCount);
     },
     get(id) {
-      const r = db.prepare('SELECT * FROM nodes WHERE id=?').get(id) as unknown as Parameters<typeof rowToRecord>[0] | undefined;
+      const r = cachedGet<Parameters<typeof rowToRecord>[0]>(db, 'SELECT * FROM nodes WHERE id=?', id);
       if (!r) return undefined;
       return rowToRecord(r);
     },
     list() {
-      return (db.prepare('SELECT * FROM nodes').all() as unknown as Parameters<typeof rowToRecord>[0][]).map(rowToRecord);
+      return cachedAll<Parameters<typeof rowToRecord>[0]>(db, 'SELECT * FROM nodes').map(rowToRecord);
     },
     setEnabled(id, enabled) {
       db.prepare('UPDATE nodes SET enabled=? WHERE id=?').run(enabled ? 1 : 0, id);

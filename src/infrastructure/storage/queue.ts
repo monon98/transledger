@@ -3,6 +3,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedGet } from './statement-cache.js';
 
 /** 队列状态。 */
 export type QueueStatus = 'pending' | 'claimed' | 'done' | 'failed';
@@ -50,7 +51,7 @@ export function enqueueMany(db: DatabaseSync, taskId: string, entries: EnqueueEn
  * @returns 条目信息或 undefined。
  */
 export function claimNext(db: DatabaseSync, taskId: string): { idx: number; sourceHash: string; preferredNode: string | null; avoidNode: string | null } | undefined {
-  const row = db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1").get(taskId) as unknown as { idx?: unknown; source_hash?: unknown; preferred_node?: unknown; avoid_node?: unknown } | undefined;
+  const row = cachedGet<{ idx?: unknown; source_hash?: unknown; preferred_node?: unknown; avoid_node?: unknown }>(db, "SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 1", taskId);
   if (!row) return undefined;
   const rowIdx = Number(row.idx ?? 0);
   db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(taskId, rowIdx);

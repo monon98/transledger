@@ -3,10 +3,11 @@
  */
 
 import { createStorage } from '../../infrastructure/storage/storage.js';
+import { cachedAll } from '../../infrastructure/storage/statement-cache.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
 import { NodeRegistry } from '../../infrastructure/nodes/registry.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
-import { loadProfile } from '../../infrastructure/profile/profile-loader.js';
+import { loadProfile } from '../../config/profile-loader.js';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -53,7 +54,7 @@ async function main() {
   })) { done++; process.stdout.write(`\r${done}/${entries.length}`); }
   process.stdout.write('\n');
 
-  const results = storage.db.prepare('SELECT idx, target FROM ledger WHERE task_id=? ORDER BY idx').all(taskId) as unknown as { target?: unknown }[];
+  const results = cachedAll<{ target?: unknown }>(storage.db, 'SELECT idx, target FROM ledger WHERE task_id=? ORDER BY idx', taskId);
   const out = results.map(r => String(r.target ?? '')).join('\n');
   writeFileSync(outputPath, out + '\n');
   console.log(`Done. Output: ${outputPath}`);

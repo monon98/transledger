@@ -4,6 +4,7 @@
 
 import { parse } from 'yaml';
 import { randomUUID } from 'node:crypto';
+import { ClashYamlSchema, type ClashYaml } from '../../domain/translation/api-schemas.js';
 
 export interface ProxyEndpoint {
   id: string;
@@ -135,7 +136,8 @@ export function createProxyPool(
   };
 
   const importYaml = (yamlText: string, upstreamSubscription: string | null = null): number => {
-    const doc = parse(yamlText) as unknown as { proxies?: { server?: unknown; port?: unknown; type?: unknown; name?: unknown }[] } | null | undefined;
+    const parsed = parse(yamlText);
+    const doc = ClashYamlSchema.parse(parsed) as ClashYaml;
     const proxies = doc?.proxies ?? [];
     let added = 0;
     for (const p of proxies) {

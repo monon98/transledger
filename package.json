@@ -3,15 +3,17 @@
   "version": "0.1.0",
   "description": "Modular translation system with incremental, multi-task, node management, proxy pool",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/runtime/daemon/server.js",
   "scripts": {
     "dev": "tsx src/runtime/daemon/server.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && vite build --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "watch:web": "vite build --watch --config web/vite.config.ts",
     "start": "node dist/runtime/daemon/server.js",
     "watchdog": "node dist/runtime/watchdog/watchdog.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint . && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint . && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "cli": "tsx src/presentation/cli/run.ts",
     "merge": "tsx src/presentation/cli/merge.ts"
   },
@@ -33,6 +35,7 @@
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.75.0",
+    "vite": "^8.4.2",
     "vitest": "^3.0.5"
   },
   "engines": {

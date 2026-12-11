@@ -2,6 +2,7 @@ import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promis
 import type { CandidateTerm } from '../term/candidate-extractor.js';
 import type { IncrementalEntry } from '../incremental/matcher.js';
 import type { NormalizedCandidate } from '../term/term-normalizer.js';
+import { GlossaryRowSchema, EntryVersionRowSchema } from '../../domain/translation/api-schemas.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
@@ -71,14 +72,14 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     try { const fsPromises = await import('node:fs/promises'); const cfg = JSON.parse(await fsPromises.readFile('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
     const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
     let hasEnabledNode = false;
-    try { hasEnabledNode = (importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all() as unknown as Row[]).length > 0; } catch {}
+    try { hasEnabledNode = importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all().length > 0; } catch {}
     const fetchTermTarget = async (term: string): Promise<string> => {
       const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(term)}`;
-      const timeoutFn = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout;
-      const timeout = timeoutFn ? timeoutFn(10000) : undefined;
+      const timeoutFn: { timeout?: (ms: number) => AbortSignal } = AbortSignal; const timeoutCtor = timeoutFn.timeout;
+      const timeout = timeoutCtor ? timeoutCtor(10000) : undefined;
       const r = await fetch(url, timeout ? { signal: timeout } : undefined);
-      const j = (await r.json()) as unknown;
-      if (Array.isArray(j) && Array.isArray(j[0])) return (j[0] as unknown[]).map((x) => { const seg = x as unknown[]; return String(seg?.[0] ?? ''); }).join('');
+      const j: unknown = await r.json();
+      if (Array.isArray(j) && Array.isArray(j[0])) return j[0].map((x: unknown) => { const seg: unknown[] = Array.isArray(x) ? x : []; return String(seg[0] ?? ''); }).join('');
       return '';
     };
     // 先批量复用已有译文；缺失译文需要自动翻译时以并发上限 5 抓取（旧代码逐个 await，50 个术语可挂数分钟）。
@@ -88,7 +89,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const needFetch: NormalizedCandidate[] = [];
     for (const c of candidates) {
       let existing: string | null = null;
-      try { const row = lookupStmt.get(c.term, c.normalizedKey) as unknown as { target?: unknown } | undefined; if (row?.target) existing = String(row.target); } catch {}
+      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term, c.normalizedKey)); if (row?.target) existing = String(row.target); } catch {}
       targets.set(c.normalizedKey, existing);
       if (autoTranslate && !existing && hasEnabledNode && needFetch.length < TERM_FETCH_BUDGET) needFetch.push(c);
     }
@@ -114,7 +115,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     try {
       const globalRows = importDb.prepare(
         "SELECT term, kind, target, normalized_key FROM glossary WHERE task_id IS NULL OR task_id=''",
-      ).all() as unknown as GlobalTermRow[];
+      ).all();
       if (globalRows.length) {
         const tokenSet = new Set<string>();
         for (let si = 0; si < sources.length; si++) {
@@ -177,7 +178,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       }
 
       // ---------- 术语提取（后台、分页让出事件循环） ----------
-      // 跳过语义（保留既有约定，前端 web/app.js 以相同规则镜像计算 skipTerm）：
+      // 跳过语义（保留既有约定，前端 web/src/main.ts 以相同规则镜像计算 skipTerm）：
       //  ① 客户端显式 skipTermAnalysis=true（「已翻译文本场景」勾选）；
       //  ② 全部词条已含 target（已翻译文本导入，无待译源文本可分析）；
       //  ③ 无词条。跳过时不做提取、也不做全局术语派生；termSkipped 写入 checkpoint 并随 task-imported 广播。
@@ -217,7 +218,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
             `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
              SELECT term, kind, target, ?, retranslate, count, ?, normalized_key FROM glossary WHERE task_id=?`,
           ).run(id, Date.now(), String(baseTaskIdEarly));
-          termCount = (rowCount((importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as unknown as { c?: unknown } | undefined)?.c));
+          termCount = (rowCount((importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c));
         } catch (e) {
           log.warn({ taskId: id, error: errMsg(e) }, 'failed to inherit glossary from base task');
         }
@@ -229,7 +230,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
       if (baseTaskId && work.length) {
         try {
-          const oldRows = importDb.prepare('SELECT idx, source_hash, target, ok, retranslate, retranslated, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as unknown as IncrementalOldRow[];
+          const oldRows = importDb.prepare('SELECT idx, source_hash, target, ok, retranslate, retranslated, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as IncrementalOldRow[];
           const oldEntries: IncrementalEntry[] = oldRows.map((r) => ({ idx: 0, source: '', sourceHash: String(r.source_hash ?? ''), ...(r.ok && r.target != null ? { target: String(r.target) } : {}), retranslate: Number(r.retranslate ?? 0), retranslated: Number(r.retranslated ?? 0) }));
           const { matchIncremental } = await import('../../application/incremental/matcher.js');
           const res = matchIncremental(oldEntries, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })));
@@ -284,7 +285,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           runInTransaction(() => {
             for (const r of reusedRows) {
               if (r.baseIdx === undefined) continue;
-              const vers = importDb.prepare('SELECT target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx=?').all(String(baseTaskId), r.baseIdx) as unknown as VersionCopyRow[];
+              const vers = EntryVersionRowSchema.partial().array().parse(importDb.prepare('SELECT target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx=?').all(String(baseTaskId), r.baseIdx));
               for (const v of vers) verStmt.run(id, r.idx, v.target != null ? String(v.target) : null, v.node_id != null ? String(v.node_id) : null, Number(v.selected ?? 0), Number(v.created_at ?? now));
             }
           });

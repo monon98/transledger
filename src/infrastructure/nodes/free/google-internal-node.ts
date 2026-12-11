@@ -5,6 +5,7 @@
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
 import { proxyFetch } from '../../proxy/proxy-fetch.js';
+import { GoogleInternalTranslateResponseSchema, type GoogleInternalTranslateResponse } from '../../../domain/translation/api-schemas.js';
 
 /** Google 内部 translateHtml 节点。 */
 export class GoogleInternalNode implements TranslationNode {
@@ -38,12 +39,13 @@ export class GoogleInternalNode implements TranslationNode {
         body: payload,
       }, req.proxy);
       if (!res.ok) return { text: '', ok: false, error: `HTTP ${res.status}` };
-      const data = await res.json() as unknown;
+      const rawData = await res.json();
+      const data: unknown = GoogleInternalTranslateResponseSchema.parse(rawData);
       // 尝试多种响应结构提取译文
       let text = '';
       if (Array.isArray(data)) {
         if (Array.isArray(data[0]) && Array.isArray(data[0][0])) {
-          const arr = data[0][0] as unknown[];
+          const arr: unknown[] = data[0][0];
           text = arr.map((x: unknown) => (typeof x === 'string' ? x : '')).join('');
         } else if (typeof data[0] === 'string') {
           text = data[0];

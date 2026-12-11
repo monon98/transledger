@@ -6,12 +6,18 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { env } from '../config/env.js';
+import { env } from '../../config/env.js';
 import { logger } from '../logging/logger.js';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { DatabaseSync } from 'node:sqlite';
+import { ProxyEndpointRowSchema, ProxySettingRowSchema, type ProxyEndpointRow, type ProxySettingRow } from '../../domain/translation/api-schemas.js';
 
 interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'http' | 'socks5'; healthy: boolean; }
+
+/** 带代理 agent 的扩展 RequestInit 类型（Node.js 特有） */
+interface ProxyRequestInit extends RequestInit {
+  agent?: import('http').Agent | import('https').Agent;
+}
 
 // 复用数据库连接，避免每次请求重新打开/关闭 SQLite（热路径性能）
 let cachedProxyDb: DatabaseSync | null = null;
@@ -65,13 +71,14 @@ function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxP
   const db = getProxyDb(dbPath);
   if (!db) return { enabled: false, endpoints: [], maxParallel: 3 };
   try {
-    const enabledRow = db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get() as { value?: unknown } | undefined;
-    const mpRow = db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get() as { value?: unknown } | undefined;
-    const endpoints = db.prepare('SELECT * FROM proxy_endpoints').all() as unknown as { id?: unknown; host?: unknown; port?: unknown; protocol?: unknown; healthy?: unknown }[];
+    const enabledRow = ProxySettingRowSchema.nullable().parse(db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get());
+    const mpRow = ProxySettingRowSchema.nullable().parse(db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get());
+    const rawEndpoints = db.prepare('SELECT * FROM proxy_endpoints').all();
+    const endpoints: ProxyEndpointRow[] = rawEndpoints.map(r => ProxyEndpointRowSchema.parse(r));
     return {
       enabled: enabledRow?.value === '1',
-      endpoints: endpoints.map(r => ({ id: String(r.id ?? ''), host: String(r.host ?? ''), port: Number(r.port ?? 0), protocol: (r.protocol === 'socks5' ? 'socks5' : 'http') as 'http' | 'socks5', healthy: !!r.healthy })),
-      maxParallel: mpRow ? Number(mpRow.value) || 3 : 3,
+      endpoints: endpoints.map(r => ({ id: r.id, host: r.host, port: r.port, protocol: r.protocol, healthy: r.healthy })),
+      maxParallel: mpRow?.value ? Number(mpRow.value) || 3 : 3,
     };
   } catch (error) {
     logger.debug({ scope: 'proxy', error: error instanceof Error ? error.message : String(error) }, 'proxy config load failed');
@@ -120,7 +127,8 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
       : new HttpsProxyAgent(proxyUrl);
     const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
     try { logger.debug({ scope: 'proxy' }, `via ${proxyUrl} -> ${urlStr}`); } catch {}
-    return fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
+    const proxyInit: ProxyRequestInit = { ...init, agent };
+    return fetch(input as string | URL | Request, proxyInit);
   }
   const cfg = loadProxyConfig();
   const endpoints = cfg.endpoints.filter(e => e.healthy);
@@ -138,8 +146,9 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
     : new HttpsProxyAgent(proxyUrl);
   const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
   try { logger.debug({ scope: 'proxy', via: proxyUrl, url: urlStr }, 'proxy request'); } catch {}
+  const proxyInit: ProxyRequestInit = { ...init, agent };
   try {
-    return await fetch(input as string | URL | Request, { ...init, agent } as unknown as RequestInit);
+    return await fetch(input as string | URL | Request, proxyInit);
   } finally {
     releaseProxy(ep);
   }

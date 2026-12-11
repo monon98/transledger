@@ -5,6 +5,7 @@
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
 import { proxyFetch } from '../../proxy/proxy-fetch.js';
+import { BingTranslateResponseSchema, type BingTranslateResponse } from '../../../domain/translation/api-schemas.js';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const CONFIG_TTL = 5 * 60 * 1000;
@@ -71,8 +72,17 @@ export class BingNode implements TranslationNode {
         },
         body: body.toString(),
       }, req.proxy);
-      const data = await res.json() as unknown;
-      const firstText = (v: unknown): string => { if (v && typeof v === 'object' && 'translations' in v) { const tr = (v as { translations?: unknown }).translations; if (Array.isArray(tr) && tr[0] && typeof tr[0] === 'object' && 'text' in tr[0]) return String((tr[0] as { text?: unknown }).text ?? ''); } return ''; };
+      const rawData = await res.json();
+      const data = BingTranslateResponseSchema.parse(rawData);
+      const firstText = (v: NonNullable<BingTranslateResponse>[number] | undefined): string => {
+        if (v && typeof v === 'object' && 'translations' in v) {
+          const tr = (v as { translations?: unknown }).translations;
+          if (Array.isArray(tr) && tr[0] && typeof tr[0] === 'object' && 'text' in tr[0]) {
+            return String((tr[0] as { text?: unknown }).text ?? '');
+          }
+        }
+        return '';
+      };
       const text = Array.isArray(data) ? firstText(data[0]) : firstText(data);
       return { text, ok: res.ok && text.length > 0 };
     } catch (e) {

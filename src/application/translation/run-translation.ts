@@ -14,10 +14,31 @@ import { createQueueService } from '../../application/queue/queue-service.js';
 import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
 import { classifyTranslationFailure } from '../../application/translation/failure-classifier.js';
+import {
+  LedgerRowSchema,
+  QueueRowSchema,
+  EntryVersionRowSchema,
+  GlossaryRowSchema,
+  NodeRowSchema,
+  TaskRowSchema,
+} from '../../domain/translation/api-schemas.js';
 
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
-type GlossaryGateRow = { term?: unknown; kind?: unknown; target?: unknown };
+type GlossaryGateRow = { term?: unknown; kind?: unknown; target?: unknown }
+
+/**
+ * Batch guard helper: safely access first element of a batch array.
+ * Replaces non-null assertions on the batch head with explicit checks.
+ * Throws a structured error if the batch is unexpectedly empty.
+ */
+function batchFirst<T>(batch: T[]): T {
+  const first = batch[0];
+  if (first === undefined) {
+    throw new Error('Internal error: batchFirst called on empty batch');
+  }
+  return first;
+}
 type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; ok?: unknown };
 
 export interface RunTranslationServiceDeps {
@@ -74,7 +95,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     (async () => {
       try {
         // 从 SQLite ledger 读取条目源文本（entries 不再存 JSON 文件）
-        const ledgerRows = storage.db.prepare('SELECT idx, source FROM ledger WHERE task_id=?').all(id) as unknown as { idx: unknown; source?: unknown }[];
+        const ledgerRows = LedgerRowSchema.partial().array().parse(storage.db.prepare('SELECT idx, source FROM ledger WHERE task_id=?').all(id));
         const byIdxMap = new Map<number, { idx: number; source: string }>();
         for (const r of ledgerRows) {
           if (!byIdxMap.has(Number(r.idx)) || (r.source != null && String(r.source).trim())) {
@@ -96,7 +117,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         nodeRegistry.add(new MyMemoryNode());
         nodeRegistry.add(new LocalLlamaNode());
         const adapterMap = new Map<string, TranslationNode>(nodeRegistry.list().map((n) => [n.id, n]));
-        const dbNodes = storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all() as unknown as DbNodeRow[];
+        const dbNodes = NodeRowSchema.partial().array().parse(storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all());
         const schedNodes = dbNodes
           .filter(n => !!n.enabled)
           .map(n => ({ id: String(n.id), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: Math.max(1, Number(n.max_concurrent ?? 5) || 5), batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }));
@@ -105,23 +126,24 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         const TARGET_RATIO = 0.8;
         const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null }[]) => {
           if (batch.length === 0) return;
-          const firstText = batch[0]!.text;
-          const item = { idx: batch[0]!.idx, kind: 'plain' as const, text: firstText };
+          const first = batchFirst(batch);
+          const firstText = first.text;
+          const item = { idx: first.idx, kind: 'plain' as const, text: firstText };
           const failedSources = new Set<string>();
-          let avoidNodeId = batch[0]!.avoidNode ?? null;
+          let avoidNodeId = first.avoidNode ?? null;
           if (!avoidNodeId) {
             try {
-              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, batch[0]!.idx);
+              const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, first.idx);
               if (hasVer) {
-                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, batch[0]!.idx) as unknown as { node_id?: unknown } | undefined;
-                avoidNodeId = vr?.node_id != null ? String(vr.node_id) : null;
+                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, first.idx));
+                avoidNodeId = vr?.node_id ?? null;
               } else {
-                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, batch[0]!.idx) as unknown as { node_id?: unknown; retranslate?: unknown } | undefined;
-                if (lr?.retranslate) avoidNodeId = lr?.node_id != null ? String(lr.node_id) : null;
+                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, first.idx));
+                if (lr?.retranslate) avoidNodeId = lr?.node_id ?? null;
               }
             } catch {}
           }
-          let nodeId = batch[0]!.preferredNode || '';
+          let nodeId = first.preferredNode || '';
           if (!nodeId) {
             const picked = sched.pickNode(item, failedSources, avoidNodeId ?? undefined);
             nodeId = picked?.id ?? 'google-free';
@@ -135,8 +157,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const MAX_SWITCHES = Math.max(3, schedNodes.length);
             let entrySuccess = false;
             const failedAttempts: Array<{ nodeId: string; failureType: string; lastError: string | null }> = [];
-            const fixedProxyArg = batch[0]!.proxyArg ?? undefined;
-            const fixedUsedProxy = batch[0]!.usedProxy ?? null;
+            const fixedProxyArg = first.proxyArg ?? undefined;
+            const fixedUsedProxy = first.usedProxy ?? null;
             while (true) {
               const node = schedNodes.find(n => n.id === nodeId);
               const adapter: TranslationNode = adapterMap.get(nodeId) ?? new GoogleFreeNode();
@@ -223,7 +245,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 术语门禁（含保留原文/固定译文）对重译结果同样生效：不通过则标记需重译
             let termGateOk = true;
             try {
-              const rows = storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id) as unknown as GlossaryGateRow[];
+              const rows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id));
               if (rows.length > 0) {
                 const terms: TermEntry[] = rows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
                 const { checkTermGate } = await import('../../application/term/term-service.js');
@@ -243,7 +265,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               // 若翻译失败，保留原有译文不覆盖
               let targetToSave = rr.text;
               if (!rr.ok) {
-                try { const old = storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) as unknown as { target?: unknown } | undefined; if (old?.target) targetToSave = String(old.target); } catch {}
+                try { const old = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx)); if (old?.target) targetToSave = String(old.target); } catch {}
               }
               // 若此前存在历史版本，则本次为重译
               appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: b.text, target: targetToSave, channel: 'free', nodeId, attempts: 1, ok: rr.ok, error: rr.ok ? (rr.error ?? '') : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) }, undefined, b.text)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, retranslate, retranslated: isRetranslation && rr.ok && (rr.text ?? "").trim().length > 0, retranslateReason });
@@ -253,10 +275,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             let autoNoTrans = false;
             if (rr.ok && isRetranslation && termGateOk && !autoNoTrans && (rr.text ?? "").trim().length > 0) {
               try {
-                const prevVersions = storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as unknown as { target?: unknown }[];
+                const prevVersions = EntryVersionRowSchema.partial().array().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx));
                 const isIdentical = prevVersions.some((v) => String(v.target ?? '') === (rr.text ?? ''));
                 if (isIdentical) {
-                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as unknown as { id?: unknown } | undefined;
+                  const newVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
                   if (newVer) {
                     storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(rr.text ?? '', id, b.idx);
                     storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
@@ -274,7 +296,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 const checks = [...structureChecks(b.text, rr.text ?? ''), ...semanticChecks(b.text, rr.text ?? '')];
                 if (checks.every(c => c.passed) && termGateOk && !autoNoTrans) {
                   // 自动采纳：将新版本设为 selected，删除旧版本，更新 ledger
-                  const newVer = storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) as unknown as { id?: unknown } | undefined;
+                  const newVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
                   if (newVer) {
                     storage.db.prepare('UPDATE ledger SET target=?, retranslate=0, retranslated=1 WHERE task_id=? AND idx=?').run(rr.text ?? '', id, b.idx);
                     storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
@@ -287,10 +309,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 保留原文词条：重译前后版本都不含保留词 -> 自动标记无需翻译
             try {
               if (rr.ok && isRetranslation && !termGateOk) {
-                const grow = storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id) as unknown as { term?: unknown }[];
+                const grow = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id));
                 const keepHit = grow.filter((g) => String(b.text).includes(String(g.term ?? '')));
                 if (keepHit.length) {
-                  const prevTargets = (storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx) as unknown as { target?: unknown }[]).filter((v) => String(v.target ?? '') !== String(rr.text ?? '')).map((v) => String(v.target ?? ''));
+                  const prevTargets = EntryVersionRowSchema.partial().array().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx)).filter((v) => String(v.target ?? '') !== String(rr.text ?? '')).map((v) => String(v.target ?? ''));
                   const newText = String(rr.text ?? '');
                   const anyVersionHasKeep = keepHit.some((g) => prevTargets.some((t: string) => t.includes(String(g.term ?? ''))) || newText.includes(String(g.term ?? '')));
                   autoNoTrans = keepHit.length > 0 && !anyVersionHasKeep;
@@ -304,7 +326,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             } catch {}
             } catch {}
           }
-          try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as unknown as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as unknown as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
+          try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''").get(id) as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
         };
 
         // 条目进入队列按优先级选一个翻译节点（单次选定写入批次）；全局条数 = 同时在飞批次数上限（默认5，全局公用）
@@ -319,23 +341,23 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, byNode: {} });
         let inFlightBatches = 0;
         const claimBatch = () => {
-          const rows = storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id) as unknown as QueueRow[];
+          const rows = QueueRowSchema.partial().array().parse(storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id));
           if (rows.length === 0) return [];
           const firstRow = rows[0];
           if (!firstRow) return [];
-          const firstEntry = byIdx.get(firstRow.idx) ?? { source: '' };
-          const firstItem = { idx: firstRow.idx, kind: 'plain' as const, text: firstEntry.source ?? '' };
+          const firstEntry = byIdx.get(firstRow.idx ?? 0) ?? { source: '' };
+          const firstItem = { idx: firstRow.idx ?? 0, kind: 'plain' as const, text: firstEntry.source ?? '' };
           // 重译避开上次节点：与 processOne 旧逻辑一致（有历史版本避开最新版本节点，否则 ledger 重译标记避开上次节点）
           let avoidNodeId: string | null = firstRow.avoid_node ?? null;
           if (!avoidNodeId) {
             try {
               const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, firstRow.idx);
               if (hasVer) {
-                const vr = storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, firstRow.idx) as unknown as { node_id?: unknown } | undefined;
-                avoidNodeId = vr?.node_id != null ? String(vr.node_id) : null;
+                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, firstRow.idx));
+                avoidNodeId = vr?.node_id ?? null;
               } else {
-                const lr = storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx) as unknown as { node_id?: unknown; retranslate?: unknown } | undefined;
-                if (lr?.retranslate) avoidNodeId = lr?.node_id != null ? String(lr.node_id) : null;
+                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, retranslate FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx));
+                if (lr?.retranslate) avoidNodeId = lr?.node_id ?? null;
               }
             } catch {}
           }
@@ -355,11 +377,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null }[] = [];
           let chars = 0;
           for (const r of rows) {
-            const e = byIdx.get(r.idx) ?? { source: '' };
+            const e = byIdx.get(r.idx ?? 0) ?? { source: '' };
             const text = e.source ?? '';
             if (batch.length > 0 && chars + text.length > target) break;
-            storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, r.idx);
-            batch.push({ idx: r.idx, sourceHash: r.source_hash, preferredNode: r.preferred_node ?? nodeId, avoidNode: r.avoid_node ?? null, text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy });
+            storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, r.idx ?? 0);
+            batch.push({ idx: r.idx ?? 0, sourceHash: r.source_hash ?? '', preferredNode: r.preferred_node ?? nodeId, avoidNode: r.avoid_node ?? null, text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy });
             chars += text.length;
             if (chars >= target) break;
             if (batch.length >= 20) break;
@@ -378,7 +400,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               if (inFlightBatches > 0) { await new Promise((r) => setTimeout(r, 50)); continue; }
               break;
             }
-            const nid = String(batch[0]!.preferredNode ?? '');
+            const nid = String(batchFirst(batch).preferredNode ?? '');
             try { await processOne(batch); }
             catch (e) { log.error({ taskId: id, error: String(e) }, 'batch failed'); }
             finally {
@@ -396,7 +418,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         } else {
         // 完成后生成最终输出文件
         try {
-          const rows = storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id) as unknown as { idx: unknown; source?: unknown; target?: unknown; ok?: unknown }[];
+          const rows = LedgerRowSchema.partial().array().parse(storage.db.prepare('SELECT idx, source, target, ok FROM ledger WHERE task_id=? ORDER BY idx').all(id));
           const fsPromises = await import('node:fs/promises');
           await fsPromises.mkdir('data/output', { recursive: true });
           await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
@@ -404,7 +426,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const stat = await fsPromises.stat(`data/output/${id}.json`);
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
-            const taskRow = storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) as unknown as { name?: unknown; display_name?: unknown } | undefined;
+            const taskRow = TaskRowSchema.partial().nullable().parse(storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id));
             storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
               .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
           } catch {}
@@ -414,7 +436,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
           await cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
         } catch {}
-        const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='failed'").get(id) as unknown as { c?: unknown } | undefined)?.c));
+        const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='failed'").get(id) as { c?: unknown } | undefined)?.c));
         if (failedCnt > 0) {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
           broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });

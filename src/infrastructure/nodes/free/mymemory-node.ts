@@ -4,6 +4,7 @@
 
 import type { TranslationNode, TranslateRequest, TranslateResponse } from '../../../domain/translation/node-port.js';
 import { proxyFetch } from '../../proxy/proxy-fetch.js';
+import { MyMemoryTranslateResponseSchema, type MyMemoryTranslateResponse } from '../../../domain/translation/api-schemas.js';
 
 /** MyMemory 翻译节点。 */
 export class MyMemoryNode implements TranslationNode {
@@ -21,9 +22,10 @@ export class MyMemoryNode implements TranslationNode {
     try {
       const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(req.text)}&langpair=auto|${req.targetLang}`;
       const res = await proxyFetch(url, undefined, req.proxy);
-      const data = await res.json() as unknown as { responseData?: { translatedText?: unknown }; translatedText?: unknown; translation?: unknown; result?: unknown };
-      const text = String(data?.translatedText ?? data?.translation ?? data?.result ?? data?.responseData?.translatedText ?? '');
-      return { text: String(data?.responseData?.translatedText ?? ''), ok: res.ok && text.length > 0 };
+      const rawData = await res.json();
+      const data = MyMemoryTranslateResponseSchema.parse(rawData) as MyMemoryTranslateResponse;
+      const text = String(data.responseData?.translatedText ?? data.translatedText ?? data.translation ?? data.result ?? '');
+      return { text, ok: res.ok && text.length > 0 };
     } catch (e) { return { text: '', ok: false, error: String(e) }; }
   }
 }

@@ -7,7 +7,7 @@
 自动刷新单开关已定版；翻译派发为全局条数批派发（先选代理、再按优先级选翻译节点，失败换下一个节点、
 全部失败才冷却；条数全局公用默认 5，节点页可改）；下载译文为 `{原文:译文}`；基于已有任务创建
 完整继承词条状态（译文、重译标记、翻译节点/次数/耗时、历史版本）。详见
-[docs/27-session-summary-2026-12-09.md](docs/27-session-summary-2026-12-09.md)。
+[docs/product/27-session-summary-2026-12-09.md](docs/product/27-session-summary-2026-12-09.md)。
 
 ## 快速开始
 
@@ -21,7 +21,7 @@ node dist/runtime/daemon/server.js   # http://localhost:3000/ui
 
 ## 目录
 
-- `docs/` 设计与 PRD（专题文档，见 docs/README.md）
+- `docs/` 分层文档（product/architecture/design/implementation/audits，见 docs/README.md）
 - `src/domain` 纯逻辑（无 IO）
 - `src/application` 应用服务（调度、术语、QA、增量、任务上下文、调试）
 - `src/infrastructure` 存储、节点适配器、代理池、profile
@@ -39,7 +39,7 @@ pnpm tsc --noEmit  # 类型检查
 
 ## 部署
 
-- PM2: `pm2 start ecosystem.config.js`
+- PM2: `pm2 start ecosystem.config.cjs`
 - Docker: `docker build -t translate . && docker run -p 3000:3000 translate`
 
 ## 配置

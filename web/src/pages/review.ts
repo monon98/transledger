@@ -1,0 +1,140 @@
+// @ts-nocheck
+import { state, pageSizeFor } from '../state';
+import { api } from '../api';
+import { esc, reviewStatusOf, reviewStatusZh, statusBadge, failureTypeZh } from '../utils';
+import { showToast, pager } from '../ui';
+
+export async function loadReview(ctx, taskId) {
+  const sel = document.getElementById('reviewTaskSelect');
+  // populate task select
+  const tasks = await api('/tasks').catch(() => []);
+  const cur = taskId || sel.value;
+  sel.innerHTML = '';
+  (Array.isArray(tasks) ? tasks : []).filter(t => !['pending_delete','deleted','cancelled'].includes(t.status)).forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = t.id + ' (' + t.status + ')';
+    sel.appendChild(opt);
+  });
+  if (cur) sel.value = cur;
+  const tid = sel.value;
+  const statusFilter = document.getElementById('reviewStatusFilter').value;
+  const rows = await api('/ledger' + (tid ? '?taskId=' + encodeURIComponent(tid) : '')).catch(() => []);
+  const tbody = document.getElementById('reviewBody');
+  tbody.innerHTML = '';
+  const kw = (document.getElementById('reviewKeyword').value || '').trim().toLowerCase();
+  const filtered = (Array.isArray(rows) ? rows : []).filter(r => {
+    const st = reviewStatusOf(r);
+    if (statusFilter === 'all') return true;
+    return st === statusFilter;
+  }).filter(r => {
+    if (!kw) return true;
+    const hay = ((r.source || '') + ' ' + (r.target || '')).toLowerCase();
+    return hay.includes(kw);
+  });
+  const pg = state.pageState.review;
+  const reviewPs = pageSizeFor('review');
+  const start = (pg - 1) * reviewPs;
+  const pageEntries = filtered.slice(start, start + reviewPs);
+  const markBtn = document.getElementById('reviewMarkPageBtn');
+  if (markBtn) {
+    markBtn.disabled = !pageEntries.length;
+    markBtn.onclick = async () => {
+      if (!pageEntries.length) return;
+      if (!confirm('将当前分页 ' + pageEntries.length + ' 条全部置为重翻译？')) return;
+      markBtn.disabled = true;
+      try {
+        const res = await api('/ledger/batch-retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: pageEntries.map(r => ({ taskId: r.task_id, idx: r.idx })) }) });
+        showToast('已置为重翻译 ' + ((res && res.affected) ?? pageEntries.length) + ' 条', 'ok');
+      } catch { showToast('批量标记失败', 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
+    };
+  }
+  pageEntries.forEach(r => {
+    const tr = document.createElement('tr');
+    const st = reviewStatusOf(r);
+    const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
+    const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
+    const canMark = st !== 'no_translate';
+    tr.innerHTML = `<td>${esc(r.idx)}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
+      <td>
+        <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
+        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${!r.retranslate ? '' : 'disabled'}>置为重翻译</button>` : ''}
+        <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
+        ${st === 'no_translate' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button>` : ''}
+      </td>`;
+    tbody.appendChild(tr);
+  });
+
+  pager('reviewPager', filtered.length, pg, (p) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
+  const summary = document.getElementById('reviewSummary');
+  if (summary) {
+    const counts = { untranslated:0, needs_retranslate:0, retranslated:0, failed:0, completed:0, no_translate:0 };
+    (Array.isArray(rows) ? rows : []).forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
+    const parts = [
+      ['no_translate','无需翻译'],['untranslated','未翻译'],['needs_retranslate','需重译'],['retranslated','已重译'],['failed','翻译失败'],['completed','翻译完成']
+    ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
+    const shown = parts.filter(p => p.n > 0 || p.k === 'no_translate');
+    summary.textContent = `共 ${(Array.isArray(rows)?rows.length:0)} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');
+  }
+
+  tbody.querySelectorAll('button[data-action=mark]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) }).catch(()=>{});
+      ctx.loadReview();
+      ctx.loadRetranslate();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=unmark]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) }).catch(()=>{});
+      ctx.loadReview();
+      ctx.loadRetranslate();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=manual-target]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task; const idx = btn.dataset.idx;
+      const text = prompt('请输入译文');
+      if (text === null) return;
+      if (!text.trim()) { showToast('译文不能为空', 'error'); return; }
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/apply-translation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }).catch(()=>{});
+      showToast('译文已保存', 'ok'); ctx.loadReview(); ctx.loadRetranslate();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=manual-translate]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task; const idx = btn.dataset.idx;
+      btn.disabled = true; btn.textContent = '翻译中…';
+      try {
+        const r = await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/translate-candidates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const cands = (r && Array.isArray(r.candidates)) ? r.candidates : [];
+        const missing = (r && Array.isArray(r.missingNodes)) ? r.missingNodes : [];
+        if (missing.length) { showToast('未全部输出译文，缺失节点：' + missing.join('、') + '（保持原文）', 'error'); ctx.loadReview(); return; }
+        if (!cands.length) { showToast('无可用翻译候选（保持原文）', 'error'); ctx.loadReview(); return; }
+        const lines = cands.map((c, i) => (i + 1) + '. [' + c.nodeId + '] ' + c.text);
+        const pick = prompt('请选择译文（输入序号，取消则保持原文）：\n' + lines.join('\n'));
+        if (pick === null || !pick.trim()) { showToast('已取消，保持原文', 'ok'); ctx.loadReview(); return; }
+        const n = parseInt(pick, 10);
+        if (!Number.isFinite(n) || n < 1 || n > cands.length) { showToast('序号无效，保持原文', 'error'); ctx.loadReview(); return; }
+        const chosen = cands[n - 1];
+        await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/apply-translation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: chosen.text, nodeId: chosen.nodeId }) });
+        showToast('已选用 ' + chosen.nodeId + ' 译文', 'ok');
+      } catch (e) { showToast('翻译失败：' + (e && e.message ? e.message : e), 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=keep-original]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task; const idx = btn.dataset.idx;
+      await api('/ledger/' + encodeURIComponent(tid) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) }).catch(()=>{});
+      showToast('已标记为无需翻译（译文回退原文）', 'ok');
+      ctx.loadReview(); ctx.loadRetranslate();
+    });
+  });
+}
+

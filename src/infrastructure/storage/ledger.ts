@@ -3,6 +3,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
+import { LedgerRowSchema, type LedgerRow } from '../../domain/translation/api-schemas.js';
 
 /** 台账条目。 */
 export interface LedgerEntry {
@@ -46,11 +47,11 @@ export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
  * @returns 台账条目或 undefined。
  */
 export function getLedger(db: DatabaseSync, taskId: string, idx: number): LedgerEntry | undefined {
-  const row = db.prepare('SELECT * FROM ledger WHERE task_id=? AND idx=?').get(taskId, idx) as unknown as { task_id?: unknown; idx?: unknown; source_hash?: unknown; source?: unknown; target?: unknown; channel?: unknown; node_id?: unknown; attempts?: unknown; ok?: unknown; error?: unknown; duration_ms?: unknown } | undefined;
+  const row = LedgerRowSchema.nullable().parse(db.prepare('SELECT * FROM ledger WHERE task_id=? AND idx=?').get(taskId, idx));
   if (!row) return undefined;
-  return { taskId: String(row.task_id ?? ''), idx: Number(row.idx ?? 0), sourceHash: String(row.source_hash ?? ''), source: row.source != null ? String(row.source) : undefined,
-    target: row.target != null ? String(row.target) : undefined, channel: row.channel != null ? String(row.channel) : undefined, nodeId: row.node_id != null ? String(row.node_id) : undefined, attempts: Number(row.attempts ?? 0), ok: !!row.ok,
-    error: row.error != null ? String(row.error) : undefined, durationMs: row.duration_ms != null ? Number(row.duration_ms) : undefined };
+  return { taskId: row.task_id, idx: row.idx, sourceHash: row.source_hash, source: row.source ?? undefined,
+    target: row.target ?? undefined, channel: row.channel ?? undefined, nodeId: row.node_id ?? undefined, attempts: row.attempts, ok: row.ok,
+    error: row.error ?? undefined, durationMs: row.duration_ms ?? undefined, retranslate: row.retranslate, retranslated: row.retranslated, retranslateReason: row.retranslate_reason ?? undefined };
 }
 
 /**
@@ -60,8 +61,8 @@ export function getLedger(db: DatabaseSync, taskId: string, idx: number): Ledger
  * @returns 台账条目列表。
  */
 export function listLedger(db: DatabaseSync, taskId: string): LedgerEntry[] {
-  const rows = db.prepare('SELECT * FROM ledger WHERE task_id=?').all(taskId) as unknown as { task_id?: unknown; idx?: unknown; source_hash?: unknown; source?: unknown; target?: unknown; channel?: unknown; node_id?: unknown; attempts?: unknown; ok?: unknown; error?: unknown; duration_ms?: unknown; retranslate?: unknown; retranslated?: unknown; retranslate_reason?: unknown }[];
-  return rows.map(r => ({ taskId: String(r.task_id ?? ''), idx: Number(r.idx ?? 0), sourceHash: String(r.source_hash ?? ''), source: r.source != null ? String(r.source) : undefined,
-    target: r.target != null ? String(r.target) : undefined, channel: r.channel != null ? String(r.channel) : undefined, nodeId: r.node_id != null ? String(r.node_id) : undefined, attempts: Number(r.attempts ?? 0), ok: !!r.ok,
-    error: r.error != null ? String(r.error) : undefined, durationMs: r.duration_ms != null ? Number(r.duration_ms) : undefined, retranslate: !!r.retranslate, retranslated: !!r.retranslated, retranslateReason: r.retranslate_reason != null ? String(r.retranslate_reason) : undefined }));
+  const rows = LedgerRowSchema.array().parse(db.prepare('SELECT * FROM ledger WHERE task_id=?').all(taskId));
+  return rows.map(r => ({ taskId: r.task_id, idx: r.idx, sourceHash: r.source_hash, source: r.source ?? undefined,
+    target: r.target ?? undefined, channel: r.channel ?? undefined, nodeId: r.node_id ?? undefined, attempts: r.attempts, ok: r.ok,
+    error: r.error ?? undefined, durationMs: r.duration_ms ?? undefined, retranslate: r.retranslate, retranslated: r.retranslated, retranslateReason: r.retranslate_reason ?? undefined }));
 }

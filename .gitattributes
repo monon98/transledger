@@ -1,0 +1,12 @@
+# EOL normalization policy: CRLF for code in working tree
+*.ts text eol=crlf
+*.js text eol=crlf
+*.mjs text eol=crlf
+*.json text eol=crlf
+*.md text eol=crlf
+
+# Exception: eslint.config.mjs uses LF (configuration file)
+eslint.config.mjs text eol=lf
+
+# Exception: package.json - kept as-is (tooling compatibility)
+# package.json does not have eol attribute - preserves original

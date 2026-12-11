@@ -13,7 +13,9 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "declaration": true,
+    // No .d.ts consumers: package.json has no types/exports and nothing imports dist typings.
+    // sourceMap kept (true) for daemon diagnostics; declaration off avoids emitting unused .d.ts files.
+    "declaration": false,
     "sourceMap": true
   },
   "include": ["src/**/*.ts"],

@@ -4,6 +4,9 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { cachedAll } from '../../infrastructure/storage/statement-cache.js';
+
+type AuditLogRow = { id: unknown; task_id: unknown; actor: unknown; action: unknown; target: unknown; result: unknown; ts: unknown; meta: unknown };
 
 /** 单条审计记录。 */
 export interface AuditEntry {
@@ -37,9 +40,9 @@ export function createAuditService(db: DatabaseSync): AuditService {
     },
     query(taskId, limit = 100) {
       // 按 task 过滤或全量查询，按时间倒序并限制条数
-      const rows = (taskId
-        ? db.prepare('SELECT * FROM audit_log WHERE task_id=? ORDER BY ts DESC LIMIT ?').all(taskId, limit)
-        : db.prepare('SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?').all(limit)) as unknown as { id: unknown; task_id: unknown; actor: unknown; action: unknown; target: unknown; result: unknown; ts: unknown; meta: unknown }[];
+      const rows: AuditLogRow[] = taskId
+        ? cachedAll<AuditLogRow>(db, 'SELECT * FROM audit_log WHERE task_id=? ORDER BY ts DESC LIMIT ?', taskId, limit)
+        : cachedAll<AuditLogRow>(db, 'SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?', limit);
       return rows.map(r => ({ id: String(r.id), ...(r.task_id != null ? { taskId: String(r.task_id) } : {}), actor: String(r.actor), action: String(r.action), ...(r.target != null ? { target: String(r.target) } : {}), ...(r.result != null ? { result: String(r.result) } : {}), ts: Number(r.ts), ...(r.meta ? { meta: JSON.parse(String(r.meta)) as Record<string, unknown> } : {}) }));
     },
     exportReport(taskId) {

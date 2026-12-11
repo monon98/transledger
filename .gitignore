@@ -42,3 +42,11 @@ Thumbs.db
 
 # Frontend build output
 dist-web/
+
+# Temp workspace dirs
+tmp/
+tmp_run/
+.orchestrator/
+
+# Generated node-verification reports (written by scripts/verify-nodes.ts + verification-report test)
+tests/results/

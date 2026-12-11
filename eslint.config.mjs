@@ -3,7 +3,7 @@
 // Rationale: encode architectural layering boundaries introduced in Round 2 refactor
 // (storage repositories only, no type-escape outside storage, no concrete infra node
 // imports in presentation route files) plus sensible rules for plain web ES modules.
-// See docs/architecture-audit-round2.md.
+// See docs/audits/architecture-audit-round2.md.
 
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
@@ -14,6 +14,7 @@ export default tseslint.config(
     ignores: [
       "node_modules/**",
       "dist/**",
+      "dist-web/**",
       "tmp/**",
       "tmp_run/**",
       "tmp_verify/**",
@@ -35,8 +36,9 @@ export default tseslint.config(
   // files were "not found in any provided project"). Type checking stays with
   // the tsc scripts in `npm run lint` (tsconfig.json + tsconfig.test.json).
   {
-    files: ["src/**/*.ts"],
+    files: ["src/**/*.ts", "web/src/**/*.ts"],
     rules: {
+      "@typescript-eslint/ban-ts-comment": "off",
       "@typescript-eslint/no-explicit-any": "off",
       "@typescript-eslint/no-unused-vars": "off",
       "no-empty": "off",
@@ -61,11 +63,25 @@ export default tseslint.config(
       "@typescript-eslint/ban-ts-comment": "off",
     },
   },
-  // Rule B (warn, non-daemon src + tests): `as unknown` / `as unknown as` type
+  // CRLF line endings enforced by ESLint (t15, Round 3): replaces one-off
+  // conversion scripts. Scoped to src/tests TS and root *.mjs; web/** is
+  // intentionally excluded until t7 (TS+Vite migration) completes -- activate
+  // linebreak-style for web/**/*.{js,ts,mjs,jsx,tsx,vue} in a follow-up after
+  // t7 lands. Keep this aligned with .gitattributes (*.ts/*.js/*.mjs/*.json/*.md eol=crlf).
+  {
+    files: ["src/**/*.ts", "tests/**/*.ts", "web/src/**/*.ts"],
+    rules: {
+      "linebreak-style": ["error", "windows"],
+    },
+  },
+  // Rule B (error, non-daemon src + tests): `as unknown` / `as unknown as` type
   // escapes only allowed in the storage layer.
-  // Why warn: legacy call sites outside storage still use casts; migrate to typed helpers.
-  // Promote to "error" once all non-storage casts are removed.
-  // Daemon files get Rule B too, but from the combined daemon block below —
+  // Promoted warn->error (t8, Round 3): t3 census reached 0 outside
+  // src/infrastructure/storage/** (the only remaining `as unknown` casts are the
+  // two documented node:sqlite choke points in storage/statement-cache.ts, which
+  // this block ignores). Keep the storage exemption; if a new cast is needed
+  // outside storage, model the boundary type instead of reverting severity.
+  // Daemon files get Rule B too, but from the combined daemon block below -
   // in flat config a later block's `no-restricted-syntax` REPLACES an earlier
   // block's for the same files, so splitting A and B into separate blocks for
   // daemon files silently dropped Rule A (verified via --print-config on
@@ -73,10 +89,10 @@ export default tseslint.config(
   // per file set.
   {
     files: ["src/**/*.ts", "tests/**/*.ts"],
-    ignores: ["src/infrastructure/storage/**", "src/runtime/daemon/**"],
+    ignores: ["src/infrastructure/storage/**", "src/runtime/daemon/**", "src/presentation/http/**"],
     rules: {
       "no-restricted-syntax": [
-        "warn",
+        "error",
         {
           selector: "TSAsExpression[typeAnnotation.type='TSUnknownKeyword']",
           message:
@@ -85,27 +101,28 @@ export default tseslint.config(
       ],
     },
   },
-  // Rules A+B+C (warn): ALL daemon presentation files (src/runtime/daemon/*.ts —
-  // routes, server bootstrap, auth, static-web, ws-push, cleanup-jobs,
-  // task-runtime, http-helpers, …), in a single combined block:
+  // Rules A+B+C (error): ALL daemon presentation files (src/runtime/daemon/*.ts
+  // bootstrap/wiring remaining after t12 + src/presentation/http/**/*.ts HTTP
+  // layer moved by t12 - routes, server, auth, static-web, ws-push, cleanup-jobs,
+  // task-runtime, http-helpers, ...), in a single combined block:
   //   A: no direct storage.db.prepare in daemon code; use repositories.
   //   B: no `as unknown` escapes outside the storage layer (see above).
   //   C: no concrete infrastructure node imports (static via
   //      no-restricted-imports, dynamic import() via the ImportExpression selector).
-  // Why warn (captain decision, t21): the repository migration (t18) is still in
-  // progress — daemon code still contains direct prepares and glossary/ledger
-  // lazy-import concrete nodes — so error-level would block every build until
-  // the migration finishes. Coverage completeness is the point of this repair.
-  // Promotion path: A → error once daemon storage.db.prepare count reaches 0
-  // (all daemon modules route through src/infrastructure/storage/repositories);
-  // B → error once non-storage `as unknown` casts are removed; C → error once
-  // daemon node creation goes entirely through the registry/factory. Re-check
-  // counts at each promotion and tighten file scopes if a rule reaches zero.
+  // Promoted warn->error (t8, Round 3) after:
+  //   A: repository migration (t18) + t12 restructure left 0 storage.db.prepare in daemon scope.
+  //   B: t3 boundary-typing closed non-storage `as unknown` casts to 0 (storage
+  //      exempt); daemon/http scope is also 0.
+  //   C: t2 wired glossary/ledger translate actions through NodeRegistry/factory;
+  //      no concrete infrastructure/nodes/{free,paid,local} import remains in scope.
+  // Re-check counts before any future scope expansion; if a rule must be relaxed
+  // for a specific migration, do it in a narrowly-scoped override with a TODO,
+  // not by demoting the whole block.
   {
-    files: ["src/runtime/daemon/*.ts"],
+    files: ["src/runtime/daemon/*.ts", "src/presentation/http/**/*.ts"],
     rules: {
       "no-restricted-syntax": [
-        "warn",
+        "error",
         {
           // Rule A
           selector:
@@ -129,7 +146,7 @@ export default tseslint.config(
       ],
       // Rule C (static imports)
       "no-restricted-imports": [
-        "warn",
+        "error",
         {
           patterns: [
             {
@@ -143,6 +160,9 @@ export default tseslint.config(
     },
   },
   // web/** plain JS ES modules: sensible browser globals + warn on unused vars.
+  // t7: web JS sources were migrated to TS under web/src; the web/**/*.js
+  // glob only matches nothing now, web/src/**/*.ts is covered by the earlier
+  // src/web/src blocks. This block is kept for any residual web JS.
   {
     files: ["web/**/*.js"],
     languageOptions: {

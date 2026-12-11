@@ -1,6 +1,6 @@
 import { readdir, rename, rm, stat, unlink } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
-import { env } from '../../infrastructure/config/env.js';
+import { env } from '../../config/env.js';
 import { listExpiredPendingDeleteTaskIds, listRunningTaskIds, taskExists, deleteTask, setTaskStatus } from '../../infrastructure/storage/repositories/tasks.js';
 import { deleteQueueByTask, resetClaimedQueue } from '../../infrastructure/storage/repositories/queue.js';
 import { deleteLedgerByTask } from '../../infrastructure/storage/repositories/ledger.js';
