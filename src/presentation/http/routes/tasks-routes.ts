@@ -2,7 +2,7 @@ import { CheckpointPayloadSchema } from '../../../infrastructure/storage/checkpo
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
-import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask } from '../../../infrastructure/storage/repositories/tasks.js';
+import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
 import { countLedgerByTask, countLedgerByState, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, countLedgerRetranslateTotalByTask, countLedgerRetranslatedByTask, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
@@ -88,7 +88,12 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       // 有导入模板则按模板逐行渲染（raw 行原样、词条行保留原文首段+台账译文，
       // 分隔符取模板 separator 即 txt-|||.txt-<#>)；无模板则按 idx 从台账渲染原文<#>译文
       const exportFormat = (req.query as { format?: unknown } | undefined)?.format;
-      if (exportFormat === 'txt' || exportFormat === 'rvpacker-txt') {
+      // 未指定 format 时按原始产物结构分发：有导入模板（txt 源）→ txt；否则 JSON
+      let effectiveFormat = exportFormat;
+      if (!effectiveFormat) {
+        try { const fsPromises0 = await import('node:fs/promises'); await fsPromises0.access(`data/tasks/${id}.rvpacker.json`); effectiveFormat = 'txt'; } catch {}
+      }
+      if (effectiveFormat === 'txt' || effectiveFormat === 'rvpacker-txt') {
         const targets = new Map<number, string>();
         for (const r of rows) {
           if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
@@ -365,6 +370,21 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       markTaskPendingDelete(storage.db, id, deleteAfter, Date.now());
       broadcast({ type: 'task-pending-delete', id, deleteAfter });
       return { ok: true, pendingDelete: true, exported: exported.length, deleteAfter, message: '任务已标记删除，最终产物可在产物管理页下载/删除' };
+    });
+
+    app.post('/tasks/pause-all', async () => {
+      let affected = 0;
+      try {
+        for (const tid0 of listPausableTaskIds(storage.db)) {
+          const tid = sanitizeName(tid0 ?? '');
+          if (!tid) continue;
+          taskStopFlags.set(tid, 'paused');
+          setTaskStatus(storage.db, tid, 'paused', Date.now());
+          broadcast({ type: 'task-pause', id: tid });
+          affected++;
+        }
+      } catch {}
+      return { ok: true, affected };
     });
 
     for (const action of ['pause', 'resume', 'cancel']) {

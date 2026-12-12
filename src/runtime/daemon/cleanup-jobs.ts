@@ -6,7 +6,7 @@ import { deleteQueueByTask, resetClaimedQueue } from '../../infrastructure/stora
 import { deleteLedgerByTask } from '../../infrastructure/storage/repositories/ledger.js';
 import { deleteCheckpointByTask } from '../../infrastructure/storage/repositories/checkpoint.js';
 import { deleteEntryVersionsByTask } from '../../infrastructure/storage/repositories/versions.js';
-import { listExpiredOrDeletedArtifacts, deleteArtifactById } from '../../infrastructure/storage/repositories/artifacts.js';
+import { listExpiredOrDeletedArtifacts, deleteArtifactById, countArtifactsByTask } from '../../infrastructure/storage/repositories/artifacts.js';
 import { deleteAuditOlderThan } from '../../infrastructure/storage/repositories/audit.js';
 import { getSetting as repoGetSetting } from '../../infrastructure/storage/repositories/settings.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
@@ -72,11 +72,22 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
       if (r === base || r.startsWith(base + sep)) return r;
       return null;
     };
-    const rows = listExpiredOrDeletedArtifacts(storage.db, now);
+    const rows = listExpiredOrDeletedArtifacts(storage.db, now, (() => { const v = repoGetSetting(storage.db, 'artifactRetentionDays'); const n = v != null ? Number(v) : 7; return Number.isFinite(n) && n > 0 ? Math.floor(n) : 7; })());
     for (const r of rows) {
       const fp = safeArtifactPath(r.file_path ?? r.file_name);
       if (fp) { try { await unlink(fp); } catch {} }
       try { deleteArtifactById(storage.db, r.id); } catch {}
+      // 原始产物（导入模板）保留至最终产物一并删除：该任务无剩余产物记录时删除原始模板文件
+      try {
+        const tid = r.task_id ? String(r.task_id).replace(/[\\/]/g, '') : '';
+        if (tid && countArtifactsByTask(storage.db, tid) === 0) {
+          const tasksBase = resolve(process.cwd(), 'data/tasks');
+          for (const fn of [`${tid}.rvpacker.json`, `${tid}.json`]) {
+            const ofp = resolve(tasksBase, fn);
+            if (ofp.startsWith(tasksBase + sep)) { try { await unlink(ofp); } catch {} }
+          }
+        }
+      } catch {}
     }
   } catch {}
 

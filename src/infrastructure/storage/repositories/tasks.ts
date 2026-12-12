@@ -83,6 +83,10 @@ export function listRunningTaskIds(db: DatabaseSync): string[] {
   return (cachedAll<{ id: string }>(db, "SELECT id FROM tasks WHERE status='running'")).map((r) => r.id);
 }
 
+export function listPausableTaskIds(db: DatabaseSync): string[] {
+  return (cachedAll<{ id: string }>(db, "SELECT id FROM tasks WHERE status IN ('running','importing','pending')")).map((r) => r.id);
+}
+
 export function deleteTask(db: DatabaseSync, id: string): void {
   cachedPrepare(db, 'DELETE FROM tasks WHERE id=?').run(id);
 }

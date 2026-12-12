@@ -39,8 +39,11 @@ export function upsertArtifact(db: DatabaseSync, a: {
     .run(a.id, a.taskId, a.taskName, a.fileName, a.filePath, a.kind, a.targetLang, a.sizeBytes, a.sourceFileName, a.createdAt, a.expiresAt, a.deletedAt);
 }
 
-export function listActiveArtifacts(db: DatabaseSync, now: number): ArtifactRow[] {
-  return cachedAll<ArtifactRow>(db, `SELECT ${ARTIFACT_COLUMNS} FROM artifacts WHERE deleted_at IS NULL AND expires_at > ?`, now);
+export function listActiveArtifacts(db: DatabaseSync, now: number, retentionDays = 7): ArtifactRow[] {
+  // 过期按当前保留期动态计算（created_at + retentionDays），不依赖创建时写入的 expires_at：
+  // 缩短保留期后存量产物立即过期，与保留期设置实时对齐。
+  const cutoff = now - retentionDays * 86400000;
+  return cachedAll<ArtifactRow>(db, `SELECT ${ARTIFACT_COLUMNS} FROM artifacts WHERE deleted_at IS NULL AND created_at > ?`, cutoff);
 }
 
 export function getArtifactByIdOrFileName(db: DatabaseSync, key: string): ArtifactRow | undefined {
@@ -59,6 +62,12 @@ export function deleteArtifactById(db: DatabaseSync, id: string): void {
   cachedPrepare(db, 'DELETE FROM artifacts WHERE id=?').run(id);
 }
 
-export function listExpiredOrDeletedArtifacts(db: DatabaseSync, now: number): { id: string; file_path?: string | null; file_name?: string | null }[] {
-  return cachedAll<{ id: string; file_path?: string | null; file_name?: string | null }>(db, 'SELECT id, file_path, file_name FROM artifacts WHERE expires_at <= ? OR deleted_at IS NOT NULL', now);
+export function listExpiredOrDeletedArtifacts(db: DatabaseSync, now: number, retentionDays = 7): { id: string; task_id?: string | null; file_path?: string | null; file_name?: string | null }[] {
+  const cutoff = now - retentionDays * 86400000;
+  return cachedAll<{ id: string; task_id?: string | null; file_path?: string | null; file_name?: string | null }>(db, 'SELECT id, task_id, file_path, file_name FROM artifacts WHERE created_at <= ? OR deleted_at IS NOT NULL', cutoff);
+}
+
+export function countArtifactsByTask(db: DatabaseSync, taskId: string): number {
+  const row = cachedGet<{ c?: unknown }>(db, 'SELECT COUNT(*) AS c FROM artifacts WHERE task_id=?', taskId);
+  return Number(row?.c ?? 0) || 0;
 }

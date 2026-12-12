@@ -46,6 +46,7 @@
       <div class="row">
         <button id="createTaskBtn">创建示例任务</button>
         <button id="refreshBtn">刷新</button>
+        <button id="tasksPauseAllBtn">暂停全部任务</button>
       </div>
       <!-- 待翻译输入框暂时移除，后续可做成在线一键翻译 -->
       <div class="row" style="margin-top:4px;">
@@ -98,6 +99,7 @@
         <label>范围 <select id="termScopeSelect"><option value="global">全局</option></select></label>
         <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
          <button id="translateAllTermsBtn" class="btn">一键翻译</button>
+         <button id="glossaryRetermsBtn" class="btn">重新术语分析</button>
         <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" style="width:100px;"></label>
         <select id="newTermKind"><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
         <button id="addTermBtn" class="btn">加入术语</button>
@@ -119,6 +121,9 @@
         <button id="reviewMarkPageBtn">本页全部置为重翻译</button>
         <button id="reviewKeepPageBtn">本页全部保留原文</button>
         <button id="reviewValidateBtn">全量校验</button>
+        <button id="reviewRunBtn">开始翻译</button>
+        <button id="reviewPauseBtn">暂停翻译</button>
+        <button id="reviewRetryFailedBtn">重试失败</button>
       </div>
       <div id="reviewSummary" class="muted" style="margin:6px 0;"></div>
       <table><thead><tr><th>序号</th><th>原文</th><th>当前译文</th><th>状态/失败类型</th><th>选择</th></tr></thead><tbody id="reviewBody"></tbody></table>
@@ -132,6 +137,7 @@
       <div class="row">
         <label>任务 <select id="rtTaskSelect"></select></label>
         <button id="rtLoadBtn">加载</button>
+        <button id="rtStartBtn">开始重译</button>
       </div>
       <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table>
       <div id="rtPager" style="margin-top:6px;"></div>

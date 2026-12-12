@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { env } from '../../../config/env.js';
 import { listAuditRecent, listAuditAll } from '../../../infrastructure/storage/repositories/audit.js';
-import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArtifactDeleted, deleteArtifactByIdOrFileName } from '../../../infrastructure/storage/repositories/artifacts.js';
+import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArtifactDeleted, deleteArtifactByIdOrFileName, countArtifactsByTask } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { setSetting as repoSetSetting } from '../../../infrastructure/storage/repositories/settings.js';
 
 type ArtifactRow = {
@@ -44,7 +44,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const offset = Number(req.query?.offset ?? ((page - 1) * pageSize)) || 0;
     const now = Date.now();
     // 仅展示 DB 已登记且未删除、未过期的产物
-    const rows = listActiveArtifacts(storage.db, now);
+    const rows = listActiveArtifacts(storage.db, now, getRetentionDays(storage, 'artifactRetentionDays', 7));
     type ArtifactListItem = {
       id: string; taskId: unknown; taskName: unknown; fileName: string; sizeBytes: unknown;
       targetLang: unknown; createdAt: unknown; expiresAt: unknown; downloadUrl: string; deletedAt: unknown; _path: string | null;
@@ -159,6 +159,15 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     }
     try { markArtifactDeleted(storage.db, dec, Date.now()); } catch {}
     try { deleteArtifactByIdOrFileName(storage.db, dec); } catch {}
+    // 原始产物（导入模板）保留至最终产物一并删除：该任务无剩余产物记录时删除原始模板文件
+    try {
+      const tid = rec?.task_id ? sanitizeName(rec.task_id) : '';
+      if (tid && countArtifactsByTask(storage.db, tid) === 0) {
+        const { unlink } = await import('node:fs/promises');
+        try { await unlink(`data/tasks/${tid}.rvpacker.json`); } catch {}
+        try { await unlink(`data/tasks/${tid}.json`); } catch {}
+      }
+    } catch {}
     return { ok: true };
   });
 

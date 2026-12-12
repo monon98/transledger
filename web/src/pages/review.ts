@@ -81,6 +81,50 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       ctx.loadReview(); ctx.loadRetranslate();
     };
   }
+  const reviewRunBtn = document.getElementById('reviewRunBtn')!;
+  const reviewPauseBtn = document.getElementById('reviewPauseBtn')!;
+  const reviewRetryBtn = document.getElementById('reviewRetryFailedBtn')!;
+  const curTaskStatus = (Array.isArray(tasks) ? tasks : []).find((t) => String(t.id) === String(tid))?.status;
+  if (reviewRunBtn) {
+    reviewRunBtn.disabled = !tid || ['running','importing','done','cancelled','failed','pending_delete'].includes(String(curTaskStatus ?? ''));
+    reviewRunBtn.onclick = async () => {
+      if (!tid) return;
+      reviewRunBtn.disabled = true;
+      try {
+        const r = await api('/tasks/' + encodeURIComponent(String(tid)) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+        if (r && r.error === 'importing') { showToast('任务正在导入，请等待导入完成后再开始翻译', 'error'); }
+        else if (r && r.error) { showToast('启动失败：' + (r.message || r.error), 'error'); }
+        else showToast('已开始翻译', 'ok');
+      } catch (e) { showToast('启动失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
+    };
+  }
+  if (reviewPauseBtn) {
+    reviewPauseBtn.disabled = !tid || !['running','importing','pending'].includes(String(curTaskStatus ?? ''));
+    reviewPauseBtn.onclick = async () => {
+      if (!tid) return;
+      await api('/tasks/' + encodeURIComponent(String(tid)) + '/pause', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }).catch(()=>{});
+      showToast('已暂停', 'ok');
+      ctx.loadReview(); ctx.loadRetranslate();
+    };
+  }
+  if (reviewRetryBtn) {
+    reviewRetryBtn.disabled = !tid || String(curTaskStatus ?? '') !== 'failed';
+    reviewRetryBtn.onclick = async () => {
+      if (!tid) return;
+      reviewRetryBtn.disabled = true;
+      try {
+        const rf = await api('/tasks/' + encodeURIComponent(String(tid)) + '/retry-failed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+        if (rf && rf.error === 'importing') { showToast('任务正在导入，请等待导入完成后再操作', 'error'); ctx.loadReview(); return; }
+        if (rf && rf.error) { showToast('重置失败：' + (rf.message || rf.error), 'error'); ctx.loadReview(); return; }
+        const rr = await api('/tasks/' + encodeURIComponent(String(tid)) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+        if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); }
+        else if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); }
+        else showToast('已开始重译失败条目', 'ok');
+      } catch (e) { showToast('操作失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
+    };
+  }
   pageEntries.forEach(r => {
     const tr = document.createElement('tr');
     const st = reviewStatusOf(r);

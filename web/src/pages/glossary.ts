@@ -22,6 +22,22 @@ export async function loadGlossary(ctx: AppContext) {
   if (!cur) state.termScopeFilter = 'global';
   if (state.termScopeFilter) sel.value = state.termScopeFilter;
   if (sel.value) state.termScopeFilter = sel.value;
+  const retermsBtn = document.getElementById('glossaryRetermsBtn');
+  if (retermsBtn) {
+    retermsBtn.onclick = async () => {
+      const scope = state.termScopeFilter || 'global';
+      if (scope === 'global') { showToast('请先选择具体任务再重新术语分析', 'error'); return; }
+      (retermsBtn as HTMLButtonElement).disabled = true;
+      try {
+        showToast('正在重新进行术语分析…', 'ok');
+        const r = await api('/tasks/' + encodeURIComponent(scope) + '/terms/extract', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+        if (r && r.error) { showToast('术语分析失败：' + (r.message || r.error), 'error'); }
+        else showToast('术语分析完成，共 ' + ((r && r.terms) ?? 0) + ' 个术语', 'ok');
+      } catch (e) { showToast('术语分析失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
+      (retermsBtn as HTMLButtonElement).disabled = false;
+      ctx.loadGlossary();
+    };
+  }
 
   const tbody = document.getElementById('glossaryBody')!;
   tbody.innerHTML = '';

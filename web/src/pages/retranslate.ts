@@ -24,6 +24,27 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
     const done = e.state === 'retranslated';
     return hasVersions || needs || done;
   });
+  const rtStartBtn = document.getElementById('rtStartBtn');
+  if (rtStartBtn) {
+    rtStartBtn.onclick = async () => {
+      if (!tid) { showToast('请先选择任务', 'error'); return; }
+      (rtStartBtn as HTMLButtonElement).disabled = true;
+      try {
+        const r = await api('/tasks/' + encodeURIComponent(String(tid)) + '/retranslate-marked', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+        if (r && r.error === 'importing') { showToast('任务正在导入，请等待导入完成后再操作', 'error'); ctx.loadRetranslate(); return; }
+        if (r && r.ok && (r.count || 0) > 0) {
+          const rr = await api('/tasks/' + encodeURIComponent(String(tid)) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+          if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); }
+          else if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); }
+          else showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
+        } else {
+          showToast((r && (r.message || r.error)) || '无标记词条', r && r.error ? 'error' : 'ok');
+        }
+      } catch (e) { showToast('操作失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
+      (rtStartBtn as HTMLButtonElement).disabled = false;
+      ctx.loadRetranslate(); ctx.loadReview();
+    };
+  }
   const tbody = document.getElementById('rtBody')!;
   tbody.innerHTML = '';
   const pg = state.pageState.retranslate;

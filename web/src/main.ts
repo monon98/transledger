@@ -131,7 +131,7 @@ document.getElementById('proxyRefreshBtn')!.addEventListener('click', async () =
   const status = document.getElementById('proxyStatus')!;
   status.textContent = '刷新中…';
   try {
-    const r = await api('/proxy/refresh', { method: 'POST' });
+    const r = await api('/proxy/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
     if (r.error) throw new Error(r.error);
     status.textContent = `刷新：导入 ${r.imported} 个，共 ${r.total} 个`;
     showToast(`刷新：${r.imported} 个节点`, 'ok');

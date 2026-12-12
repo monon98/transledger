@@ -32,9 +32,7 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
   const pageTasks = allTasks.slice(start, start + state.PAGE_SIZE);
   pageTasks.forEach(t => {
     const tr = document.createElement('tr');
-    const running = t.status === 'running';
     const importing = t.status === 'importing';
-    const canPause = running || importing || t.status === 'pending';
     const sc = (t.stateCounts && typeof t.stateCounts === 'object') ? t.stateCounts as Record<string, unknown> : {};
     const noTr = Number(sc.no_translation ?? 0) || 0;
     const rtDone = Number(sc.retranslated ?? 0) || 0;
@@ -53,15 +51,7 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
         <button data-action="review" data-id="${esc(t.id)}">检查翻译管理</button>
         <button data-action="retranslate-mgmt" data-id="${esc(t.id)}">重译词条</button></span>
         <span style="margin-left:8px;"><span style="font-size:11px;color:#888;">状态变更：</span>
-        <button data-action="pause" data-id="${esc(t.id)}" ${canPause?'':'disabled'}>暂停</button>
-        <button data-action="resume" data-id="${esc(t.id)}" ${t.status==='paused'?'':'disabled'}>继续</button></span>
-        <span style="margin-left:8px;"><span style="font-size:11px;color:#888;">任务操作：</span>
-         <button data-action="run" data-id="${esc(t.id)}" ${running||importing||t.status==='done'||t.status==='cancelled'||t.status==='failed'||t.status==='pending_delete'?'disabled':''}>${importing ? '导入中…' : '开始翻译'}</button>
-         <button data-action="retry-failed" data-id="${esc(t.id)}" ${t.status==='failed'?'':'disabled'}>重译失败</button>
-         <button data-action="retranslate-marked" data-id="${esc(t.id)}" ${t.status==='running'||t.status==='importing'||t.status==='pending_delete'?'disabled':''}>重译标记</button>
-         <button data-action="reterms" data-id="${esc(t.id)}" ${running||importing||t.status==='pending_delete'?'disabled':''}>术语分析</button>
-         <button data-action="export" data-id="${esc(t.id)}">下载</button>
-         <button data-action="export-txt" data-id="${esc(t.id)}" title="rvpacker TXT：原文<#>译文，注释行保留">导出txt</button>
+        <button data-action="export-download" data-id="${esc(t.id)}">下载产物</button>
         <button data-action="delete" data-id="${esc(t.id)}" ${t.status==='pending_delete'?'disabled':''}>删除</button></span>
       </td>`;
     tbody.appendChild(tr);
