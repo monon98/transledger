@@ -51,6 +51,18 @@ describe('qa gate', () => {
     expect(runsCheck2?.passed).toBe(true);
   });
 
+  it('special-char runs normalize fullwidth equivalents', () => {
+    // 英文半角括号译文本地化为全角应判等（idx36/39 类）
+    const s1 = structureChecks('Call Emi (Begins her extended ending)', '给艾米打电话（开始她的加长版结局）');
+    expect(s1.find(c => c.name === 'special-char-runs')?.passed).toBe(true);
+    // 全角 ［］ 与半角 [] 等价
+    const s2 = structureChecks('select [item]', '选择［物品］');
+    expect(s2.find(c => c.name === 'special-char-runs')?.passed).toBe(true);
+    // 归一化后 run 长度仍须一致：全角 (( 不等于半角 (
+    const s3 = structureChecks('a(b', 'x（（y');
+    expect(s3.find(c => c.name === 'special-char-runs')?.passed).toBe(false);
+  });
+
   it('&/underscore words count equality', () => {
     // Equal counts should pass
     const s1 = structureChecks('&name _var', '&name2 _var2');

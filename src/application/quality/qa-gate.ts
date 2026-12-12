@@ -20,6 +20,15 @@ function normalizedLength(text: string): number {
 const SPECIAL_CHARS = '<>=!|&[]{}()';
 
 /**
+ * 全角等价符号 -> 半角归一映射（仅 SPECIAL_CHARS 对应字符）：
+ * 译文标点本地化（ ( -> （ 、 { -> ｛ 等）不应判为 run 不一致；归一后按半角原文比对。
+ */
+const WIDTH_EQUIVALENTS: Record<string, string> = {
+  '（': '(', '）': ')', '｛': '{', '｝': '}', '［': '[', '］': ']',
+  '＜': '<', '＞': '>', '＝': '=', '！': '!', '｜': '|', '＆': '&',
+};
+
+/**
  * 检查字符串中是否为特殊字符的连续运行。
  * 将最大的连续特殊字符运行计数为单个 token。
  * @param text 要检查的文本。
@@ -29,8 +38,9 @@ function getSpecialCharRuns(text: string): string[] {
   const runs: string[] = [];
   let currentRun = '';
   for (const ch of text) {
-    if (SPECIAL_CHARS.includes(ch)) {
-      currentRun += ch;
+    const normalizedCh = WIDTH_EQUIVALENTS[ch] ?? ch;
+    if (SPECIAL_CHARS.includes(normalizedCh)) {
+      currentRun += normalizedCh;
     } else {
       if (currentRun.length > 0) {
         runs.push(currentRun);
