@@ -5,11 +5,12 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, listLedgerByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
-import { deleteEntryVersion, insertEntryVersion } from '../../../infrastructure/storage/repositories/versions.js';
+import { deleteEntryVersion, insertEntryVersion, hasEntryVersions } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
+import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 
 export interface LedgerRouteDeps {
   app: FastifyInstance;
@@ -46,7 +47,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown } | null;
     try {
       if (body?.keepOriginal) {
-        // 保持原文：target=原文、通道 no-translation、ok=1，清重译标记并删除队列行（不再送翻译节点）
+        // 保持原文：target=原文、state=untranslatable、state_reason=keep_original，清重译标记并删除队列行（不再送翻译节点）
         const row = getLedgerSource(storage.db, taskId, Number(idx));
         if (!row) return { error: 'entry not found' };
         keepOriginalLedgerEntry(storage.db, taskId, Number(idx));
@@ -100,10 +101,21 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       if (!row) return { error: 'entry not found' };
       if (!text.trim()) return { error: 'text required' };
       const isOriginal = text === String(row.source ?? '');
-      applyLedgerTranslation(storage.db, taskId, Number(idx), String(isOriginal ? (row.source ?? '') : text), isOriginal ? 'no-translation' : (nodeId ?? 'manual'));
-      try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
+      // 判断是否为重译（有历史版本或前置 state 为 needs_retranslate/retranslated）
+      const priorRow = getLedgerState(storage.db, taskId, Number(idx));
+      const priorState = priorRow?.state != null ? String(priorRow.state) : '';
+      const isRetranslation = priorState === 'needs_retranslate' || priorState === 'retranslated';
+      const hasHistory = hasEntryVersions(storage.db, taskId, Number(idx));
+
+      if (isOriginal) {
+        applyLedgerTranslation(storage.db, taskId, Number(idx), String(row.source ?? ''), nodeId ?? 'manual', 'untranslatable', 'keep_original');
+        try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
         try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
-      if (!isOriginal) {
+      } else {
+        applyLedgerTranslation(storage.db, taskId, Number(idx), text, nodeId ?? 'manual', (isRetranslation || hasHistory) ? 'retranslated' : 'translated', null);
+        try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
+        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
+        // 写入新版本
         try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: text, nodeId: nodeId ?? 'manual', selected: 1, createdAt: Date.now() }); } catch {}
       }
       return { ok: true };

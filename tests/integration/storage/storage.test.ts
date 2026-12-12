@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { DatabaseSync } from 'node:sqlite';
 import { appendLedger, getLedger } from '../../../src/infrastructure/storage/ledger.js';
-import { enqueue, claimNext, markDone } from '../../../src/infrastructure/storage/queue.js';
+import { enqueue, claimNext, deleteQueueEntry } from '../../../src/infrastructure/storage/queue.js';
 import { saveCheckpoint, loadCheckpoint } from '../../../src/infrastructure/storage/checkpoint.js';
 import { listTasks, getTask, TASK_COLUMNS } from '../../../src/infrastructure/storage/repositories/tasks.js';
 import { listNodes } from '../../../src/infrastructure/storage/repositories/nodes.js';
@@ -15,7 +15,7 @@ describe('storage', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ts-'));
     const dbPath = join(dir, 't.sqlite');
     const s = createStorage(dbPath);
-    appendLedger(s.db, { taskId: 't1', idx: 0, sourceHash: 'h', target: 'hi', attempts: 1, ok: true });
+    appendLedger(s.db, { taskId: 't1', idx: 0, sourceHash: 'h', target: 'hi', attempts: 1, state: 'translated' });
     const g = getLedger(s.db, 't1', 0);
     expect(g?.target).toBe('hi');
     s.close();
@@ -30,7 +30,7 @@ describe('storage', () => {
     enqueue(s.db, 't1', 1, 'h1');
     const c = claimNext(s.db, 't1');
     expect(c?.idx).toBe(0);
-    markDone(s.db, 't1', 0);
+    deleteQueueEntry(s.db, 't1', 0);
     const c2 = claimNext(s.db, 't1');
     expect(c2?.idx).toBe(1);
     s.close();
@@ -122,7 +122,7 @@ describe('storage', () => {
     expect(l.target).toBe('hi');
     expect(l.idx).toBe(0);
     expect(l.task_id).toBe('');
-    for (const name of ['idx_nodes_priority', 'idx_audit_created', 'idx_artifacts_task', 'idx_artifacts_expires', 'idx_ledger_task_idx', 'idx_ledger_retranslate']) {
+    for (const name of ['idx_nodes_priority', 'idx_audit_created', 'idx_artifacts_task', 'idx_artifacts_expires', 'idx_ledger_task_idx', 'idx_ledger_task_state']) {
       const row = s.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(name) as { name?: unknown } | undefined;
       expect(row?.name, name).toBe(name);
     }

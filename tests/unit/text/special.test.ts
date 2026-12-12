@@ -1,17 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeText, classifyAdult, processSpecialText, isNoTranslationText } from '../../../src/domain/text/special.js';
+import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand } from '../../../src/domain/text/special.js';
 
 describe('special text', () => {
   it('normalizes NFC and removes zero-width', () => {
     const t = 'a\u200Bb';
     expect(normalizeText(t)).toBe('ab');
   });
-  it('classifies adult by keyword', () => {
-    expect(classifyAdult('hello porn world', ['porn'])).toBe(true);
-    expect(classifyAdult('hello world', ['porn'])).toBe(false);
-  });
   it('skips empty', () => {
-    const r = processSpecialText('   ', []);
+    const r = processSpecialText('   ');
     expect(r.skipped).toBe(true);
   });
 });
@@ -45,13 +41,59 @@ describe('isNoTranslationText patterns', () => {
 
 describe('processSpecialText no-translation skip', () => {
   it('skips pure numbers with reason no-translation', () => {
-    const r = processSpecialText('1,234', []);
+    const r = processSpecialText('1,234');
     expect(r.skipped).toBe(true);
     expect(r.reason).toBe('no-translation');
   });
 
   it('does not skip normal text', () => {
-    const r = processSpecialText('hello world', []);
+    const r = processSpecialText('hello world');
     expect(r.skipped).toBe(false);
+  });
+});
+
+describe('isPureCodeText', () => {
+  const included = [
+    '```js\nconst x = 1;\n```', // 围栏代码块
+    'const x = 1;', 'function foo() {}', 'return x;',
+    'if (x > 0) { go(); }', 'x => y', 'player.x = 1;',
+  ];
+  it.each(included)('includes %j', (t) => {
+    expect(isPureCodeText(t)).toBe(true);
+  });
+
+  const excluded = [
+    'return the sword', 'Please return the sword to me.',
+    'return to me', '{name} says hello',
+    'Hello world, this is a normal sentence.',
+  ];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isPureCodeText(t)).toBe(false);
+  });
+});
+
+describe('isPascalCaseCommand', () => {
+  const included = ['GoTo', 'PlaySE', 'ShowMessage', 'USEItem'];
+  it.each(included)('includes %j', (t) => {
+    expect(isPascalCaseCommand(t)).toBe(true);
+  });
+
+  const excluded = ['Hello', 'OK', 'USE_ITEM', 'hello', 'Ab1', 'Show Message', 'A1b'];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isPascalCaseCommand(t)).toBe(false);
+  });
+});
+
+describe('processSpecialText skip reasons', () => {
+  it('skips pure code with reason code', () => {
+    const r = processSpecialText('const x = 1;');
+    expect(r.skipped).toBe(true);
+    expect(r.reason).toBe('code');
+  });
+
+  it('skips PascalCase command with reason command', () => {
+    const r = processSpecialText('GoTo');
+    expect(r.skipped).toBe(true);
+    expect(r.reason).toBe('command');
   });
 });

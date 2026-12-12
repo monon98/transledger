@@ -11,11 +11,12 @@ import { createHash } from 'node:crypto';
 import { Scheduler } from '../../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../../application/scheduler/types.js';
 import { getGlossaryKindTarget, upsertGlossary, updateGlossaryTargetByTerm, updateGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
-import { markLedgerRetranslate, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertQueuePending, updateQueuePendingPreferred } from '../../../infrastructure/storage/repositories/queue.js';
 import { listAllTaskIds, setTaskStatusFrom } from '../../../infrastructure/storage/repositories/tasks.js';
 import { listEnabledNodeIds, listNodeSchedulerRows } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
+import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
@@ -79,6 +80,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const rows = listLedgerEntriesByTask(storage.db, tid);
       for (const r of rows) {
         if (r.source == null || !String(r.source).includes(term)) continue;
+        // 跳过 no_translation 状态的词条（确定性无需翻译，拒绝置重译）
+        if (r.state === 'no_translation') continue;
         // 标记需重译
         markLedgerRetranslate(storage.db, tid, Number(r.idx));
         // 重新入队（若未在队列）
@@ -211,7 +214,14 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
 
             for (let i = 0; i < targets.length; i += 500) {
               const batch = targets.slice(i, i + 500);
-              runInTransaction(() => { for (const r of batch) { markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx)); marked++; } });
+              runInTransaction(() => { for (const r of batch) { 
+                // 跳过 no_translation 状态的词条
+                const row = getLedgerState(storage.db, String(r.task_id), Number(r.idx));
+                if (row?.state !== 'no_translation') {
+                  markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx)); 
+                  marked++;
+                }
+              } });
               await yieldToLoop();
             }
             log.info({ term, marked }, 'async glossary retranslate marking done');
@@ -232,7 +242,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const rows = listLedgerForRetranslateAffected(storage.db, taskId);
       let n = 0;
       for (const r of rows) {
-        if (r.channel === 'no-translation') continue;
+        // 跳过 no_translation 状态（确定性无需翻译）
+        if (r.state === 'no_translation') continue;
         if (r.target && String(r.target).includes(term)) continue;
         if (r.source && String(r.source).includes(term)) {
           markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx));

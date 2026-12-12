@@ -1,15 +1,17 @@
 import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promises';
+import type { ClassifiedText, EntryTextContext } from '../../domain/text/rules.js';
 import type { CandidateTerm } from '../term/candidate-extractor.js';
 import type { IncrementalEntry } from '../incremental/matcher.js';
 import type { NormalizedCandidate } from '../term/term-normalizer.js';
 import { GlossaryRowSchema, EntryVersionRowSchema } from '../../domain/translation/api-schemas.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
-import { isRvpackerTemplate } from '../format/rvpacker-txt.js';
+import { isTxtTemplate } from '../format/txt.js';
+import { ENTRY_STATES } from '../../domain/translation/api-schemas.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
-type IncrementalOldRow = { source_hash?: unknown; target?: unknown; ok?: unknown; retranslate?: unknown; retranslated?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
+type IncrementalOldRow = { source_hash?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
 type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
 type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?: unknown };
 type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
@@ -29,14 +31,14 @@ export interface TaskImportServiceDeps {
   taskExists: (id: string) => boolean;
   IMPORT_ABORTED: symbol;
   throwIfImportAborted: (id: string) => void;
-  isNoTranslationText: (s: string) => boolean;
+  classifyEntryText: (s: string, ctx: EntryTextContext) => ClassifiedText;
   errMsg: (e: unknown) => string;
   rowCount: (v: unknown) => number;
   settleImport: (id: string) => void;
 }
 
 export const createTaskImportService = (deps: TaskImportServiceDeps) => {
-  const { storage, importDb, runInTransaction, yieldToLoop, broadcast, log, cancelledImports, IMPORT_BATCH, setImportCheckpoint, broadcastImportProgress, hashOfEntry, taskExists, IMPORT_ABORTED, throwIfImportAborted, isNoTranslationText, errMsg, rowCount, settleImport } = deps;
+  const { storage, importDb, runInTransaction, yieldToLoop, broadcast, log, cancelledImports, IMPORT_BATCH, setImportCheckpoint, broadcastImportProgress, hashOfEntry, taskExists, IMPORT_ABORTED, throwIfImportAborted, classifyEntryText, errMsg, rowCount, settleImport } = deps;
   const runTermExtraction = async (
     id: string,
     sources: string[],
@@ -158,7 +160,8 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
    * 后台导入一个已建任务：术语提取（分片让出事件循环、fetch 并发上限）→
    * 增量复用 → ledger/queue 分批事务写入 → 异步写 pending 文件。
    * 任意失败都会把任务置 failed 并 broadcast task-import-error，不再静默吞错
-   * （术语提取本身的局部失败沿用旧行为：仅记日志，不阻断导入）。
+   * （术语提取本身的局部失败沿用旧行为：仅记日志，不阻断导入；翻译仍可进行）。
+   * 导入中止信号（删除任务）必须向上穿透，不能被吞。
    */
   const runTaskImport = async (id: string, name: string, body: ImportBody): Promise<void> => {
     let total = 0;
@@ -228,18 +231,19 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       }
 
       // ---------- 增量复用（基于已有任务） ----------
-      let reusedRows: Array<{ idx: number; sourceHash: string; target?: string; retranslate?: number; retranslated?: number; nodeId?: string | null; attempts?: number; durationMs?: number; baseIdx?: number }> = [];
+      let reusedRows: Array<{ idx: number; sourceHash: string; target?: string; state?: string; stateReason?: string; nodeId?: string | null; attempts?: number; durationMs?: number; baseIdx?: number }> = [];
+      const reuseOldByHash = new Map<string, IncrementalOldRow>();
       let pendingWork = work;
       const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
       if (baseTaskId && work.length) {
         try {
-          const oldRows = importDb.prepare('SELECT idx, source_hash, target, ok, retranslate, retranslated, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as IncrementalOldRow[];
-          const oldEntries: IncrementalEntry[] = oldRows.map((r) => ({ idx: 0, source: '', sourceHash: String(r.source_hash ?? ''), ...(r.ok && r.target != null ? { target: String(r.target) } : {}), retranslate: Number(r.retranslate ?? 0), retranslated: Number(r.retranslated ?? 0) }));
+          const oldRows = importDb.prepare('SELECT idx, source_hash, target, state, state_reason, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as IncrementalOldRow[];
+          const oldEntries: IncrementalEntry[] = oldRows.map((r) => ({ idx: Number(r.idx ?? 0), source: '', sourceHash: String(r.source_hash ?? ''), ...(r.state && r.target != null ? { target: String(r.target) } : {}), ...(r.state != null ? { state: String(r.state) } : {}) }));
           const { matchIncremental } = await import('../../application/incremental/matcher.js');
           const res = matchIncremental(oldEntries, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })));
-          const oldByHash = new Map<string, IncrementalOldRow>();
+          const oldByHash = reuseOldByHash;
           for (const r of oldRows) { const h = String(r.source_hash ?? ''); if (!oldByHash.has(h)) oldByHash.set(h, r); }
-          reusedRows = res.reused.map((r) => { const o = oldByHash.get(r.sourceHash); return { idx: r.idx, sourceHash: r.sourceHash, ...(r.target ? { target: String(r.target) } : {}), retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0, nodeId: o?.node_id != null ? String(o.node_id) : null, attempts: Number(o?.attempts ?? 0), durationMs: Number(o?.duration_ms ?? 0), ...(o?.idx != null ? { baseIdx: Number(o.idx) } : {}) }; });
+          reusedRows = res.reused.map((r) => { const o = oldByHash.get(r.sourceHash); const rawPrior = o?.state != null ? String(o.state) : 'translated'; const priorState = (rawPrior === 'failed' || rawPrior === 'untranslated') ? 'untranslated' : rawPrior; const priorReason = priorState === 'untranslated' ? null : (o?.state_reason != null ? String(o.state_reason) : null); return { idx: r.idx, sourceHash: r.sourceHash, ...(priorState === 'untranslated' ? {} : (r.target ? { target: String(r.target) } : {})), state: priorState, ...(priorReason != null ? { stateReason: priorReason } : {}), nodeId: o?.node_id != null ? String(o.node_id) : null, attempts: Number(o?.attempts ?? 0), durationMs: Number(o?.duration_ms ?? 0), ...(o?.idx != null ? { baseIdx: Number(o.idx) } : {}) }; });
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
         } catch (e) {
@@ -251,21 +255,26 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       // ---------- ledger + queue 分批事务写入 ----------
       // 基于已翻译文本场景：已有 target 的词条直接写入台账，不入队
       const importedWork = pendingWork.filter((e) => !!e.target);
-      // 纯数字/编号：标记新增状态 no-translation（ledger.channel），target 置原文、ok=1——
-      // 导出（target && ok）原样带出、进度计完成、不入队、不消耗翻译节点，单独计数见 checkpoint/广播 noTranslation。
-      const noTranslationWork = pendingWork.filter((e) => !e.target && isNoTranslationText(e.source));
-      const noTranslationIdx = new Set(noTranslationWork.map((e) => e.idx));
-      const pendingEntries = pendingWork.filter((e) => !e.target && !noTranslationIdx.has(e.idx));
-      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string; ok: number; retranslate?: number; retranslated?: number; nodeId?: string | null; attempts?: number; durationMs?: number };
+      // 规则注册表命中的可跳过文本（纯数字/纯代码/大驼峰指令）：标记 no_translation（ledger.state），target 置原文——
+      // 导出（target && state≠failed/untranslated）原样带出、进度计完成、不入队、不消耗翻译节点，单独计数见 checkpoint/广播 noTranslation。
+      const entryCtx = (e: RawEntry): EntryTextContext => ({ format: typeof body?.format === 'string' ? body.format : undefined, inGame: (e as { inGame?: unknown }).inGame === true });
+      const skipWork = pendingWork.filter((e) => !e.target && classifyEntryText(e.source, entryCtx(e)).skipReason !== null);
+      const skipIdx = new Set(skipWork.map((e) => e.idx));
+      const pendingEntries = pendingWork.filter((e) => !e.target && !skipIdx.has(e.idx));
+      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string | null; state: string; stateReason?: string | null; nodeId?: string | null; attempts?: number; durationMs?: number };
       const rows: LedgerRow[] = [];
       const workByIdx = new Map(work.map((e) => [e.idx, e]));
-      for (const r of reusedRows) rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: workByIdx.get(r.idx)?.source ?? null, target: r.target ?? null, channel: 'reused', ok: 1, retranslate: r.retranslate ?? 0, retranslated: r.retranslated ?? 0, nodeId: r.nodeId ?? null, attempts: r.attempts ?? 0, durationMs: r.durationMs ?? 0 });
-      for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, channel: 'imported', ok: 1 });
-      for (const e of noTranslationWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), channel: 'no-translation', ok: 1 });
-      for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, channel: 'pending', ok: 0 });
+      for (const r of reusedRows) {
+        const priorState = r.state ?? 'translated';
+        const priorReason = r.stateReason ?? null;
+        rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: workByIdx.get(r.idx)?.source ?? null, target: r.target ?? null, channel: 'reused', state: priorState, stateReason: priorReason, nodeId: r.nodeId ?? null, attempts: r.attempts ?? 0, durationMs: r.durationMs ?? 0 });
+      }
+      for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, channel: 'imported', state: 'translated', stateReason: null });
+      for (const e of skipWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), channel: null, state: 'no_translation', stateReason: classifyEntryText(e.source, entryCtx(e)).skipReason });
+      for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, channel: null, state: 'untranslated', stateReason: null });
 
       broadcastImportProgress(id, 'ledger', 0, total);
-      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, created_at, retranslate, retranslated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, state, state_reason, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
       const queueStmt = importDb.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?,?,?,?,?,?,?)');
       const now = Date.now();
       for (let i = 0; i < rows.length; i += IMPORT_BATCH) {
@@ -273,8 +282,8 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         const batch = rows.slice(i, i + IMPORT_BATCH);
         runInTransaction(() => {
           for (const r of batch) {
-            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, r.nodeId ?? null, r.attempts ?? 0, r.ok, null, r.durationMs ?? 0, now, r.retranslate ?? 0, r.retranslated ?? 0);
-            if (r.channel === 'pending') queueStmt.run(id, r.idx, r.sourceHash, 'pending', null, 0, null);
+            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, r.nodeId ?? null, r.attempts ?? 0, r.state, r.stateReason ?? null, r.durationMs ?? 0, now);
+            if (r.state === 'untranslated' || r.state === 'needs_retranslate') queueStmt.run(id, r.idx, r.sourceHash, 'pending', null, 0, null);
           }
         });
         broadcastImportProgress(id, 'ledger', Math.min(i + IMPORT_BATCH, rows.length), total);
@@ -307,9 +316,25 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         }
         await yieldToLoop();
       }
-      // rvpacker-txt：模板随任务落盘（data/tasks/<id>.rvpacker.json），
-      // 导出 ?format=rvpacker-txt 时按模板逐行回填，注释行/空行/前置槽位原样保留
-      if (body?.format === 'rvpacker-txt' && isRvpackerTemplate(body.rvpackerTemplate)) {
+      // 复用分流落待译的条目：旧行 failed/untranslated 若保留旧 target，先存版本行再清（设计§3）
+      if (baseTaskId && reuseOldByHash.size && pendingEntries.length) {
+        try {
+          const orphanStmt = importDb.prepare('INSERT OR IGNORE INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)');
+          runInTransaction(() => {
+            for (const e of pendingEntries) {
+              const o = reuseOldByHash.get(e.sourceHash);
+              if (!o || o.target == null || String(o.target) === '') continue;
+              const os = o.state != null ? String(o.state) : '';
+              if (os !== 'failed' && os !== 'untranslated') continue;
+              orphanStmt.run(id, e.idx, String(o.target), o.node_id != null ? String(o.node_id) : null, 0, now);
+            }
+          });
+        } catch (err) { log.warn({ taskId: id, error: errMsg(err) }, 'preserving superseded base targets as versions failed'); }
+      }
+
+      // txt：模板随任务落盘（data/tasks/<id>.rvpacker.json），
+      // 导出 ?format=txt 时按模板逐行渲染，未匹配行原样保留（旧 format 值 rvpacker-txt 仍可读）
+      if ((body?.format === 'txt' || body?.format === 'rvpacker-txt') && isTxtTemplate(body.rvpackerTemplate)) {
         throwIfImportAborted(id);
         try {
           await mkdirAsync('data/tasks', { recursive: true });
@@ -322,9 +347,9 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       throwIfImportAborted(id);
 
       importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(pendingEntries.length === 0 ? 'done' : 'pending', Date.now(), id);
-      setImportCheckpoint(id, 'imported', { stage: 'done', done: total, total, terms: termCount, termSkipped, ...(termError ? { termsError: termError } : {}), reused: reusedRows.length, imported: importedWork.length, noTranslation: noTranslationWork.length, pending: pendingEntries.length });
-      log.info({ taskId: id, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: noTranslationWork.length, ...(termError ? { termError } : {}) }, 'task import done');
-      broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: noTranslationWork.length, ...(termError ? { termsError: termError } : {}) });
+      setImportCheckpoint(id, 'imported', { stage: 'done', done: total, total, terms: termCount, termSkipped, ...(termError ? { termsError: termError } : {}), reused: reusedRows.length, imported: importedWork.length, noTranslation: skipWork.length, pending: pendingEntries.length });
+      log.info({ taskId: id, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: skipWork.length, ...(termError ? { termError } : {}) }, 'task import done');
+      broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: skipWork.length, ...(termError ? { termsError: termError } : {}) });
       // 兼容旧前端：既有 task-created 监听在导入真正完成时才触发刷新
       broadcast({ type: 'task-created', id, name });
     } catch (e) {

@@ -12,7 +12,7 @@ import { join, resolve, sep, isAbsolute } from 'node:path';
 import type { CandidateTerm } from '../../application/term/candidate-extractor.js';
 import type { NormalizedCandidate } from '../../application/term/term-normalizer.js';
 import type { IncrementalEntry } from '../../application/incremental/matcher.js';
-import { isNoTranslationText } from '../../domain/text/special.js';
+import { classifyEntryText } from '../../domain/text/rules.js';
 import { createHash } from 'node:crypto';
 import { registerNodesRoutes } from './routes/nodes-routes.js';
 import { registerLedgerRoutes } from './routes/ledger-routes.js';
@@ -36,7 +36,7 @@ type SqlVal = string | number | bigint | null | Uint8Array;
 type NormalizedCandidateLike = { term: string; count: number; kind: string; normalizedKey: string };
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
 type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown };
-type IncrementalOldRow = { source_hash?: unknown; target?: unknown; ok?: unknown; retranslate?: unknown; retranslated?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
+type IncrementalOldRow = { source_hash?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
 type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
@@ -169,7 +169,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   const taskImportService = createTaskImportService({
     storage, importDb, runInTransaction, yieldToLoop, broadcast, log, cancelledImports, IMPORT_BATCH,
     setImportCheckpoint, broadcastImportProgress, hashOfEntry, taskExists, IMPORT_ABORTED, throwIfImportAborted,
-    isNoTranslationText, errMsg, rowCount, settleImport,
+    classifyEntryText, errMsg, rowCount, settleImport,
   });
   const runTermExtraction = taskImportService.runTermExtraction;
   const runTaskImport = taskImportService.runTaskImport;

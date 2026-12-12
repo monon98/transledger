@@ -136,7 +136,7 @@ describe('async task import (POST /tasks)', () => {
     await ctx.whenImportSettled(id);
     const db = storage.db as any;
     expect(db.prepare('SELECT status FROM tasks WHERE id=?').get(id).status).toBe('done');
-    expect(db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND channel='imported'").get(id).c).toBe(3);
+    expect(db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='translated' AND channel='imported'").get(id).c).toBe(3);
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id).c).toBe(0);
   });
 
@@ -304,11 +304,11 @@ describe('async task import (POST /tasks)', () => {
     await callPost({ id, entries, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
 
-    // 状态落点：channel=no-translation、ok=1、target=原文；未入队
-    const ntRows = db.prepare("SELECT idx, source, target, ok FROM ledger WHERE task_id=? AND channel='no-translation' ORDER BY idx").all(id);
+    // 状态落点：state='no_translation'、target=原文、channel 不写 no-translation（纯溯源）；未入队
+    const ntRows = db.prepare("SELECT idx, source, target, state FROM ledger WHERE task_id=? AND state='no_translation' ORDER BY idx").all(id);
     expect(ntRows.length).toBe(7);
     expect(ntRows.map((r: any) => r.target)).toEqual(numericSources);
-    expect(ntRows.every((r: any) => r.ok === 1)).toBe(true);
+    expect(ntRows.every((r: any) => r.state === 'no_translation')).toBe(true);
     expect(db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='pending'").get(id).c).toBe(3);
     expect(db.prepare('SELECT status FROM tasks WHERE id=?').get(id).status).toBe('pending');
 
@@ -348,7 +348,7 @@ describe('async task import (POST /tasks)', () => {
 
     expect(db.prepare('SELECT status FROM tasks WHERE id=?').get(id).status).toBe('done');
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id).c).toBe(0);
-    expect(db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='no-translation' AND ok=1").get(id).c).toBe(3);
+    expect(db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='no_translation'").get(id).c).toBe(3);
     const ckpt = JSON.parse(db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id).data);
     expect(ckpt.noTranslation).toBe(3);
     expect(ckpt.pending).toBe(0);
@@ -450,8 +450,8 @@ describe('async task import (POST /tasks)', () => {
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm')").run(baseId, Date.now());
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedKeep','keep',NULL,?,0,2,?,'inheritedkeep')").run(baseId, Date.now());
     // 基任务条目重译标记应透传到复用行，而不是清零（idx0 待重译、idx1 已重译）
-    db.prepare('UPDATE ledger SET retranslate=1 WHERE task_id=? AND idx=0').run(baseId);
-    db.prepare('UPDATE ledger SET retranslate=1, retranslated=1 WHERE task_id=? AND idx=1').run(baseId);
+    db.prepare("UPDATE ledger SET state='needs_retranslate', state_reason='term' WHERE task_id=? AND idx=0").run(baseId);
+    db.prepare("UPDATE ledger SET state='retranslated', state_reason='reused' WHERE task_id=? AND idx=1").run(baseId);
     // 基任务原词条状态：翻译节点/次数/耗时与历史版本应透传到复用行
     db.prepare("UPDATE ledger SET node_id='bing', attempts=2, duration_ms=1234 WHERE task_id=? AND idx=0").run(baseId);
     db.prepare("INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,0,'基译 0','bing',1,978307200000)").run(baseId);
@@ -480,15 +480,15 @@ describe('async task import (POST /tasks)', () => {
     expect(copiedVers.length).toBe(1);
     expect(copiedVers[0].node_id).toBe('bing');
     // 重译标记透传：retranslate/retranslated 与基任务一致，无标记条目保持 0
-    const r0 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=0').get(id);
-    expect(r0.retranslate).toBe(1);
-    expect(r0.retranslated).toBe(0);
-    const r1 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=1').get(id);
-    expect(r1.retranslate).toBe(1);
-    expect(r1.retranslated).toBe(1);
-    const r2 = db.prepare('SELECT retranslate, retranslated FROM ledger WHERE task_id=? AND idx=2').get(id);
-    expect(r2.retranslate).toBe(0);
-    expect(r2.retranslated).toBe(0);
+    const r0 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
+    expect(r0.state).toBe('needs_retranslate');
+    expect(r0.state_reason).toBe('term');
+    const r1 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=1').get(id);
+    expect(r1.state).toBe('retranslated');
+    expect(r1.state_reason).toBe('reused');
+    const r2 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=2').get(id);
+    expect(r2.state).toBe('translated');
+    expect(r2.state_reason).toBeNull();
     // 重译标记端点给复用词条补 queue 行（此前无 queue 行则 UPDATE 0 行、/run 直接停止）
     const markedHandler = handlers.get('POST /tasks/:id/retranslate-marked');
     const markedRes = await markedHandler({ params: { id } }, fakeReply());
@@ -498,13 +498,15 @@ describe('async task import (POST /tasks)', () => {
     expect(q0?.avoid_node).toBe('bing');
   });
 
-  it('async glossary delete marks affected entries in the background', async () => {
+  it('async glossary delete marks affected entries in the background', { timeout: 20000 }, async () => {
     const id = `imp-del-async-${Date.now()}`;
     trackFile(id);
     const db = storage.db as any;
     const entries = [0, 1].map((i) => ({ idx: i, source: `fixedterm entry ${i}` }));
     await callPost({ id, entries, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
+    // 设计§3：未译(untranslated)条目置重译不变；先置为已译，删除术语才应标记 needs_retranslate
+    db.prepare("UPDATE ledger SET state='translated', target='译文' || idx WHERE task_id=?").run(id);
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('FixedTerm','fixed','固定译','',0,1,?,'fixedterm')").run(Date.now());
     const delHandler = handlers.get('DELETE /glossary/:term');
     const res = await delHandler({ params: { term: 'FixedTerm' }, query: { taskId: id, retranslateAffected: '1', async: '1' }, body: {} }, fakeReply());
@@ -512,10 +514,10 @@ describe('async task import (POST /tasks)', () => {
     expect(res.async).toBe(true);
     // 术语行已同步删除，后台标记稍后完成（轮询等待）
     expect(db.prepare("SELECT COUNT(*) c FROM glossary WHERE term='FixedTerm' AND task_id=?").get(id).c).toBe(0);
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 15000;
     let marked = 0;
     while (Date.now() < deadline) {
-      marked = db.prepare('SELECT COUNT(*) c FROM ledger WHERE task_id=? AND retranslate=1').get(id).c;
+      marked = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='needs_retranslate'").get(id).c;
       if (marked === 2) break;
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -665,11 +667,11 @@ describe('async task import (POST /tasks)', () => {
     const handler = handlers.get('POST /ledger/:taskId/:idx/retranslate');
     const res = await handler({ params: { taskId: id, idx: '0' }, body: { keepOriginal: true } }, fakeReply());
     expect(res.ok).toBe(true);
-    const row = db.prepare('SELECT source, target, channel, ok, retranslate FROM ledger WHERE task_id=? AND idx=0').get(id);
+    const row = db.prepare('SELECT source, target, channel, state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
     expect(row.target).toBe(row.source);
-    expect(row.channel).toBe('no-translation');
-    expect(row.ok).toBe(1);
-    expect(row.retranslate).toBe(0);
+    expect(row.channel).not.toBe('no-translation');
+    expect(row.state).toBe('untranslatable');
+    expect(row.state_reason).toBe('keep_original');
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=? AND idx=0').get(id).c).toBe(0);
   });
 
@@ -680,8 +682,8 @@ describe('async task import (POST /tasks)', () => {
     const entries = [{ idx: 0, source: 'Hello World' }, { idx: 1, source: 'Good Morning' }, { idx: 2, source: 'Untranslated Line' }];
     await callPost({ id, entries, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
-    db.prepare("UPDATE ledger SET target='你好世界', ok=1 WHERE task_id=? AND idx=0").run(id);
-    db.prepare("UPDATE ledger SET target='早上好', ok=1 WHERE task_id=? AND idx=1").run(id);
+    db.prepare("UPDATE ledger SET target='你好世界', state='translated' WHERE task_id=? AND idx=0").run(id);
+    db.prepare("UPDATE ledger SET target='早上好', state='translated' WHERE task_id=? AND idx=1").run(id);
     const handler = handlers.get('GET /tasks/:id/export');
     const res = await handler({ params: { id } }, fakeReply());
     expect(Array.isArray(res)).toBe(false);

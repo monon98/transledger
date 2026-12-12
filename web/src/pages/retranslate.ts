@@ -20,8 +20,8 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
   const data = tid ? await api('/tasks/' + encodeURIComponent(String(tid)) + '/versions').catch(() => ({ entries: [] })) : { entries: [] };
   const entries = (Array.isArray(data.entries) ? data.entries : []).filter((e: Record<string, unknown>) => {
     const hasVersions = Array.isArray(e.versions) && e.versions.length >= 2;
-    const needs = !!e.retranslate && !e.retranslated;
-    const done = !!e.retranslated;
+    const needs = e.state === 'needs_retranslate';
+    const done = e.state === 'retranslated';
     return hasVersions || needs || done;
   });
   const tbody = document.getElementById('rtBody')!;
@@ -44,7 +44,7 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
            <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#fef2f2;padding:4px;border-radius:4px;">${esc(firstVer.target || '-')}</div>
            <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#f0fdf4;padding:4px;border-radius:4px;">${esc(latestVer.target || '-')}</div>
          </div></details>` : '';
-    const st = reviewStatusOf({ ok: !!e.currentTarget, target: e.currentTarget, retranslate: e.retranslate, retranslated: e.retranslated, failed: false, error: null });
+    const st = reviewStatusOf(e);
     const statusLabel = reviewStatusZh(st);
     tr.innerHTML = `<td>${esc(tid)}</td><td>${esc(e.idx)}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.source || '-')}</td><td style="max-width:180px;white-space:pre-wrap;">${esc(e.currentTarget || '-')} <span style="font-size:11px;color:#666;">(${esc(statusLabel)})</span></td><td style="max-width:320px;">${versionsHtml}${diffHtml}</td>
       <td>

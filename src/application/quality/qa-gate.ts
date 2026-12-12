@@ -7,45 +7,161 @@ export interface QACheck { name: string; passed: boolean; detail?: string; }
 
 /** 计算 CJK 归一化长度：CJK 字符按字计，拉丁部分按单词计。 */
 function normalizedLength(text: string): number {
-  const cjkMatches = text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g);
+  const cjkMatches = text.match(/[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]/g);
   const cjkCount = cjkMatches ? cjkMatches.length : 0;
-  const nonCjk = text.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, ' ');
-  const latinWords = nonCjk.trim().split(/\s+/).filter(Boolean).length;
+  const nonCjk = text.replace(/[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]/g, ' ');
+  const latinWords = nonCjk.trim().split(/\\s+/).filter(Boolean).length;
   return Math.max(1, cjkCount + latinWords);
 }
 
 /**
- * 结构检查：非空目标、占位符数量一致、长度比例合理（考虑 CJK）。
+ * 编程特殊字符集合：< > = ! | & [ ] { } ( )
+ */
+const SPECIAL_CHARS = '<>=!|&[]{}()';
+
+/**
+ * 检查字符串中是否为特殊字符的连续运行。
+ * 将最大的连续特殊字符运行计数为单个 token。
+ * @param text 要检查的文本。
+ * @returns 每个运行字符串的 multiset（排序后的运行字符串数组）。
+ */
+function getSpecialCharRuns(text: string): string[] {
+  const runs: string[] = [];
+  let currentRun = '';
+  for (const ch of text) {
+    if (SPECIAL_CHARS.includes(ch)) {
+      currentRun += ch;
+    } else {
+      if (currentRun.length > 0) {
+        runs.push(currentRun);
+        currentRun = '';
+      }
+    }
+  }
+  if (currentRun.length > 0) {
+    runs.push(currentRun);
+  }
+  return runs;
+}
+
+/**
+ * 结构检查：非空目标、占位符数量一致、长度比例合理（考虑 CJK）、
+ * 特殊字符运行计数以及 &/_ 开头单词计数。
+ * 编程特殊字符的最大连续运行计数为单个 token；运行字符串 multiset 必须精确匹配
+ * 源 vs 目标（[[ != [[[）。
+ * 单词首部的 & 或 _ 计数相等。
  * @param source 源文本。
  * @param target 目标文本。
  * @returns 检查项列表。
  */
 export function structureChecks(source: string, target: string): QACheck[] {
   const checks: QACheck[] = [];
+  // 非空目标检查
   checks.push({ name: 'non-empty-target', passed: target.trim().length > 0 });
   // 占位符保留：统计 {n} 形式 token 数量
-  const srcPlaceholders = (source.match(/\{[^}]*\}/g) ?? []).length;
-  const tgtPlaceholders = (target.match(/\{[^}]*\}/g) ?? []).length;
+  const srcPlaceholders = (source.match(/{[^}]*}/g) ?? []).length;
+  const tgtPlaceholders = (target.match(/{[^}]*}/g) ?? []).length;
   checks.push({ name: 'placeholder-count', passed: srcPlaceholders === tgtPlaceholders, detail: `${srcPlaceholders} vs ${tgtPlaceholders}` });
   // 长度比例合理性（CJK 归一化）
   const ratio = normalizedLength(target) / normalizedLength(source);
   checks.push({ name: 'length-ratio', passed: ratio > 0.15 && ratio < 8, detail: `${ratio.toFixed(2)}` });
+  // 特殊字符运行检查：最大连续运行计数为单个 token，运行字符串 multiset 严格相等
+  const srcRuns = getSpecialCharRuns(source).sort();
+  const tgtRuns = getSpecialCharRuns(target).sort();
+  checks.push({
+    name: 'special-char-runs',
+    passed: srcRuns.length === tgtRuns.length && srcRuns.every((s, i) => s === tgtRuns[i]),
+    detail: `${JSON.stringify(srcRuns)} vs ${JSON.stringify(tgtRuns)}`
+  });
+  // & 或 _ 开头单词计数相等
+  const srcAmpUnderscoreWords = source.match(/[&_][a-zA-Z0-9_]/g) ?? [];
+  const tgtAmpUnderscoreWords = target.match(/[&_][a-zA-Z0-9_]/g) ?? [];
+  checks.push({
+    name: '&/underscore-words',
+    passed: srcAmpUnderscoreWords.length === tgtAmpUnderscoreWords.length,
+    detail: `${JSON.stringify(srcAmpUnderscoreWords)} vs ${JSON.stringify(tgtAmpUnderscoreWords)}`
+  });
   return checks;
 }
 
 /**
- * 语义检查：是否已翻译、未翻译标记检测。
+ * 语义检查：是否已翻译、未翻译标记检测、固定翻译术语验证。
+ * 标记语义 INVERTED：固定翻译检测要求目标 CONTAINS 固定翻译文本
+ * 对于源中击中的固定术语（重命名为 contains-fixed-<term>）。
+ * 缺失标记行为已移除。
+ * 
+ * translated 检查：目标必须非空（空目标永远失败）AND target!==source，
+ * 除非源被 entirely 覆盖时 by keep/fixed 术语（fixed-term no-translation 案例）
+ * 其中 target===source 通过。
+ * 
  * @param source 源文本。
  * @param target 目标文本。
  * @param untranslatedMarkers 未翻译标记列表。
  * @returns 检查项列表。
  */
-export function semanticChecks(source: string, target: string, untranslatedMarkers: string[] = []): QACheck[] {
+/**
+ * 语义门禁选项（真实 glossary 来源，由 run-translation 喂入；勿在此硬编码术语）。
+ * rules 注册表管导入分流（skip/tag），qa-gate 管译后门禁，两层分工不重复判定。
+ */
+export interface SemanticCheckOptions {
+  /** fixed 术语 -> 译文中必须包含的子串列表（contains-fixed 检查依据）。 */
+  fixedTerms?: Record<string, string[]>;
+  /** keep+fixed 术语原文（全部覆盖判定依据，见 isSourceEntirelyFixedTerms）。 */
+  coverageTerms?: string[];
+}
+
+export function semanticChecks(source: string, target: string, untranslatedMarkers: string[] = [], opts: SemanticCheckOptions = {}): QACheck[] {
   const checks: QACheck[] = [];
-  // 未翻译检测：目标与源相同视为未翻译
-  checks.push({ name: 'translated', passed: target !== source });
+
+  // translated 检查：目标必须非空（空目标永远失败）AND target!==source，
+  // EXCEPT when source is entirely covered by real keep/fixed terms
+  // (fixed-term no-translation case) where target===source passes.
+  const coverageTerms = opts.coverageTerms ?? Object.keys(opts.fixedTerms ?? {});
+  const sourceIsEntirelyFixed = isSourceEntirelyFixedTerms(source, coverageTerms);
+  
+  // 空目标永远失败
+  const nonEmptyTarget = target.trim().length > 0;
+  checks.push({
+    name: 'translated',
+    passed: nonEmptyTarget && (target !== source || sourceIsEntirelyFixed),
+    detail: sourceIsEntirelyFixed ? 'source entirely fixed terms, target===source passes' : `${nonEmptyTarget ? 'non-empty' : 'empty target'} target===source? ${target === source}`
+  });
+  
+  // 未翻译标记检测
   for (const m of untranslatedMarkers) {
     checks.push({ name: `no-untranslated-${m}`, passed: !target.includes(m) });
   }
+  
+  // 固定翻译术语含有检查：目标必须 CONTAINS 固定翻译文本
+  // 仅对调用方喂入的真实 fixed 术语生成检查（在源中命中才查）
+  const fixedTermsInSource = Object.keys(opts.fixedTerms ?? {}).filter(term => source.includes(term));
+  for (const term of fixedTermsInSource) {
+    const substrings = (opts.fixedTerms ?? {})[term] ?? [];
+    const containsAll = substrings.every(sub => target.includes(sub));
+    checks.push({
+      name: `contains-fixed-${term}`,
+      passed: containsAll,
+      detail: `${substrings.join(', ')} all present in target? ${containsAll}`
+    });
+  }
+  
   return checks;
+}
+
+/**
+ * 判断源文本是否由真实 keep/fixed 术语全部覆盖（t8e）：剔除全部术语命中后
+ * 仅剩空白才算 entirely fixed。&/_ 前缀只是单词保留检查的对象（structureChecks
+ * 的 &/underscore-words），不得冒充固定术语覆盖——`&name _var` 原样回填在无
+ * 真实术语喂入时必须判 translated 失败。
+ * @param source 源文本。
+ * @param coverageTerms 调用方喂入的 keep+fixed 术语原文（可空）。
+ * @returns 如果源由 entirely 真实固定/keep 术语覆盖，则返回 true。
+ */
+function isSourceEntirelyFixedTerms(source: string, coverageTerms: string[] = []): boolean {
+  if (!source.trim() || !coverageTerms || coverageTerms.length === 0) return false;
+  let rest = source;
+  for (const term of coverageTerms.filter(Boolean).sort((a, b) => b.length - a.length)) {
+    rest = rest.split(term).join('');
+  }
+  return rest.trim().length === 0;
 }

@@ -75,7 +75,8 @@ export function checkTermGate(source: string, target: string, terms: TermEntry[]
     .sort((a, b) => b.term.length - a.term.length)
     .filter(t => {
       if (keepSet.has(t.term.toLowerCase())) return false;
-      if (!t.translation || t.translation === t.term) return false;
+      // t13 F3：translation===term 的 fixed 与 keep 同义，放行参与门禁（substring 即 term 本身），与 qa-gate contains-fixed 对齐
+      if (!t.translation) return false;
       return ![...fixedTerms].some(o => o !== t && o.term.length > t.term.length && o.term.includes(t.term) && containsTerm(source, o.term));
     });
   for (const t of activeFixed) {

@@ -3,7 +3,9 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
-import { LedgerRowSchema, type LedgerRow } from '../../domain/translation/api-schemas.js';
+import { LedgerRowSchema, type LedgerRow, ENTRY_STATES } from '../../domain/translation/api-schemas.js';
+
+export type EntryState = typeof ENTRY_STATES[number];
 
 /** 台账条目。 */
 export interface LedgerEntry {
@@ -15,12 +17,10 @@ export interface LedgerEntry {
   channel?: string | undefined;
   nodeId?: string | undefined;
   attempts: number;
-  ok: boolean;
   error?: string | undefined;
   durationMs?: number | undefined;
-  retranslate?: boolean | undefined;
-  retranslated?: boolean | undefined;
-  retranslateReason?: string | undefined;
+  state: EntryState;
+  stateReason?: string | undefined;
 }
 
 /**
@@ -29,14 +29,85 @@ export interface LedgerEntry {
  * @param e 台账条目。
  */
 export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
-  const stmt = db.prepare(`INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, ok, error, duration_ms, retranslate, retranslated, retranslate_reason, created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id, idx) DO UPDATE SET
+  const stmt = db.prepare(`INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, duration_ms, state, state_reason, created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id, idx) DO UPDATE SET
       target=excluded.target, channel=excluded.channel, node_id=excluded.node_id,
-      attempts=excluded.attempts, ok=excluded.ok, error=excluded.error,
-      duration_ms=excluded.duration_ms, retranslate=excluded.retranslate, retranslated=excluded.retranslated, retranslate_reason=excluded.retranslate_reason, created_at=excluded.created_at`);
+      attempts=excluded.attempts, error=excluded.error,
+      duration_ms=excluded.duration_ms, state=excluded.state, state_reason=excluded.state_reason, created_at=excluded.created_at`);
   stmt.run(e.taskId, e.idx, e.sourceHash, e.source ?? null, e.target ?? null, e.channel ?? null,
-    e.nodeId ?? null, e.attempts, e.ok ? 1 : 0, e.error ?? null,
-    e.durationMs ?? null, e.retranslate ? 1 : 0, e.retranslated ? 1 : 0, e.retranslateReason ?? null, Date.now());
+    e.nodeId ?? null, e.attempts, e.error ?? null,
+    e.durationMs ?? null, e.state, e.stateReason ?? null, Date.now());
+}
+
+/**
+ * 根据结算结果计算新的 state/stateReason（纯函数，集中维护转移逻辑）。
+ * @param prior 之前的 state（可为空，视为 untranslated）
+ * @param outcome 结算信号
+ * @returns { state, stateReason }
+ */
+/**
+ * 延迟决策记录（t8c/g）：结构失败先在批内换节点重试（全部节点耗尽才
+ * untranslatable/structure），不首败即终态——不同节点结构保真度差异大；
+ * 混合批中单条结构失败（同节点其余条目通过）不为它重译整批，按 t8d 门禁
+ * 失败直接 untranslatable/gate，靠手动重译（mark needs_retranslate 且避开
+ * 上次节点）恢复。entry_versions 无 source_hash 列，按
+ * (task,idx,source_hash) 的版本级去重需 v3 迁移，暂缓——现行采纳时只保留
+ * 最新版本（run-translation 采纳逻辑）兜底，译文与最新版本相同则不重复入册。
+ */
+export function resolveEntryState(
+  prior: EntryState | undefined,
+  outcome: {
+    ok: boolean;
+    isRetranslation: boolean;
+    hasHistoryVersions: boolean;
+    termGateOk: boolean;
+    qaStructureFailed: boolean;
+    qaStructureExhausted: boolean;
+    qaSemanticFailed: boolean;
+    keepOriginalHit: boolean;
+    failureType?: string | undefined;
+    /** 整批/节点运输错误（t8b）：不结算，调用方回队列 pending 换节点重试。 */
+    transportFailed?: boolean | undefined;
+  }
+): { state: EntryState; stateReason?: string; requeue?: boolean } {
+  const priorState = prior ?? 'untranslated';
+
+  // 0. 批量运输/节点错误：不写 failed/untranslatable，整条回队列等待换节点/代理重试
+  if (outcome.transportFailed) {
+    return { state: priorState, requeue: true };
+  }
+
+  // 1. 保留原文自动判定命中（keep 术语版本核对保留，适用时才命中）
+  if (outcome.keepOriginalHit) {
+    return { state: 'untranslatable', stateReason: 'keep_original' };
+  }
+
+  // 2. 结构检查未过且全部节点耗尽（批内已逐节点重试过）
+  if (outcome.ok && outcome.qaStructureFailed && outcome.qaStructureExhausted) {
+    return { state: 'untranslatable', stateReason: 'structure' };
+  }
+
+  // 3. 节点 ok 但术语/QA 门禁未过（含空译文必失败、混合批中单条结构失败）：
+  //    结算 untranslatable（target=源文由调用方写入），支持手动重译恢复
+  if (outcome.ok && (!outcome.termGateOk || outcome.qaSemanticFailed || outcome.qaStructureFailed)) {
+    return { state: 'untranslatable', stateReason: 'gate' };
+  }
+
+  // 4. 成功且可采纳（重译采纳 -> retranslated 标记）
+  if (outcome.ok) {
+    if (outcome.isRetranslation || outcome.hasHistoryVersions) {
+      return { state: 'retranslated' };
+    }
+    return { state: 'translated' };
+  }
+
+  // 5. 节点失败（兜底；正常运输失败路径已在第 0 步拦截回队列）
+  if (outcome.failureType) {
+    return { state: 'failed', stateReason: outcome.failureType };
+  }
+
+  // 6. 其余保持前置 state
+  return { state: priorState };
 }
 
 /**
@@ -50,8 +121,8 @@ export function getLedger(db: DatabaseSync, taskId: string, idx: number): Ledger
   const row = LedgerRowSchema.nullable().parse(db.prepare('SELECT * FROM ledger WHERE task_id=? AND idx=?').get(taskId, idx));
   if (!row) return undefined;
   return { taskId: row.task_id, idx: row.idx, sourceHash: row.source_hash, source: row.source ?? undefined,
-    target: row.target ?? undefined, channel: row.channel ?? undefined, nodeId: row.node_id ?? undefined, attempts: row.attempts, ok: row.ok,
-    error: row.error ?? undefined, durationMs: row.duration_ms ?? undefined, retranslate: row.retranslate, retranslated: row.retranslated, retranslateReason: row.retranslate_reason ?? undefined };
+    target: row.target ?? undefined, channel: row.channel ?? undefined, nodeId: row.node_id ?? undefined, attempts: row.attempts,
+    error: row.error ?? undefined, durationMs: row.duration_ms ?? undefined, state: row.state, stateReason: row.state_reason ?? undefined };
 }
 
 /**
@@ -63,6 +134,6 @@ export function getLedger(db: DatabaseSync, taskId: string, idx: number): Ledger
 export function listLedger(db: DatabaseSync, taskId: string): LedgerEntry[] {
   const rows = LedgerRowSchema.array().parse(db.prepare('SELECT * FROM ledger WHERE task_id=?').all(taskId));
   return rows.map(r => ({ taskId: r.task_id, idx: r.idx, sourceHash: r.source_hash, source: r.source ?? undefined,
-    target: r.target ?? undefined, channel: r.channel ?? undefined, nodeId: r.node_id ?? undefined, attempts: r.attempts, ok: r.ok,
-    error: r.error ?? undefined, durationMs: r.duration_ms ?? undefined, retranslate: r.retranslate, retranslated: r.retranslated, retranslateReason: r.retranslate_reason ?? undefined }));
+    target: r.target ?? undefined, channel: r.channel ?? undefined, nodeId: r.node_id ?? undefined, attempts: r.attempts,
+    error: r.error ?? undefined, durationMs: r.duration_ms ?? undefined, state: r.state, stateReason: r.state_reason ?? undefined }));
 }

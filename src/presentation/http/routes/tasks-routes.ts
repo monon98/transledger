@@ -3,13 +3,14 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask } from '../../../infrastructure/storage/repositories/tasks.js';
-import { countLedgerByTask, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, countLedgerRetranslateTotalByTask, countLedgerRetranslatedByTask, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listRetranslateMarked, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
-import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, getEntryVersionById, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
-import { countQueueByTask, resetFailedQueue, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, updateQueuePendingAvoid, deleteQueueByTask } from '../../../infrastructure/storage/repositories/queue.js';
+import { countLedgerByTask, countLedgerByState, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, countLedgerRetranslateTotalByTask, countLedgerRetranslatedByTask, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
+import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
+import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositories/glossary.js';
-import { isRvpackerTemplate, renderRvpackerFromEntries, renderRvpackerTxt } from '../../../application/format/rvpacker-txt.js';
+import { isTxtTemplate, renderTxt, renderTxtFromEntries } from '../../../application/format/txt.js';
+import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type Row = Record<string, unknown>;
@@ -45,20 +46,26 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return tasks.map((t) => {
         const total = countLedgerByTask(storage.db, t.id);
         const done = countLedgerDoneByTask(storage.db, t.id);
-        const noTranslation = countLedgerByChannel(storage.db, t.id, 'no-translation');
+        const noTranslation = countLedgerByState(storage.db, t.id, 'no_translation');
         const retranslateTotal = countLedgerRetranslateTotalByTask(storage.db, t.id);
         const retranslateDone = countLedgerRetranslatedByTask(storage.db, t.id);
+        // 统一用 stateCounts 返回
+        const stateCounts: Record<string, number> = {};
+        for (const s of ENTRY_STATES) {
+          stateCounts[s] = countLedgerByState(storage.db, t.id, s);
+        }
         const st = runStats.get(t.id);
-        return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation, retranslateTotal, retranslateDone, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
+        return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation, retranslateTotal, retranslateDone, stateCounts, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
       });
     });
 
     // 导出格式：{原文: 译文} 映射对象（按 idx 顺序构建，同原文后写覆盖先写；无原文的行跳过）
-    type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; ok?: unknown };
+    type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; state?: unknown; channel?: unknown };
     const buildExportMap = (rows: ExportRow[]): Record<string, string> => {
       const map: Record<string, string> = {};
       for (const r of rows) {
-        if (!r.source || !r.target || !r.ok) continue;
+        if (!r.source || !r.target || r.state === 'untranslated' || r.state === 'failed') continue;
+        // no_translation 和 untranslatable 也导出（target=原文）
         map[String(r.source)] = String(r.target);
       }
       return map;
@@ -77,12 +84,14 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         } catch {}
         return fallback;
       };
-      // rvpacker-txt 导出（?format=rvpacker-txt）：有导入模板则按模板逐行回填最后一槽
-      // （注释行/空行/IN-GAME 前缀/前置槽位原样保留）；无模板则按 idx 从台账渲染原文<#>译文
-      if ((req.query as { format?: unknown } | undefined)?.format === 'rvpacker-txt') {
+      // txt 导出（?format=txt，旧值 rvpacker-txt 仍可读）：按存储结构分发——
+      // 有导入模板则按模板逐行渲染（raw 行原样、词条行保留原文首段+台账译文，
+      // 分隔符取模板 separator 即 txt-|||.txt-<#>)；无模板则按 idx 从台账渲染原文<#>译文
+      const exportFormat = (req.query as { format?: unknown } | undefined)?.format;
+      if (exportFormat === 'txt' || exportFormat === 'rvpacker-txt') {
         const targets = new Map<number, string>();
         for (const r of rows) {
-          if (!r.target || !r.ok || r.channel === 'no-translation') continue;
+          if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
           targets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''))));
         }
         let text: string | null = null;
@@ -90,10 +99,10 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           const fsPromises = await import('node:fs/promises');
           const raw = await fsPromises.readFile(`data/tasks/${id}.rvpacker.json`, 'utf-8');
           const parsed: unknown = JSON.parse(raw);
-          if (isRvpackerTemplate(parsed)) text = renderRvpackerTxt(parsed, targets);
+          if (isTxtTemplate(parsed)) text = renderTxt(parsed, targets);
         } catch {}
         if (text === null) {
-          text = renderRvpackerFromEntries(rows.filter((r) => r.source && r.ok).map((r) => ({ idx: Number(r.idx ?? 0), source: String(r.source ?? ''), target: targets.get(Number(r.idx ?? 0)) ?? '' })));
+          text = renderTxtFromEntries(rows.filter((r) => r.source && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ idx: Number(r.idx ?? 0), source: String(r.source ?? ''), target: targets.get(Number(r.idx ?? 0)) ?? '' })));
         }
         try {
           const fsPromises = await import('node:fs/promises');
@@ -110,7 +119,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
         return reply.type('text/plain; charset=utf-8').send(text);
       }
-      const exported = buildExportMap(rows.filter((r) => r.target && r.ok).map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? '')) })));
+      const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? '')) })));
       try {
         const fsPromises = await import('node:fs/promises');
         await fsPromises.mkdir('data/output', { recursive: true });
@@ -144,9 +153,14 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         if (c > 0) total = c;
       } catch {}
       let noTranslation = 0;
-      try { noTranslation = countLedgerByChannel(storage.db, id, 'no-translation'); } catch {}
+      try { noTranslation = countLedgerByState(storage.db, id, 'no_translation'); } catch {}
       const st = runStats.get(id);
-      return { stage, data, done, total, noTranslation, terms: getTermAnalysisState(id), ...(st ? { runStats: st } : {}) };
+      // stateCounts
+      const stateCounts: Record<string, number> = {};
+      for (const s of ENTRY_STATES) {
+        stateCounts[s] = countLedgerByState(storage.db, id, s);
+      }
+      return { stage, data, done, total, noTranslation, stateCounts, terms: getTermAnalysisState(id), ...(st ? { runStats: st } : {}) };
     });
 
     app.post('/tasks/:id/retry-failed', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
@@ -156,18 +170,25 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       if (!cur) return { ok: false, error: 'not found' };
       if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
       // 重置失败队列条目为 pending，并删除其失败台账，以便重新翻译
-      resetFailedQueue(storage.db, id);
-      const failedIdx = listPendingQueueIdx(storage.db, id);
-      for (const r of failedIdx) {
+      // 改为：读取 ledger state='failed' 的行，重置为 untranslated 并入队
+      const failedRows = listFailedLedgerRows(storage.db, id);
+      for (const r of failedRows) {
         try {
-          const lr = getLedgerTargetNode(storage.db, id, r.idx);
-          if (lr?.target) insertEntryVersion(storage.db, { taskId: id, idx: r.idx, target: String(lr.target), nodeId: lr.node_id != null ? String(lr.node_id) : null, selected: 0, createdAt: Date.now() });
+          if (r.target) {
+            insertEntryVersion(storage.db, { taskId: id, idx: r.idx, target: String(r.target), nodeId: null, selected: 0, createdAt: Date.now() });
+          }
         } catch {}
-        try { resetLedgerTargetForRetry(storage.db, id, r.idx); } catch {}
+        // 重置 ledger 为 untranslated（旧译文已落版本行）
+        resetLedgerTargetForRetry(storage.db, id, r.idx);
+        // 入队
+        insertQueuePending(storage.db, { taskId: id, idx: r.idx, sourceHash: String(r.source_hash ?? ''), preferredNode: null, priority: 0 });
       }
+      // 清理旧库残留的 failed 队列行（新模型 queue 只用 pending/claimed）
+      try { deleteQueueByStatus(storage.db, id, 'failed'); } catch {}
+      try { deleteQueueByStatus(storage.db, id, 'done'); } catch {}
       setTaskStatus(storage.db, id, 'pending', Date.now());
       broadcast({ type: 'task-retry', id });
-      return { ok: true };
+      return { ok: true, count: failedRows.length };
     });
 
     app.post('/tasks/:id/retranslate-marked', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { managed: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
@@ -185,7 +206,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         // 复用/导入已译词条从未入队，先补 queue 行（否则 UPDATE 影响0行、/run 无 pending 可领直接停止）
         try { insertQueueOrIgnoreForRetranslate(storage.db, { taskId: id, idx: r.idx, sourceHash: String(r.source_hash ?? ''), avoidNode: r.node_id != null ? String(r.node_id) : null }); } catch {}
          updateQueuePendingAvoid(storage.db, { taskId: id, idx: r.idx, avoidNode: r.node_id != null ? String(r.node_id) : null });
-        // 保留原译文，仅重置重译标记；新译文成功后由 run loop 覆盖
+        // 置需重译状态
         try { markLedgerRetranslate(storage.db, id, r.idx); } catch {}
       }
       setTaskStatus(storage.db, id, 'pending', Date.now());
@@ -213,8 +234,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           idx: r.idx,
           source: r.source,
           currentTarget: r.target,
-          retranslate: !!r.retranslate,
-          retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v) => !!v.selected),
+          state: r.state,
           versions: vs,
           selectedVersionId: selected ? selected.id : null,
           selectedTarget: selected ? selected.target : r.target,
@@ -222,7 +242,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       });
       // 重译词条管理：展示已有重译版本（>=2）或已完成/标记需重译的词条，避免重译完成后消失
       if (managed) {
-        entries = entries.filter((e) => (Array.isArray(e.versions) && e.versions.length >= 2) || e.retranslated || e.retranslate);
+        entries = entries.filter((e) => (Array.isArray(e.versions) && e.versions.length >= 2) || e.state === 'retranslated' || e.state === 'needs_retranslate');
       }
       return { entries };
     });
@@ -251,13 +271,12 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             idx: r.idx,
             source: r.source,
             currentTarget: r.target,
-            retranslate: !!r.retranslate,
-            retranslated: (!!r.retranslated || vs.length >= 2) && !vs.some((v) => !!v.selected),
+            state: r.state,
             versionCount: vs.length,
             versions: vs,
           };
         })
-        .filter((e) => e.versionCount >= 2 || e.retranslated || e.retranslate);
+        .filter((e) => e.versionCount >= 2 || e.state === 'retranslated' || e.state === 'needs_retranslate');
       return { entries };
     });
 
@@ -266,8 +285,13 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const { id, versionId } = req.params;
       const v = getEntryVersionById(storage.db, Number(versionId), id);
       if (!v) return { ok: false, error: 'version not found' };
-      // 替换当前译文为选中版本，并去掉需重译标识；保留已重译标记
-      applySelectedVersionToLedger(storage.db, id, v.idx, v.target != null ? String(v.target) : null);
+      // 状态事件：版本数>=2 或前置 needs_retranslate/retranslated -> retranslated，否则 translated；选版本后删队列行防再领取
+      const versionCount = countEntryVersions(storage.db, id, v.idx);
+      const priorRow = listLedgerVersionRows(storage.db, id).find((r) => r.idx === v.idx);
+      const priorState = priorRow?.state != null ? String(priorRow.state) : '';
+      const newState = (versionCount >= 2 || priorState === 'needs_retranslate' || priorState === 'retranslated') ? 'retranslated' : 'translated';
+      applySelectedVersionToLedger(storage.db, id, v.idx, v.target != null ? String(v.target) : null, newState as typeof ENTRY_STATES[number]);
+      try { deleteQueueEntry(storage.db, id, v.idx); } catch {}
       // 清除同 idx 其他版本的 selected，设置当前为 selected
       clearSelectedByIdx(storage.db, id, v.idx);
       selectEntryVersionById(storage.db, Number(versionId));
@@ -322,7 +346,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         } catch {}
         return fallback;
       };
-      const exported = buildExportMap(rows.filter((r) => r.target && r.ok).map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
+      const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
       try {
         const fsPromises = await import('node:fs/promises');
         await fsPromises.mkdir('data/output', { recursive: true });
@@ -355,4 +379,4 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         return { ok: true };
       });
     }
-};
+  };

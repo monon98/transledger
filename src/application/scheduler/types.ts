@@ -9,14 +9,15 @@ export type NodeCapability = { batch: boolean; maxChars: number; adult: boolean;
 export interface SchedulableNode extends NodeCapability { id: string; }
 
 /** 条目类型（调度维度）。 */
-export type EntryKind = 'plain' | 'adult' | 'code' | 'keep';
+export type EntryKind = 'plain' | 'code' | 'keep';
 
 /** 调度条目。 */
 export interface ScheduleItem { idx: number; kind: EntryKind; text: string; }
 
 /** 调度器配置。 */
 export interface SchedulerConfig {
-  cooldownMs: number;          // 30000
+  cooldownMs: number;          // 30000（节点级冷却）
+  pairCooldownMs: number;      // 60000（proxy+node 组合限流冷却）
   maxCharsTargetRatio: number; // 0.8
   qbs: number;                 // 1
 }
@@ -24,6 +25,7 @@ export interface SchedulerConfig {
 /** 默认调度器配置。 */
 export const DEFAULT_SCHEDULER_CONFIG: SchedulerConfig = {
   cooldownMs: 30000,
+  pairCooldownMs: 60000,
   maxCharsTargetRatio: 0.8,
   qbs: 1,
 };

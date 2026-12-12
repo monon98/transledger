@@ -16,6 +16,17 @@ export function insertEntryVersion(db: DatabaseSync, v: { taskId: string; idx: n
     .run(v.taskId, v.idx, v.target, v.nodeId, v.selected, v.createdAt);
 }
 
+export function hasEntryVersions(db: DatabaseSync, taskId: string, idx: number): boolean {
+  const row = cachedGet<{ c?: unknown }>(db, 'SELECT 1 AS c FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1', taskId, idx);
+  return row !== undefined;
+}
+
+export function countEntryVersions(db: DatabaseSync, taskId: string, idx: number): number {
+  const row = cachedGet<{ c?: unknown }>(db, 'SELECT COUNT(*) AS c FROM entry_versions WHERE task_id=? AND idx=?', taskId, idx);
+  const v = row?.c;
+  return (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
+}
+
 export function getSelectedVersionTarget(db: DatabaseSync, taskId: string, idx: number): unknown {
   const row = cachedGet<{ target?: unknown }>(db, 'SELECT target FROM entry_versions WHERE task_id=? AND idx=? AND selected=1 ORDER BY created_at DESC LIMIT 1', taskId, idx);
   return row?.target;

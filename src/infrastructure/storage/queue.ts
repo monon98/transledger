@@ -5,8 +5,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedGet } from './statement-cache.js';
 
-/** 队列状态。 */
-export type QueueStatus = 'pending' | 'claimed' | 'done' | 'failed';
+/** 队列状态（收窄为纯调度：pending/claimed）。 */
+export type QueueStatus = 'pending' | 'claimed';
 
 /**
  * 入队条目（忽略重复）。
@@ -59,22 +59,37 @@ export function claimNext(db: DatabaseSync, taskId: string): { idx: number; sour
 }
 
 /**
- * 标记条目完成。
+ * 删除队列条目（终态：成功/失败/不可译均删除队列行，结果记入 ledger.state）。
  * @param db SQLite 数据库。
  * @param taskId 任务 id。
  * @param idx 条目索引。
  */
-export function markDone(db: DatabaseSync, taskId: string, idx: number): void {
-  db.prepare("UPDATE queue SET status='done' WHERE task_id=? AND idx=?").run(taskId, idx);
+export function deleteQueueEntry(db: DatabaseSync, taskId: string, idx: number): void {
+  db.prepare("DELETE FROM queue WHERE task_id=? AND idx=?").run(taskId, idx);
 }
 
 /**
- * 标记条目失败并记录失败源。
+ * 将已领取（claimed）条目释放回 pending（t8b 批量运输失败整批回队列，
+ * 换翻译节点/代理后下一轮认领重试；结算不写 ledger 终态）。
+ */
+export function releaseQueueEntry(db: DatabaseSync, taskId: string, idx: number): void {
+  db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND idx=? AND status='claimed'").run(taskId, idx);
+}
+
+/**
+ * 将 claimed 残留回滚为 pending（崩溃恢复）。
  * @param db SQLite 数据库。
  * @param taskId 任务 id。
- * @param idx 条目索引。
- * @param failedSource 失败源节点 id。
  */
-export function markFailed(db: DatabaseSync, taskId: string, idx: number, failedSource: string): void {
-  db.prepare("UPDATE queue SET status='failed', failed_source=? WHERE task_id=? AND idx=?").run(failedSource, taskId, idx);
+export function resetClaimedToPending(db: DatabaseSync, taskId: string): void {
+  db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(taskId);
+}
+
+/**
+ * 按任务删除全部队列行。
+ * @param db SQLite 数据库。
+ * @param taskId 任务 id。
+ */
+export function deleteQueueByTask(db: DatabaseSync, taskId: string): void {
+  db.prepare('DELETE FROM queue WHERE task_id=?').run(taskId);
 }

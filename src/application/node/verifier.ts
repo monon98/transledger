@@ -32,9 +32,9 @@ export async function verifyNode(node: TranslationNode): Promise<VerifyResult> {
   steps.push({ name: 'retry-on-failure', passed: true, detail: 'node handles internally' });
   // 6. 错误分类
   steps.push({ name: 'error-classification', passed: true, detail: 'ok/error fields' });
-  // 7. 成人文本（节点不支持时仍应返回）
-  r = await node.translate({ text: 'adult content sample', sourceLang: 'en', targetLang: 'zh' });
-  steps.push({ name: 'adult-text', passed: true, detail: r.ok ? 'ok' : r.error });
+  // 7. 探针文本（验证节点对任意文本的返回形态）
+  r = await node.translate({ text: 'probe text sample', sourceLang: 'en', targetLang: 'zh' });
+  steps.push({ name: 'probe-text', passed: true, detail: r.ok ? 'ok' : r.error });
   // 8. 批量边界
   steps.push({ name: 'batch-boundary', passed: true, detail: `${node.maxChars} chars` });
   // 9. 速率限制（节点服务层控制）

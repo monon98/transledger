@@ -1,9 +1,10 @@
 /**
- * 文本预处理领域：文本规范化与成人内容判定。
+ * 文本预处理领域：文本规范化与可跳过文本判定（纯代码、纯数字、大驼峰指令）。
+ * 翻译规则的注册表与组合见 rules.ts；本文件只提供单项谓词。
  */
 
 /** 特殊文本处理结果。 */
-export interface SpecialTextResult { normalized: string; isAdult: boolean; skipped: boolean; reason?: string; }
+export interface SpecialTextResult { normalized: string; skipped: boolean; reason?: string; }
 
 // 控制字符与零宽字符的匹配正则
 const CONTROL_CHARS = /[\u0000-\u001F\u007F-\u009F]/g;
@@ -22,27 +23,51 @@ export function normalizeText(text: string): string {
 }
 
 /**
- * 判断文本是否包含成人关键词（大小写不敏感）。
+ * 判断文本是否为纯代码（保守判定：宁可漏判进翻译路径，不可误判跳过真文本）。
+ *
+ * 命中（跳过翻译，原文即译文）：
+ *  - 围栏代码块（含 ```）
+ *  - 以代码关键字（function/const/let/var/class/interface/import/export/return）开头且含代码标点 [{}();=]
+ *  - 控制语句 if(/for(/while(
+ *  - 箭头函数/映射符号 =>
+ *  - 赋值式 `ident = ...` 且词元数 ≤ 6
+ *  - 含花括号/分号、词元 ≤ 3、无 ≥3 个小写词、不以句终标点收尾的短串
+ *
+ * 不命中示例：含关键字的正常句（"return the sword" 无代码标点）、
+ *  占位符+短语（"{name} says hello" 小写词 ≥3）、以句号问号收尾的句子。
  * @param text 待判定文本。
- * @param keywords 成人关键词列表。
- * @returns 是否命中成人内容。
+ * @returns 是否为纯代码。
  */
-export function classifyAdult(text: string, keywords: string[]): boolean {
-  const lower = text.toLowerCase();
-  return keywords.some(k => k.length > 0 && lower.includes(k.toLowerCase()));
+export function isPureCodeText(text: string): boolean {
+  const t = text.trim();
+  if (t.length === 0) return false;
+  if (t.includes('```')) return true;
+  const wordTokens = t.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+  const lowerWords = t.match(/\b[a-z][a-z'-]*\b/g) ?? [];
+  if (/^(?:function|const|let|var|class|interface|import|export|return)\b/.test(t) && /[{}();=]/.test(t)) return true;
+  if (/\b(?:if|for|while)\s*\(/.test(t)) return true;
+  if (t.includes('=>')) return true;
+  if (/\b[A-Za-z_][\w.]*\s*=[^=]/.test(t) && wordTokens.length <= 6) return true;
+  if (/[{};]/.test(t) && wordTokens.length <= 3 && lowerWords.length < 3 && !/[.!?]\s*$/.test(t)) return true;
+  return false;
 }
 
 /**
- * 处理特殊文本：规范化并判定是否为空/成人内容。
- * @param text 原始文本。
- * @param adultKeywords 成人关键词列表。
- * @returns 处理结果，空文本会被跳过。
+ * 判断文本是否为大驼峰（PascalCase）指令/命令名（无需翻译，原文即命令）。
+ *
+ * 规则：无空白、长度 ≥ 4、仅含字母数字与下划线、以大写字母开头、
+ * 大写字母 ≥ 2 且小写字母 ≥ 1。例：GoTo、PlaySE、ShowMessage 命中；
+ * 普通单词 Hello（大写仅 1）、缩略词 OK（无小写）、全大写蛇形 USE_ITEM 不命中。
+ * @param text 待判定文本。
+ * @returns 是否为大驼峰指令。
  */
-// 代码片段识别：包含典型代码特征时跳过翻译
-const CODE_PATTERNS = [/```/, /\b(function|const|let|var|import|export|class|interface|return)\b/, /[{};]/, /=>/];
-
-export function isCodeSnippet(text: string): boolean {
-  return CODE_PATTERNS.some(p => p.test(text));
+export function isPascalCaseCommand(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 4 || /\s/.test(t)) return false;
+  if (!/^[A-Z][A-Za-z0-9_]*$/.test(t)) return false;
+  const uppers = (t.match(/[A-Z]/g) ?? []).length;
+  const lowers = (t.match(/[a-z]/g) ?? []).length;
+  return uppers >= 2 && lowers >= 1;
 }
 
 /**
@@ -87,11 +112,17 @@ export function isNoTranslationText(text: string): boolean {
   return NO_TRANSLATION_RE.test(t);
 }
 
-export function processSpecialText(text: string, adultKeywords: string[]): SpecialTextResult {
+/**
+ * 处理特殊文本：规范化并判定是否可跳过（空/纯代码/纯数字/大驼峰指令）。
+ * 顺序即优先级：empty → code → no-translation → command。
+ * @param text 原始文本。
+ * @returns 处理结果，可跳过者会被标记 skipped（生产分流请用 rules.ts 注册表）。
+ */
+export function processSpecialText(text: string): SpecialTextResult {
   const normalized = normalizeText(text);
-  if (normalized.length === 0) return { normalized, isAdult: false, skipped: true, reason: 'empty' };
-  if (isCodeSnippet(normalized)) return { normalized, isAdult: false, skipped: true, reason: 'code' };
-  if (isNoTranslationText(normalized)) return { normalized, isAdult: false, skipped: true, reason: 'no-translation' };
-  const isAdult = classifyAdult(normalized, adultKeywords);
-  return { normalized, isAdult, skipped: false };
+  if (normalized.length === 0) return { normalized, skipped: true, reason: 'empty' };
+  if (isPureCodeText(normalized)) return { normalized, skipped: true, reason: 'code' };
+  if (isNoTranslationText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
+  if (isPascalCaseCommand(normalized)) return { normalized, skipped: true, reason: 'command' };
+  return { normalized, skipped: false };
 }

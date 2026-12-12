@@ -10,6 +10,6 @@ export interface ExportedTranslation { idx: number; source: string; target: stri
  * @param entries 原始条目列表。
  * @returns 已翻译条目列表。
  */
-export function exportTranslated(entries: { idx: number; source: string; target?: string; sourceHash: string }[]): ExportedTranslation[] {
-  return entries.filter(e => !!e.target).map(e => ({ idx: e.idx, source: e.source, target: e.target!, sourceHash: e.sourceHash }));
+export function exportTranslated(entries: { idx: number; source: string; target?: string; state?: string | undefined; sourceHash: string }[]): ExportedTranslation[] {
+  return entries.filter(e => !!e.target && e.state !== 'failed' && e.state !== 'untranslated').map(e => ({ idx: e.idx, source: e.source, target: e.target!, sourceHash: e.sourceHash }));
 }

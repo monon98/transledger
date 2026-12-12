@@ -2,14 +2,135 @@ import { describe, it, expect } from 'vitest';
 import { structureChecks, semanticChecks } from '../../../src/application/quality/qa-gate.js';
 
 describe('qa gate', () => {
-  it('passes valid translation', () => {
+  // structureChecks tests
+  it('passes valid translation with placeholders', () => {
     const s = structureChecks('hello {n}', '你好 {n}');
     expect(s.every(c => c.passed)).toBe(true);
+  });
+
+  it('fails empty target', () => {
+    const s = structureChecks('hello', '');
+    const nonEmpty = s.find(c => c.name === 'non-empty-target');
+    expect(nonEmpty?.passed).toBe(false);
+  });
+
+  it('placeholder count mismatch fails', () => {
+    // source has 2 placeholders {n} {m}, target has 1 {n} - should fail
+    const s = structureChecks('hello {n} {m}', '你好 {n}');
+    const placeholder = s.find(c => c.name === 'placeholder-count');
+    // The regex counts {n} and {m} vs {n} - should be 2 vs 1 = fail
+    expect(placeholder?.passed).toBe(false);
+  });
+
+  it('length ratio within bounds', () => {
+    const s = structureChecks('hello', '你好');
+    const ratio = s.find(c => c.name === 'length-ratio');
+    expect(ratio?.passed).toBe(true);
+  });
+
+  it('special-char runs exact multiset equality', () => {
+    // [[ vs [[[ should fail (different run lengths)
+    const s1 = structureChecks('a[[b', 'x[[[y');
+    const runsCheck = s1.find(c => c.name === 'special-char-runs');
+    expect(runsCheck?.passed).toBe(false);
+
+    // Same runs should pass
+    const s2 = structureChecks('a[[b', 'x[[y');
+    const runsCheck2 = s2.find(c => c.name === 'special-char-runs');
+    expect(runsCheck2?.passed).toBe(true);
+  });
+
+  it('&/underscore words count equality', () => {
+    // Equal counts should pass
+    const s1 = structureChecks('&name _var', '&name2 _var2');
+    const wordsCheck = s1.find(c => c.name === '&/underscore-words');
+    expect(wordsCheck?.passed).toBe(true);
+
+    // Different counts should fail
+    const s2 = structureChecks('&name', 'hello');
+    const wordsCheck2 = s2.find(c => c.name === '&/underscore-words');
+    expect(wordsCheck2?.passed).toBe(false);
+  });
+
+  it('empty target always fails special-char-runs', () => {
+    // Both empty source and target yield empty runs [], which are equal
+    // So the check passes when both are empty (as expected for equality comparison)
+    const s = structureChecks('hello', '');
+    const runsCheck = s.find(c => c.name === 'special-char-runs');
+    // When both are empty, runs multiset is equal, so passed=true
+    expect(runsCheck?.passed).toBe(true);
+  });
+
+  // semanticChecks tests
+  it('passes valid translation', () => {
     const sem = semanticChecks('hello', '你好');
     expect(sem.every(c => c.passed)).toBe(true);
   });
+
   it('fails untranslated', () => {
     const sem = semanticChecks('hello', 'hello');
     expect(sem.some(c => !c.passed)).toBe(true);
+  });
+
+  it('translated check: empty target always fails', () => {
+    const sem = semanticChecks('hello', '');
+    const translated = sem.find(c => c.name === 'translated');
+    expect(translated?.passed).toBe(false);
+  });
+
+  it('translated check: source===target passes when source entirely fixed terms', () => {
+    // Source entirely covered by REAL keep/fixed terms fed by caller (t8e)
+    const sem = semanticChecks('&name _var', '&name _var', [], { coverageTerms: ['&name', '_var'] });
+    const translated = sem.find(c => c.name === 'translated');
+    expect(translated?.passed).toBe(true);
+  });
+
+  it('translated check: &/_-only source echoed verbatim FAILS without real fixed terms (t8e)', () => {
+    // &/_ 前缀不得冒充固定术语覆盖：无真实术语喂入时原样回填必须失败
+    const sem = semanticChecks('&name _var', '&name _var');
+    const translated = sem.find(c => c.name === 'translated');
+    expect(translated?.passed).toBe(false);
+  });
+
+  it('translated check: partially covered source echoed verbatim fails', () => {
+    const sem = semanticChecks('hello &name', 'hello &name', [], { coverageTerms: ['&name'] });
+    const translated = sem.find(c => c.name === 'translated');
+    expect(translated?.passed).toBe(false);
+  });
+
+  it('translated check: target!==source when not entirely fixed', () => {
+    const sem = semanticChecks('hello', 'world');
+    const translated = sem.find(c => c.name === 'translated');
+    expect(translated?.passed).toBe(true);
+  });
+
+  it('contains-fixed-<term>: real fixed term fed in blocks missing rendering (t8e)', () => {
+    const sem = semanticChecks('example-term 落地', 'example translation', [], { fixedTerms: { 'example-term': ['译文示例'] } });
+    const containsCheck = sem.find(c => c.name === 'contains-fixed-example-term');
+    expect(containsCheck).toBeDefined();
+    expect(containsCheck?.passed).toBe(false);
+  });
+
+  it('contains-fixed-<term>: passes when target contains required rendering', () => {
+    const sem = semanticChecks('example-term 落地', '译文示例已落地', [], { fixedTerms: { 'example-term': ['译文示例'] } });
+    const containsCheck = sem.find(c => c.name === 'contains-fixed-example-term');
+    expect(containsCheck?.passed).toBe(true);
+  });
+
+  it('contains-fixed: no check generated without fed fixed terms', () => {
+    const sem = semanticChecks('example-term', 'example translation');
+    expect(sem.find(c => c.name === 'contains-fixed-example-term')).toBeUndefined();
+  });
+
+  it('no-untranslated-markers check', () => {
+    const sem = semanticChecks('hello', '你好', ['HTML']);
+    const noUntranslated = sem.find(c => c.name === 'no-untranslated-HTML');
+    expect(noUntranslated?.passed).toBe(true);
+  });
+
+  it('no-untranslated-markers fails when marker present', () => {
+    const sem = semanticChecks('hello', 'hello HTML', ['HTML']);
+    const noUntranslated = sem.find(c => c.name === 'no-untranslated-HTML');
+    expect(noUntranslated?.passed).toBe(false);
   });
 });

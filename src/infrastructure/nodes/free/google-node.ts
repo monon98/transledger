@@ -27,7 +27,13 @@ export class GoogleFreeNode implements TranslationNode {
       const rawData = await res.json();
       const data = GoogleFreeTranslateResponseSchema.parse(rawData) as GoogleFreeTranslateResponse;
       const first = Array.isArray(data) ? data[0] : undefined;
-      const text = Array.isArray(first) ? first.map((seg) => { if (Array.isArray(seg) && seg[0] != null) return String(seg[0]); return ''; }).join('') : '';
+      const text = Array.isArray(first) ? first.map((seg) => { 
+        if (Array.isArray(seg)) {
+          const firstSeg = seg[0];
+          if (firstSeg != null) return String(firstSeg);
+        }
+        return ''; 
+      }).join('') : '';
       return { text, ok: text.length > 0 };
     } catch (e) {
       return { text: '', ok: false, error: String(e) };

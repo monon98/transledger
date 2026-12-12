@@ -3,14 +3,14 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
-import { enqueueMany, claimNext, markDone, markFailed } from '../../infrastructure/storage/queue.js';
-import { appendLedger } from '../../infrastructure/storage/ledger.js';
-import { isNoTranslationText } from '../../domain/text/special.js';
+import { enqueueMany, claimNext, deleteQueueEntry } from '../../infrastructure/storage/queue.js';
+import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
+import { isSkippableText } from '../../domain/text/rules.js';
 
 /** 队列服务接口。 */
 export interface QueueService {
   enqueueAll(taskId: string, entries: { idx: number; sourceHash: string; source?: string | undefined; preferredNode?: string | null; priority?: number; avoidNode?: string | null }[]): void;
-  processNext(taskId: string, handler: (idx: number, sourceHash: string, preferredNode?: string | null, avoidNode?: string | null) => Promise<{ ok: boolean; target?: string | undefined; source?: string | undefined; channel?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; retranslate?: boolean }>): Promise<boolean>;
+  processNext(taskId: string, handler: (idx: number, sourceHash: string, preferredNode?: string | null, avoidNode?: string | null) => Promise<{ ok: boolean; target?: string | undefined; source?: string | undefined; channel?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; isRetranslation: boolean; hasHistoryVersions: boolean; termGateOk: boolean; qaStructureFailed: boolean; qaStructureExhausted: boolean; qaSemanticFailed: boolean; keepOriginalHit: boolean; failureType?: string }>): Promise<boolean>;
 }
 
 /**
@@ -21,9 +21,9 @@ export interface QueueService {
 export function createQueueService(db: DatabaseSync): QueueService {
   return {
     enqueueAll(taskId, entries) {
-      // 提供 source 的调用方会过滤纯数字/编号（no-translation，不入队、不消耗节点，
-      // 与 POST /tasks 导入分流一致）；未提供 source 的旧调用方行为不变。
-      const filtered = entries.filter((e) => !(e.source !== undefined && isNoTranslationText(e.source)));
+      // 提供 source 的调用方会过滤规则注册表命中的可跳过文本（纯数字/纯代码/大驼峰指令，
+      // no_translation 不入队、不消耗节点，与 POST /tasks 导入分流一致）；未提供 source 的旧调用方行为不变。
+      const filtered = entries.filter((e) => !(e.source !== undefined && isSkippableText(e.source)));
       // 单条 prepared 语句 + 单事务批量入库（旧实现逐条 prepare 并自动提交，大批量时极慢）
       enqueueMany(db, taskId, filtered);
     },
@@ -31,17 +31,58 @@ export function createQueueService(db: DatabaseSync): QueueService {
       const c = claimNext(db, taskId);
       if (!c) return false;
       const r = await handler(c.idx, c.sourceHash, c.preferredNode, c.avoidNode);
-      if (r.ok) {
-        markDone(db, taskId, c.idx);
-      } else {
-        markFailed(db, taskId, c.idx, r.nodeId ?? 'unknown');
-      }
-      // 追加台账记录
-      appendLedger(db, {
-        taskId, idx: c.idx, sourceHash: c.sourceHash, source: r.source, target: r.target,
-        channel: r.channel, nodeId: r.nodeId, attempts: r.attempts,
-        ok: r.ok, error: r.error, durationMs: r.durationMs, retranslate: r.retranslate,
+      
+      // 读取当前 state 作为 prior
+      let priorState: EntryState | undefined;
+      // 这里简化：直接通过 resolveEntryState 计算新状态
+      // 需要先读取 prior state
+      const stmt = db.prepare('SELECT state FROM ledger WHERE task_id=? AND idx=?');
+      const row = stmt.get(taskId, c.idx) as { state?: string } | undefined;
+      if (row?.state) priorState = row.state as EntryState;
+      
+      // 统一结算
+      const resolved = resolveEntryState(priorState, {
+        ok: r.ok,
+        isRetranslation: r.isRetranslation,
+        hasHistoryVersions: r.hasHistoryVersions,
+        termGateOk: r.termGateOk,
+        qaStructureFailed: r.qaStructureFailed,
+        qaStructureExhausted: r.qaStructureExhausted,
+        qaSemanticFailed: r.qaSemanticFailed,
+        keepOriginalHit: r.keepOriginalHit,
+        failureType: r.failureType,
       });
+      
+      // 确定要保存的 target
+      let targetToSave = r.target;
+      if (!r.ok) {
+        try { const old = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (old?.target) targetToSave = String(old.target); } catch {}
+      }
+      
+      // 处理特殊状态的 target
+      if (resolved.state === 'no_translation') {
+        targetToSave = r.source?.trim() ?? '';
+      } else if (resolved.state === 'untranslatable') {
+        targetToSave = r.source ?? '';
+      } else if (resolved.state === 'failed') {
+        // failed 保留旧 target（如有），不导出
+      }
+      
+      // 写入 ledger
+      appendLedger(db, {
+        taskId, idx: c.idx, sourceHash: c.sourceHash, source: r.source, target: targetToSave,
+        channel: r.channel, nodeId: r.nodeId, attempts: r.attempts,
+        error: r.error, durationMs: r.durationMs, state: resolved.state, stateReason: resolved.stateReason,
+      });
+      
+      // 根据新 state 处理队列行
+      if (resolved.state === 'untranslated' || resolved.state === 'needs_retranslate') {
+        // 保留队列行（pending/claimed），继续处理
+      } else {
+        // 终态：删除队列行
+        deleteQueueEntry(db, taskId, c.idx);
+      }
+      
       return true;
     },
   };

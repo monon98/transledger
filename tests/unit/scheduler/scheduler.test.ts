@@ -65,4 +65,28 @@ describe('scheduler', () => {
     const picks = Array.from({ length: 6 }, () => s.pickNode({ idx: 0, kind: 'plain', text: 'hi' })?.id);
     expect(picks).toEqual(['a', 'b', 'c', 'a', 'b', 'c']);
   });
+
+  it('pair cooldown blocks only that proxy+node combo, other proxies still pick the node', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    s.setNodes([{ id: 'a', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 }]);
+    s.recordPairFailure('http://p1:8080', 'a', 'rate_limited', 60000);
+    expect(s.isPairCoolingDown('http://p1:8080', 'a')).toBe(true);
+    expect(s.isPairCoolingDown('http://p2:8080', 'a')).toBe(false);
+    // 该代理下无可用节点；另一代理与无代理键（legacy 调用）仍可选
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' }, new Set(), undefined, 'http://p1:8080')).toBeNull();
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' }, new Set(), undefined, 'http://p2:8080')?.id).toBe('a');
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' })?.id).toBe('a');
+    // 组合成功清除冷却
+    s.recordPairSuccess('http://p1:8080', 'a');
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' }, new Set(), undefined, 'http://p1:8080')?.id).toBe('a');
+  });
+
+  it('pair failure defaults to pairCooldownMs=60000 and direct (null proxy) key works', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    s.setNodes([{ id: 'a', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 }]);
+    s.recordPairFailure(null, 'a', 'rate_limited');
+    expect(s.isPairCoolingDown(null, 'a')).toBe(true);
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' }, new Set(), undefined, null)).toBeNull();
+    expect(DEFAULT_SCHEDULER_CONFIG.pairCooldownMs).toBe(60000);
+  });
 });

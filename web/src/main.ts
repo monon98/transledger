@@ -358,12 +358,34 @@ function normalizeImportedEntries(raw: string) {
   }
   return out;
 }
-// rvpacker-txt: sniffed on '<#>' presence; template rides along in the import
-// payload so the daemon can persist it and export ?format=rvpacker-txt can
-// refill the last slot per line while keeping comments/blank lines verbatim.
+// txt 三结构（<#> / |||）共用模板解析：模板随导入载荷带给守护进程落盘，
+// 导出 ?format=txt 按模板逐行渲染（raw 行原样、词条行填台账译文）。
 let pendingRvpackerTemplate: unknown = null;
-const RVPACKER_SEP = '<#>';
-const RVPACKER_IN_GAME_PREFIX = '<!>IN-GAME DISPLAYED NAME: ';
+const TXT_IN_GAME_PREFIX = '<!>IN-GAME DISPLAYED NAME: ';
+// 词条资格（与守护进程 txt.ts 一致）：非注释、含分隔符、首段 trim 非空；IN-GAME 前缀行为例外。
+const hasTxtEntryLine = (raw: string, sep: string): boolean => {
+  const inGame = raw.startsWith(TXT_IN_GAME_PREFIX);
+  if (!inGame && raw.startsWith('<!>')) return false;
+  if (raw.trim() === '') return false;
+  const bodyTxt = inGame ? raw.slice(TXT_IN_GAME_PREFIX.length) : raw;
+  const at = bodyTxt.indexOf(sep);
+  return at >= 0 && bodyTxt.slice(0, at).trim() !== '';
+};
+const detectTxtSeparator = (value: string): string | null => {
+  const ls = String(value || '').split(/\r\n|\n|\r/);
+  if (ls.some((l) => hasTxtEntryLine(l, '<#>'))) return '<#>';
+  if (ls.some((l) => hasTxtEntryLine(l, '|||'))) return '|||';
+  return null;
+};
+// 默认任务名：原文件名（不含后缀）-YYMMDD.hhmmss（本地时间；与守护进程 task-name.ts 一致）
+const buildDefaultTaskNameWeb = (fileName: string): string => {
+  const rawName = String(fileName || '').trim();
+  const dot = rawName.lastIndexOf('.');
+  const base = (dot > 0 ? rawName.slice(0, dot) : rawName) || 'task';
+  const d = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${base}-${pad(d.getFullYear() % 100)}${pad(d.getMonth() + 1)}${pad(d.getDate())}.${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+};
 async function parseFileToEntries(file: File) {
   pendingRvpackerTemplate = null;
   const name = extLower(file.name);
@@ -375,6 +397,7 @@ async function parseFileToEntries(file: File) {
   setImportProgress({ stage: '解析文件', pct: 35, detail: '读取完成，正在解析…' });
   await nextTick();
   let entries = [];
+  const txtSeparator = name.endsWith('.json') ? null : detectTxtSeparator(String(text || ''));
   if (name.endsWith('.json')) {
     let obj;
     try { obj = JSON.parse(String(text)); } catch (e) { throw new Error('JSON 解析失败：' + String((e as Error)?.message || e), { cause: e }); }
@@ -392,9 +415,9 @@ async function parseFileToEntries(file: File) {
       setImportProgress({ stage: '解析文件', pct, detail: '正在解析条目：' + Math.min(i + chunk, normalized.length) + ' / ' + normalized.length });
       if (i + chunk < normalized.length) await nextTick();
     }
-  } else if (String(text || '').includes(RVPACKER_SEP) || String(text || '').includes(RVPACKER_IN_GAME_PREFIX)) {
-    // rvpacker TXT: 原文<#>译文; <!> comment lines kept in template only,
-    // IN-GAME DISPLAYED NAME lines become normal entries (prefix kept in template);
+  } else if (txtSeparator) {
+    // txt（<#> 或 |||）: 原文<分隔符>译文; <!> 注释行/无分隔符行/首段空行仅保留在模板中、不入条目,
+    // IN-GAME DISPLAYED NAME 行入条目并标记 inGame（前缀留在模板中）;
     // existing translation = last non-empty slot; \# preserved literally.
     const body = String(text || '').replace(/^\uFEFF/, '');
     const eol = body.includes('\r\n') ? '\r\n' : '\n';
@@ -406,23 +429,22 @@ async function parseFileToEntries(file: File) {
       const end = Math.min(i + chunk, rawLines.length);
       for (let k = i; k < end; k++) {
         const raw = String(rawLines[k] || '');
-        const inGame = raw.startsWith(RVPACKER_IN_GAME_PREFIX);
-        if ((!inGame && raw.startsWith('<!>')) || raw.trim() === '') { tplLines.push({ kind: 'raw', raw }); continue; }
-        const prefix = inGame ? RVPACKER_IN_GAME_PREFIX : '';
-        const segments = raw.slice(prefix.length).split(RVPACKER_SEP);
+        const inGame = raw.startsWith(TXT_IN_GAME_PREFIX);
+        if (!hasTxtEntryLine(raw, txtSeparator)) { tplLines.push({ kind: 'raw', raw }); continue; }
+        const prefix = inGame ? TXT_IN_GAME_PREFIX : '';
+        const segments = raw.slice(prefix.length).split(txtSeparator);
         const source = segments[0] || '';
-        if (source.trim() === '') { tplLines.push({ kind: 'raw', raw }); continue; }
         let target = undefined;
         for (let s = segments.length - 1; s >= 1; s--) { if (String(segments[s] || '').trim() !== '') { target = segments[s]; break; } }
         const entryIdx = idx++;
-        tplLines.push({ kind: 'entry', idx: entryIdx, prefix, segments, hasSeparator: segments.length > 1 });
-        entries.push(target !== undefined ? { idx: entryIdx, source, target } : { idx: entryIdx, source });
+        tplLines.push({ kind: 'entry', idx: entryIdx, prefix, segments, hasSeparator: true });
+        entries.push({ idx: entryIdx, source, ...(target !== undefined ? { target } : {}), ...(inGame ? { inGame: true } : {}) });
       }
       const pct = 35 + (rawLines.length ? (end / rawLines.length * 45) : 45);
       setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + rawLines.length + '（有效条目 ' + entries.length + '）' });
       if (end < rawLines.length) await nextTick();
     }
-    pendingRvpackerTemplate = { format: 'rvpacker-txt', separator: RVPACKER_SEP, eol, lines: tplLines };
+    pendingRvpackerTemplate = { format: 'txt', separator: txtSeparator, eol, lines: tplLines };
   } else {
     // TXT: parse in chunks by lines
     const lines = String(text || '').split(/\r?\n/);
@@ -461,9 +483,9 @@ async function submitImportPayload(payload: Record<string, unknown>) {
 
 function termStatusHtml(stage: unknown, done: boolean, failed: boolean) {
   if (stage === 'terms') return '<span class="status-badge status-needs_retranslate">术语分析中</span> 正在提取/生成术语…';
-  if (stage === 'ledger') return '<span class="status-badge status-retranslated">写入中</span> 术语分析已完成，正在写入账本/队列…';
-  if (stage === 'file') return '<span class="status-badge status-retranslated">收尾中</span> 正在写入任务文件…';
-  if (done) return '<span class="status-badge status-completed">术语已就绪</span> 术语分析/导入已完成。';
+  if (stage === 'ledger') return '<span class="status-badge">写入中</span> 术语分析已完成，正在写入账本/队列…';
+  if (stage === 'file') return '<span class="status-badge">收尾中</span> 正在写入任务文件…';
+  if (done) return '<span class="status-badge status-done">术语已就绪</span> 术语分析/导入已完成。';
   if (failed) return '<span class="status-badge status-failed">术语分析失败</span> 导入失败，可重试。';
   return '<span class="status-badge status-untranslated">术语待处理</span> 等待后端导入/术语分析…';
 }
@@ -518,7 +540,6 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
   }
   const skipTerm = document.getElementById('customSkipTerm')!.checked;
   const base = (document.getElementById('newTaskBase') as HTMLSelectElement).value;
-  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
   let payload: Record<string, unknown> | null = existingPayload;
   setImportBusy(true);
   state.importJob = { taskId: null, fileName: file ? file.name : (payload && payload.fileName) || '', payload: null, autoRun: false, skipTerm, done: false, failed: false, error: null };
@@ -533,12 +554,12 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
     }
     if (entries.length === 0) throw new Error('未解析到有效词条');
     const effectiveSkipTerm = !!skipTerm || !!base || entries.every((e: Record<string, unknown>) => !!e.target);
-    const name = (file ? file.name : (payload && payload.fileName) || 'import') + '-' + serialized;
+    const name = buildDefaultTaskNameWeb(file ? file.name : String((payload && payload.fileName) || 'import'));
     const rvpackerTemplate = pendingRvpackerTemplate || (payload && payload.rvpackerTemplate) || null;
-    const rvpackerFormat = pendingRvpackerTemplate ? 'rvpacker-txt' : (payload && payload.format);
+    const rvpackerFormat = pendingRvpackerTemplate ? 'txt' : (payload && payload.format);
     pendingRvpackerTemplate = null;
     payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
-    if (rvpackerFormat === 'rvpacker-txt' && rvpackerTemplate) { payload.format = 'rvpacker-txt'; payload.rvpackerTemplate = rvpackerTemplate; }
+    if ((rvpackerFormat === 'txt' || rvpackerFormat === 'rvpacker-txt') && rvpackerTemplate) { payload.format = 'txt'; payload.rvpackerTemplate = rvpackerTemplate; }
     if (base) payload.baseTaskId = base;
     state.importJob.payload = payload;
     state.importJob.skipTerm = effectiveSkipTerm;
@@ -588,8 +609,7 @@ if (_importRetry) _importRetry.addEventListener('click', async () => {
   // retry by resubmitting the same payload; new task id will be created
   const payload = JSON.parse(JSON.stringify(state.importJob.payload));
   // refresh name timestamp to avoid duplicate-id conflict
-  const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
-  payload.name = (payload.fileName || 'import') + '-' + serialized;
+  payload.name = buildDefaultTaskNameWeb(String(payload.fileName || 'import'));
   await startImportFlow(null, payload as Record<string, unknown>);
 });
 const _importDismiss = document.getElementById('importDismissBtn')!;
@@ -757,7 +777,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
                 stage: '导入完成',
                 pct: 100,
                 detail: '后端导入完成（任务 ' + msg.id + '）。' + (state.importJob.autoRun ? ' 正在启动翻译…' : ' 请确认术语后点击“开始翻译”。'),
-                termStatus: '<span class="status-badge status-completed">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : ''),
+                termStatus: '<span class="status-badge status-done">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : ''),
                 done: true,
                 failed: false,
                 showRetry: false,
@@ -790,7 +810,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
               const note = (terms === 0)
                 ? '术语生成完成：0 条候选（纯中文源候选为 0 属预期，不做 CJK 提取）'
                 : ('术语生成完成：' + terms + ' 条');
-              setImportProgress({ termStatus: '<span class="status-badge status-completed">术语完成</span> ' + esc(note) });
+              setImportProgress({ termStatus: '<span class="status-badge status-done">术语完成</span> ' + esc(note) });
             }
             showToast('术语分析完成' + (msg.id ? ('：' + msg.id) : '') + ((msg.terms != null) ? ('（' + msg.terms + ' 条）') : ''), 'ok');
             // 导入中的术语完成不重建列表（task-imported 时统一刷新一次）；手动重分析则立即刷新

@@ -14,6 +14,7 @@ export class Scheduler {
   private nodes: SchedulableNode[] = [];
   private pending: ScheduleItem[] = [];
   private cooldowns = new Map<string, number>(); // nodeId -> until timestamp
+  private pairCooldowns = new Map<string, number>(); // proxyKey::nodeId -> until timestamp（组合限流冷却）
   private failureCounts = new Map<string, number>();
   private rrCounter = 0; // 轮询计数：按优先级排序后的可用节点轮流选，避免最高优先级节点独占
 
@@ -25,6 +26,17 @@ export class Scheduler {
   /** 判断节点是否处于冷却期。 */
   private isCoolingDown(nodeId: string): boolean {
     const until = this.cooldowns.get(nodeId);
+    return until !== undefined && Date.now() < until;
+  }
+
+  /** proxy+node 组合键（无代理直连为空串键）。 */
+  private pairKey(proxyKey: string | null | undefined, nodeId: string): string {
+    return `${proxyKey ?? ''}::${nodeId}`;
+  }
+
+  /** 判断该 proxy+node 组合是否处于限流冷却期。 */
+  isPairCoolingDown(proxyKey: string | null | undefined, nodeId: string): boolean {
+    const until = this.pairCooldowns.get(this.pairKey(proxyKey, nodeId));
     return until !== undefined && Date.now() < until;
   }
 
@@ -40,13 +52,13 @@ export class Scheduler {
     });
   }
 
-  /** 筛选符合条目条件的可用节点（启用、成人支持、未失败、未冷却）。 */
-  private eligibleNodes(item: ScheduleItem, failedSources: Set<string>, avoidNodeId?: string): SchedulableNode[] {
+  /** 筛选符合条目条件的可用节点（启用、未失败、未冷却）。 */
+  private eligibleNodes(item: ScheduleItem, failedSources: Set<string>, avoidNodeId?: string, proxyKey?: string | null): SchedulableNode[] {
     let elig = this.nodes.filter((n: SchedulableNode) => {
       if (!n.enabled) return false;
-      if (item.kind === 'adult' && !n.adult) return false;
       if (failedSources.has(n.id)) return false;
       if (this.isCoolingDown(n.id)) return false;
+      if (proxyKey !== undefined && this.isPairCoolingDown(proxyKey, n.id)) return false; // 组合冷却只挡该代理下的该节点
       return true;
     });
     if (avoidNodeId) {
@@ -65,8 +77,8 @@ export class Scheduler {
    * @param failedSources 已失败的节点 id 集合。
    * @returns 选中的节点或 null。
    */
-  pickNode(item: ScheduleItem, failedSources: Set<string> = new Set(), avoidNodeId?: string): SchedulableNode | null {
-    const elig = this.eligibleNodes(item, failedSources, avoidNodeId);
+  pickNode(item: ScheduleItem, failedSources: Set<string> = new Set(), avoidNodeId?: string, proxyKey?: string | null): SchedulableNode | null {
+    const elig = this.eligibleNodes(item, failedSources, avoidNodeId, proxyKey);
     if (elig.length === 0) return null;
     const sorted = this.sortNodes(elig);
     const node = sorted[this.rrCounter % sorted.length] ?? null;
@@ -102,6 +114,20 @@ export class Scheduler {
   /** 记录节点成功，清除失败计数。 */
   recordSuccess(nodeId: string) {
     this.failureCounts.delete(nodeId);
+  }
+
+  /**
+   * 记录 proxy+node 组合限流失败：仅冷却该组合（默认 60s），不冷却节点本身，
+   * 同一节点经其他代理仍可选用。无代理时以直连键计（等价于该节点直连冷却）。
+   */
+  recordPairFailure(proxyKey: string | null | undefined, nodeId: string, reason: string, cooldownMs?: number) {
+    void reason;
+    this.pairCooldowns.set(this.pairKey(proxyKey, nodeId), Date.now() + (cooldownMs ?? this.config.pairCooldownMs ?? 60000));
+  }
+
+  /** 记录组合成功，清除该组合冷却。 */
+  recordPairSuccess(proxyKey: string | null | undefined, nodeId: string) {
+    this.pairCooldowns.delete(this.pairKey(proxyKey, nodeId));
   }
 
   /** 获取待处理条目副本。 */

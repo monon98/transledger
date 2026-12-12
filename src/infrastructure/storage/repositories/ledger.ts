@@ -1,5 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare, cachedAll, cachedGet } from '../statement-cache.js';
+import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+
+export type EntryState = typeof ENTRY_STATES[number];
 
 export interface LedgerRow {
   task_id: string;
@@ -10,17 +13,15 @@ export interface LedgerRow {
   channel?: unknown;
   node_id?: unknown;
   attempts?: unknown;
-  ok?: unknown;
   error?: unknown;
   duration_ms?: unknown;
-  retranslate?: unknown;
-  retranslated?: unknown;
-  retranslate_reason?: unknown;
+  state?: unknown;
+  state_reason?: unknown;
   created_at?: unknown;
   [key: string]: unknown;
 }
 
-export const LEDGER_COLUMNS = 'task_id, idx, source_hash, target, source, channel, node_id, attempts, ok, error, duration_ms, retranslate, retranslated, retranslate_reason, created_at';
+export const LEDGER_COLUMNS = 'task_id, idx, source_hash, target, source, channel, node_id, attempts, error, duration_ms, state, state_reason, created_at';
 
 function countOf(db: DatabaseSync, sql: string, ...params: (string | number)[]): number {
   const row = cachedGet<{ c?: unknown }>(db, sql, ...params);
@@ -32,12 +33,18 @@ export function countLedgerByTask(db: DatabaseSync, taskId: string): number {
   return countOf(db, 'SELECT COUNT(*) AS c FROM ledger WHERE task_id=?', taskId);
 }
 
+export function countLedgerByState(db: DatabaseSync, taskId: string, state: EntryState): number {
+  return countOf(db, 'SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state=?', taskId, state);
+}
+
 export function countLedgerDoneByTask(db: DatabaseSync, taskId: string): number {
-  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target != ''", taskId);
+  // 兼容旧调用：success states that have target
+  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state IN ('translated','retranslated','needs_retranslate') AND target IS NOT NULL AND target != ''", taskId);
 }
 
 export function countLedgerDoneAltByTask(db: DatabaseSync, taskId: string): number {
-  return countOf(db, "SELECT COUNT(*) c FROM ledger WHERE task_id=? AND ok=1 AND target IS NOT NULL AND target <> ''", taskId);
+  // "done" for progress includes: translated, retranslated, needs_retranslate, no_translation (all have target)
+  return countOf(db, "SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','retranslated','needs_retranslate','no_translation') AND target IS NOT NULL AND target <> ''", taskId);
 }
 
 export function countDistinctLedgerIdxByTask(db: DatabaseSync, taskId: string): number {
@@ -49,11 +56,11 @@ export function countLedgerByChannel(db: DatabaseSync, taskId: string, channel: 
 }
 
 export function countLedgerRetranslateTotalByTask(db: DatabaseSync, taskId: string): number {
-  return countOf(db, 'SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND (retranslate=1 OR retranslated=1)', taskId);
+  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state IN ('needs_retranslate','retranslated')", taskId);
 }
 
 export function countLedgerRetranslatedByTask(db: DatabaseSync, taskId: string): number {
-  return countOf(db, 'SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND retranslated=1', taskId);
+  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state='retranslated'", taskId);
 }
 
 export function getLedgerSource(db: DatabaseSync, taskId: string, idx: number): { source?: unknown } | undefined {
@@ -72,45 +79,45 @@ export function listLedgerRecent(db: DatabaseSync, limit: number): LedgerRow[] {
   return cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger ORDER BY task_id, idx LIMIT ?`, limit);
 }
 
-export interface LedgerExportRow { idx?: unknown; source?: unknown; source_hash?: unknown; target?: unknown; ok?: unknown; channel?: unknown }
+export interface LedgerExportRow { idx?: unknown; source?: unknown; source_hash?: unknown; target?: unknown; state?: unknown; channel?: unknown }
 
 export function listLedgerExportRows(db: DatabaseSync, taskId: string): LedgerExportRow[] {
-  return cachedAll<LedgerExportRow>(db, 'SELECT idx, source, source_hash, target, ok, channel FROM ledger WHERE task_id=? ORDER BY idx', taskId);
+  return cachedAll<LedgerExportRow>(db, 'SELECT idx, source, source_hash, target, state, channel FROM ledger WHERE task_id=? ORDER BY idx', taskId);
 }
 
 export function listLedgerExportRowsForDelete(db: DatabaseSync, taskId: string): LedgerExportRow[] {
-  return cachedAll<LedgerExportRow>(db, 'SELECT idx, source, source_hash, target, ok FROM ledger WHERE task_id=? ORDER BY idx', taskId);
+  return cachedAll<LedgerExportRow>(db, 'SELECT idx, source, source_hash, target, state FROM ledger WHERE task_id=? ORDER BY idx', taskId);
 }
 
-export interface LedgerVersionRow { idx: number; source?: unknown; target?: unknown; node_id?: unknown; retranslate?: unknown; retranslated?: unknown }
+export interface LedgerVersionRow { idx: number; source?: unknown; target?: unknown; node_id?: unknown; state?: unknown }
 
 export function listLedgerVersionRows(db: DatabaseSync, taskId: string): LedgerVersionRow[] {
-  return cachedAll<LedgerVersionRow>(db, 'SELECT idx, source, target, node_id, retranslate, retranslated FROM ledger WHERE task_id=? ORDER BY idx', taskId);
+  return cachedAll<LedgerVersionRow>(db, 'SELECT idx, source, target, node_id, state FROM ledger WHERE task_id=? ORDER BY idx', taskId);
 }
 
 export interface RetranslateMarkedRow { idx: number; source_hash?: unknown; target?: unknown; node_id?: unknown }
 
 export function listRetranslateMarked(db: DatabaseSync, taskId: string): RetranslateMarkedRow[] {
-  return cachedAll<RetranslateMarkedRow>(db, 'SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND retranslate=1', taskId);
+  return cachedAll<RetranslateMarkedRow>(db, "SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND state='needs_retranslate'", taskId);
 }
 
-export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; ok?: unknown }
+export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; state?: unknown }
 
 export function listLedgerEntriesByTask(db: DatabaseSync, taskId: string): LedgerEntryScanRow[] {
-  return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, ok FROM ledger WHERE task_id=?', taskId);
+  return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, state FROM ledger WHERE task_id=?', taskId);
 }
 
 export function listLedgerSourcesByTask(db: DatabaseSync, taskId: string): { source?: unknown }[] {
   return cachedAll<{ source?: unknown }>(db, "SELECT source FROM ledger WHERE task_id=? AND source IS NOT NULL AND TRIM(source) <> ''", taskId);
 }
 
-export interface RetranslateAffectedRow { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; channel?: unknown }
+export interface RetranslateAffectedRow { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; channel?: unknown; state?: unknown }
 
 export function listLedgerForRetranslateAffected(db: DatabaseSync, taskId: string): RetranslateAffectedRow[] {
   if (taskId) {
-    return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, channel FROM ledger WHERE task_id=?', taskId);
+    return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, channel, state FROM ledger WHERE task_id=?', taskId);
   }
-  return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, channel FROM ledger');
+  return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, channel, state FROM ledger');
 }
 
 export function findLedgerBySourceLike(db: DatabaseSync, like: string, taskId: string): { task_id: unknown; idx: unknown }[] {
@@ -121,28 +128,43 @@ export function findLedgerBySourceLike(db: DatabaseSync, like: string, taskId: s
 }
 
 export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number): number {
-  const info = cachedPrepare(db, 'UPDATE ledger SET retranslate=1, retranslated=0 WHERE task_id=? AND idx=?').run(taskId, idx);
+  // 设计§3：仅 translated/retranslated/failed/untranslatable 可置重译；
+  // no_translation 确定性拒绝、untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）
+  const info = cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate', state_reason='manual' WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','untranslatable')").run(taskId, idx);
   return Number(info?.changes ?? 0);
 }
 
+export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown } | undefined {
+  return cachedGet<{ state?: unknown }>(db, 'SELECT state FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
+}
+
+export interface FailedLedgerRow { idx: number; source_hash?: unknown; target?: unknown }
+
+export function listFailedLedgerRows(db: DatabaseSync, taskId: string): FailedLedgerRow[] {
+  return cachedAll<FailedLedgerRow>(db, "SELECT idx, source_hash, target FROM ledger WHERE task_id=? AND state='failed'", taskId);
+}
+
 export function clearLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number): void {
-  cachedPrepare(db, 'UPDATE ledger SET retranslate=0 WHERE task_id=? AND idx=?').run(taskId, idx);
+  cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
 }
 
 export function keepOriginalLedgerEntry(db: DatabaseSync, taskId: string, idx: number): void {
-  cachedPrepare(db, "UPDATE ledger SET target=source, channel='no-translation', ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?").run(taskId, idx);
+  // no_translation 除外（幂等不变更）；channel 为纯溯源、不在此改写
+  cachedPrepare(db, "UPDATE ledger SET target=source, state='untranslatable', state_reason='keep_original', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
 }
 
-export function applyLedgerTranslation(db: DatabaseSync, taskId: string, idx: number, target: string, channel: string): void {
-  cachedPrepare(db, 'UPDATE ledger SET target=?, channel=?, ok=1, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(target, channel, taskId, idx);
+export function applyLedgerTranslation(db: DatabaseSync, taskId: string, idx: number, target: string, channel: string, state: EntryState, stateReason?: string | null): void {
+  cachedPrepare(db, 'UPDATE ledger SET target=?, channel=?, state=?, state_reason=?, error=NULL WHERE task_id=? AND idx=?').run(
+    target, channel, state, stateReason ?? null, taskId, idx
+  );
 }
 
 export function resetLedgerTargetForRetry(db: DatabaseSync, taskId: string, idx: number): void {
-  cachedPrepare(db, 'UPDATE ledger SET target=NULL, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(taskId, idx);
+  cachedPrepare(db, "UPDATE ledger SET target=NULL, state='untranslated', state_reason=NULL WHERE task_id=? AND idx=?").run(taskId, idx);
 }
 
-export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, idx: number, target: string | null): void {
-  cachedPrepare(db, 'UPDATE ledger SET target=?, retranslate=0, retranslated=0 WHERE task_id=? AND idx=?').run(target, taskId, idx);
+export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, idx: number, target: string | null, state: EntryState): void {
+  cachedPrepare(db, 'UPDATE ledger SET target=?, state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=?').run(target, state, taskId, idx);
 }
 
 export function deleteLedgerByTask(db: DatabaseSync, taskId: string): void {

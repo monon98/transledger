@@ -54,13 +54,13 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     const st = reviewStatusOf(r);
     const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
-    const canMark = st !== 'no_translate';
+    const canMark = st !== 'no_translation' && st !== 'untranslated';
     tr.innerHTML = `<td>${esc(r.idx)}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
       <td>
         <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
-        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${!r.retranslate ? '' : 'disabled'}>置为重翻译</button>` : ''}
+        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为重翻译</button>` : ''}
         <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
-        ${st === 'no_translate' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button>` : ''}
+        ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button>` : ''}
       </td>`;
     tbody.appendChild(tr);
   });
@@ -68,12 +68,12 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
   pager('reviewPager', filtered.length, pg, (p: number) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
   const summary = document.getElementById('reviewSummary')!;
   if (summary) {
-    const counts = { untranslated:0, needs_retranslate:0, retranslated:0, failed:0, completed:0, no_translate:0 };
+    const counts: Record<string, number> = { untranslated:0, translated:0, needs_retranslate:0, retranslated:0, no_translation:0, untranslatable:0, failed:0 };
     (Array.isArray(rows) ? rows : []).forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
     const parts = [
-      ['no_translate','无需翻译'],['untranslated','未翻译'],['needs_retranslate','需重译'],['retranslated','已重译'],['failed','翻译失败'],['completed','翻译完成']
-    ].map(([k,label]) => ({ k, label, n: (counts as Record<string, number>)[k] || 0 }));
-    const shown = parts.filter(p => p.n > 0 || p.k === 'no_translate');
+      ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','已重译'],['untranslatable','不可翻译'],['failed','翻译失败']
+    ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
+    const shown = parts.filter(p => p.n > 0 || p.k === 'no_translation');
     summary.textContent = `共 ${(Array.isArray(rows)?rows.length:0)} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');
   }
 

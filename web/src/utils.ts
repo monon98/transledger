@@ -33,13 +33,11 @@ function statusZh(s: unknown) {
     pending_delete: '待删除',
     importing: '导入中',
     untranslated: '未翻译',
+    translated: '翻译完成',
     needs_retranslate: '需重译',
     retranslated: '已重译',
-    completed: '翻译完成',
-    no_translate: '无需翻译',
-    no_op: '无需翻译',
-    noop: '无需翻译',
-    skipped: '已跳过',
+    no_translation: '无需翻译',
+    untranslatable: '不可翻译',
   };
   return (m as Record<string, string>)[String(s)] || s;
 }
@@ -68,33 +66,15 @@ function failureTypeZh(err: unknown) {
   return s.length > 40 ? s.slice(0, 40) + '…' : s;
 }
 
-function isNoTranslateStatus(s: unknown) {
-  const v = String(s || '').toLowerCase();
-  return v === 'no_translate' || v === 'no-translation' || v === 'no_translation' || v === 'no-op' || v === 'no_op' || v === 'noop' || v === 'skipped' || v === 'skip';
-}
-
+/**
+ * 审校页显示状态直读 ledger.state（后端唯一状态来源，前端不再推导）。
+ * state 枚举: untranslated | translated | needs_retranslate | retranslated | no_translation | untranslatable | failed
+ * 缺失/非法 state 按未翻译兜底展示（迁移后不应发生）。
+ */
 function reviewStatusOf(r: Record<string, unknown>) {
-  const rawStatus = String(r.status || r.translation_status || r.translationStatus || r.state || '').toLowerCase();
-  const reason = String(r.reason || r.skip_reason || r.skipReason || r.error || '').toLowerCase();
-  const channel = String(r.channel || r.translation_channel || r.translationChannel || '').toLowerCase();
-  if (
-    isNoTranslateStatus(rawStatus) ||
-    channel === 'no-translation' || channel === 'no_translation' || channel === 'notranslation' ||
-    rawStatus === 'skipped' ||
-    reason === 'no_translate' || reason === 'noop' || reason === 'numeric_only' || reason === 'number_only' ||
-    r.no_translate === true || r.noTranslate === true
-  ) {
-    return 'no_translate';
-  }
-  const failed = !!r.failed || (!!r.error && String(r.error).trim() !== '' && !isNoTranslateStatus(rawStatus));
-  const retranslated = !!r.retranslated;
-  const needsRetranslate = !!r.retranslate && !retranslated;
-  const completed = !!r.ok && !!r.target && !failed;
-  if (failed) return 'failed';
-  if (retranslated) return 'retranslated';
-  if (needsRetranslate) return 'needs_retranslate';
-  if (completed) return 'completed';
-  return 'untranslated';
+  const state = String(r.state || '').toLowerCase();
+  const valid = ['untranslated', 'translated', 'needs_retranslate', 'retranslated', 'no_translation', 'untranslatable', 'failed'];
+  return valid.includes(state) ? state : 'untranslated';
 }
 
 function reviewStatusZh(status: unknown) {
@@ -103,8 +83,9 @@ function reviewStatusZh(status: unknown) {
     needs_retranslate: '需重译',
     retranslated: '已重译',
     failed: '翻译失败',
-    completed: '翻译完成',
-    no_translate: '无需翻译',
+    translated: '翻译完成',
+    no_translation: '无需翻译',
+    untranslatable: '不可翻译',
   };
   return (m as Record<string, string>)[String(status)] || status;
 }
@@ -115,4 +96,4 @@ function statusBadge(status: unknown, text: unknown) {
   return '<span class="status-badge status-' + esc(s) + '">' + esc(label) + '</span>';
 }
 
-export { esc, formatBytes, epStatus, todayStr, statusZh, importStageZh, failureTypeZh, isNoTranslateStatus, reviewStatusOf, reviewStatusZh, statusBadge };
+export { esc, formatBytes, epStatus, todayStr, statusZh, importStageZh, failureTypeZh, reviewStatusOf, reviewStatusZh, statusBadge };

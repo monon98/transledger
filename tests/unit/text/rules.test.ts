@@ -1,0 +1,58 @@
+import { describe, it, expect } from 'vitest';
+import { classifyEntryText, isSkippableText, TEXT_RULES } from '../../../src/domain/text/rules.js';
+
+describe('classifyEntryText generic skips', () => {
+  it('skips pure numbers as numeric', () => {
+    expect(classifyEntryText('42')).toEqual({ skipReason: 'numeric', tags: [] });
+    expect(classifyEntryText('1,234')).toEqual({ skipReason: 'numeric', tags: [] });
+  });
+
+  it('skips pure code as code', () => {
+    expect(classifyEntryText('const x = 1;').skipReason).toBe('code');
+  });
+
+  it('skips PascalCase command as command', () => {
+    expect(classifyEntryText('ShowMessage').skipReason).toBe('command');
+  });
+
+  it('does not skip normal text', () => {
+    expect(classifyEntryText('Hello world, this is a sentence.')).toEqual({ skipReason: null, tags: [] });
+  });
+
+  it('generic rules also apply under rvpacker context', () => {
+    expect(classifyEntryText('42', { format: 'rvpacker-txt' }).skipReason).toBe('numeric');
+  });
+});
+
+describe('classifyEntryText rvpacker tag', () => {
+  it('tags IN-GAME entries only under rvpacker-txt format', () => {
+    expect(classifyEntryText('Some Name', { format: 'rvpacker-txt', inGame: true })).toEqual({ skipReason: null, tags: ['in-game-name'] });
+    // txt 层改名后的新格式值同样适用（旧值 rvpacker-txt 仍可读）
+    expect(classifyEntryText('Some Name', { format: 'txt', inGame: true })).toEqual({ skipReason: null, tags: ['in-game-name'] });
+  });
+
+  it('does not tag without rvpacker format', () => {
+    expect(classifyEntryText('Some Name', { inGame: true }).tags).toEqual([]);
+    expect(classifyEntryText('Some Name', { format: 'other', inGame: true }).tags).toEqual([]);
+  });
+
+  it('does not tag non-IN-GAME entries', () => {
+    expect(classifyEntryText('Some Name', { format: 'rvpacker-txt' }).tags).toEqual([]);
+  });
+});
+
+describe('isSkippableText', () => {
+  it('matches skip dispositions', () => {
+    expect(isSkippableText('42')).toBe(true);
+    expect(isSkippableText('GoTo')).toBe(true);
+    expect(isSkippableText('Hello world')).toBe(false);
+  });
+});
+
+describe('TEXT_RULES registry', () => {
+  it('has generic skips and one rvpacker tag in priority order', () => {
+    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'pascal-command', 'in-game-name']);
+    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(3);
+    expect(TEXT_RULES.filter((r) => r.scope === 'rvpacker')).toHaveLength(1);
+  });
+});

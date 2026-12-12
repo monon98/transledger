@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { registerRoutes, type RouteContext } from '../../../src/presentation/http/routes.js';
-import { parseRvpackerTxt } from '../../../src/application/format/rvpacker-txt.js';
+import { parseTxt } from '../../../src/application/format/txt.js';
 
 function fakeReply() {
   const r: any = {
@@ -18,7 +18,7 @@ function fakeReply() {
   return r;
 }
 
-describe('rvpacker-txt import/export integration', () => {
+describe('txt import/export integration', () => {
   let tmpDir: string;
   let storage: ReturnType<typeof createStorage>;
   let ctx: RouteContext;
@@ -55,7 +55,9 @@ describe('rvpacker-txt import/export integration', () => {
       'Esc<#>target with \\# escape',
     ].join('\r\n') + '\r\n';
 
-    const parsed = parseRvpackerTxt(sample);
+    const parsed = parseTxt(sample);
+    // 无分隔符行（NoSep）不入条目 → 词条 idx: IN-GAME=0, A=1, Esc=2
+    expect(parsed.entries.map((e) => e.source)).toEqual(['Sword', 'A', 'Esc']);
     const id = `rvp-int-${Date.now()}`;
     track(join(process.cwd(), 'data', 'tasks', `${id}.json`));
     track(join(process.cwd(), 'data', 'tasks', `${id}.rvpacker.json`));
@@ -63,19 +65,19 @@ describe('rvpacker-txt import/export integration', () => {
 
     const post = handlers.get('POST /tasks');
     const reply = fakeReply();
-    const res = await post({ body: { id, entries: parsed.entries, format: 'rvpacker-txt', rvpackerTemplate: parsed.template, skipTermAnalysis: true } }, reply);
+    const res = await post({ body: { id, entries: parsed.entries, format: 'txt', rvpackerTemplate: parsed.template, skipTermAnalysis: true } }, reply);
     const payload = res === reply ? reply.payload : res;
     expect(payload.id).toBe(id);
     await ctx.whenImportSettled(id);
 
     const db = storage.db as any;
     // 模拟翻译回填：A 目标更新为新译文；Esc 目标含真实换行，导出时应转义为 \#
-    db.prepare('UPDATE ledger SET target=?, ok=1 WHERE task_id=? AND idx=?').run('新三', id, 1);
-    db.prepare('UPDATE ledger SET target=?, ok=1 WHERE task_id=? AND idx=?').run('新\n行', id, 3);
+    db.prepare('UPDATE ledger SET target=?, state=?, state_reason=? WHERE task_id=? AND idx=?').run('新三', 'translated', 'imported', id, 1);
+    db.prepare('UPDATE ledger SET target=?, state=?, state_reason=? WHERE task_id=? AND idx=?').run('新\n行', 'translated', 'imported', id, 2);
 
     const exportHandler = handlers.get('GET /tasks/:id/export');
     const exportReply = fakeReply();
-    const exportRes = await exportHandler({ params: { id }, query: { format: 'rvpacker-txt' } }, exportReply);
+    const exportRes = await exportHandler({ params: { id }, query: { format: 'txt' } }, exportReply);
     const text = (exportRes === exportReply ? exportReply.payload : exportRes) as string;
     expect(typeof text).toBe('string');
 
@@ -86,9 +88,9 @@ describe('rvpacker-txt import/export integration', () => {
     // 注释行字节级不变
     expect(text).toContain('<!>注释行\r\n');
 
-    // 多槽位：仅最后一槽被回填，前面槽位保留
+    // 多槽位：原译文槽位全部丢弃，分隔符后只填台账译文
     const aLine = outLines.find((l: string) => l.startsWith('A<#>'))!;
-    expect(aLine).toBe('A<#>一<#><#>新三');
+    expect(aLine).toBe('A<#>新三');
 
     // IN-GAME 前缀保留
     const inGameLine = outLines.find((l: string) => l.startsWith('<!>IN-GAME'))!;

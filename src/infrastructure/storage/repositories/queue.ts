@@ -8,11 +8,7 @@ function countOf(db: DatabaseSync, sql: string, ...params: (string | number)[]):
 }
 
 export function countQueueByTask(db: DatabaseSync, taskId: string): number {
-  return countOf(db, 'SELECT COUNT(*) c FROM queue WHERE task_id=?', taskId);
-}
-
-export function resetFailedQueue(db: DatabaseSync, taskId: string): void {
-  cachedPrepare(db, "UPDATE queue SET status='pending', failed_source=NULL WHERE task_id=? AND status='failed'").run(taskId);
+  return countOf(db, "SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='pending'", taskId);
 }
 
 export function listPendingQueueIdx(db: DatabaseSync, taskId: string): { idx: number }[] {
@@ -29,7 +25,7 @@ export function insertQueueOrIgnoreForRetranslate(db: DatabaseSync, q: { taskId:
 }
 
 export function updateQueuePendingAvoid(db: DatabaseSync, q: { taskId: string; idx: number; avoidNode: string | null }): void {
-  cachedPrepare(db, "UPDATE queue SET status='pending', failed_source=NULL, avoid_node=? WHERE task_id=? AND idx=?").run(q.avoidNode, q.taskId, q.idx);
+  cachedPrepare(db, "UPDATE queue SET status='pending', avoid_node=? WHERE task_id=? AND idx=?").run(q.avoidNode, q.taskId, q.idx);
 }
 
 export function insertQueuePending(db: DatabaseSync, q: { taskId: string; idx: number; sourceHash: string; preferredNode: string | null; priority: number }): void {
@@ -43,6 +39,10 @@ export function updateQueuePendingPreferred(db: DatabaseSync, q: { taskId: strin
 
 export function deleteQueueByTask(db: DatabaseSync, taskId: string): void {
   cachedPrepare(db, 'DELETE FROM queue WHERE task_id=?').run(taskId);
+}
+
+export function deleteQueueByStatus(db: DatabaseSync, taskId: string, status: string): void {
+  cachedPrepare(db, 'DELETE FROM queue WHERE task_id=? AND status=?').run(taskId, status);
 }
 
 export function deleteQueueEntry(db: DatabaseSync, taskId: string, idx: number): void {

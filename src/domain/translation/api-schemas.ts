@@ -10,6 +10,19 @@ const nullableString = z.union([z.string(), z.number(), z.null()]).transform(v =
 /** 可空数值：number.d.ts 兼容 sqlite 数值列。 */
 const nullableNumber = z.union([z.string(), z.number(), z.null()]).transform(v => (v == null ? null : Number(v)));
 
+/** 统一词条状态枚举（snake_case，与前端 CSS 类名、status-* 约定一致） */
+export const ENTRY_STATES = [
+  'untranslated',     // 从未译成功（待首次翻译）
+  'translated',       // 首次翻译成功（或导入/复用带入、手动应用，门禁通过）
+  'needs_retranslate',// 有译文但被标记需重译（手动/术语变更/门禁未过）
+  'retranslated',     // 重译已采纳（已被接受的新译文）
+  'no_translation',   // 系统确定性判定无需翻译：纯数字/编号
+  'untranslatable',   // 判定不可翻译但可被重译挽回：保留原文自动判定、结构检查全节点失败、手动「不翻译」
+  'failed',           // 节点/传输失败（可经 retry-failed 重试）
+] as const;
+
+export type EntryState = typeof ENTRY_STATES[number];
+
 /**
  * 阿里翻译 API 响应架构
  */
@@ -115,9 +128,10 @@ export type ProxySettingRow = z.infer<typeof ProxySettingRowSchema>;
 /**
  * Google 免费翻译 API 响应架构
  * 格式：[[["translated","original",...],...],...]
+ * 实测段元素含 int（下标4）与数组（下标7/8），内层放宽为 unknown 以避免 parse 抛错；提取仅用 seg[0]。
  */
 export const GoogleFreeTranslateResponseSchema = z.array(
-  z.array(z.array(z.union([z.string(), z.null()]))).optional()
+  z.array(z.union([z.array(z.unknown()), z.null()])).nullable().optional()
 ).optional();
 
 export type GoogleFreeTranslateResponse = z.infer<typeof GoogleFreeTranslateResponseSchema>;
@@ -157,12 +171,10 @@ export const LedgerRowSchema = z.object({
   channel: nullableString.optional(),
   node_id: nullableString.optional(),
   attempts: z.union([z.string(), z.number()]).transform(Number).default(0),
-  ok: z.union([z.boolean(), z.number()]).transform(v => Boolean(v)),
   error: nullableString.optional(),
   duration_ms: nullableNumber.optional(),
-  retranslate: z.union([z.boolean(), z.number()]).transform(v => Boolean(v)).optional(),
-  retranslated: z.union([z.boolean(), z.number()]).transform(v => Boolean(v)).optional(),
-  retranslate_reason: nullableString.optional(),
+  state: z.enum(ENTRY_STATES).default('untranslated'),
+  state_reason: nullableString.optional(),
   created_at: z.union([z.string(), z.number()]).transform(Number).optional(),
 }).passthrough();
 
@@ -175,7 +187,7 @@ export const QueueRowSchema = z.object({
   task_id: z.union([z.string(), z.number()]).transform(String),
   idx: z.union([z.string(), z.number()]).transform(Number),
   source_hash: z.union([z.string(), z.number()]).transform(String),
-  status: z.string(),
+  status: z.enum(['pending', 'claimed']),
   preferred_node: nullableString.optional(),
   priority: z.union([z.string(), z.number()]).transform(Number).default(0),
   avoid_node: nullableString.optional(),
