@@ -49,6 +49,38 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       ctx.loadReview(); ctx.loadRetranslate();
     };
   }
+  const keepPageBtn = document.getElementById('reviewKeepPageBtn')!;
+  if (keepPageBtn) {
+    keepPageBtn.disabled = !pageEntries.length;
+    keepPageBtn.onclick = async () => {
+      if (!pageEntries.length) return;
+      if (!confirm('将当前分页 ' + pageEntries.length + ' 条全部保留原文（译文回退原文）？')) return;
+      keepPageBtn.disabled = true;
+      try {
+        const res = await api('/ledger/batch-keep-original', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: pageEntries.map(r => ({ taskId: r.task_id, idx: r.idx })) }) });
+        showToast('已保留原文 ' + ((res && res.affected) ?? pageEntries.length) + ' 条', 'ok');
+      } catch { showToast('批量保留原文失败', 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
+    };
+  }
+  const validateBtn = document.getElementById('reviewValidateBtn')!;
+  if (validateBtn) {
+    validateBtn.disabled = !tid;
+    validateBtn.onclick = async () => {
+      if (!tid) return;
+      if (!confirm('将对当前任务全部已翻译条目跑一遍全量校验（未过术语/质量门禁的置为需重译）？')) return;
+      validateBtn.disabled = true;
+      try {
+        const res = await api('/ledger/validate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid }) });
+        if (res && res.error) { showToast('全量校验失败：' + res.error, 'error'); }
+        else {
+          const br = (res && res.byReason) || {};
+          showToast('校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）', 'ok');
+        }
+      } catch { showToast('全量校验失败', 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
+    };
+  }
   pageEntries.forEach(r => {
     const tr = document.createElement('tr');
     const st = reviewStatusOf(r);

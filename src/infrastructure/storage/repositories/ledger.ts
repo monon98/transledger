@@ -134,6 +134,12 @@ export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: num
   return Number(info?.changes ?? 0);
 }
 
+export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason: string): number {
+  // 全量校验专用：translated/retranslated 未过门禁(术语/质量)时置 needs_retranslate 并记录原因
+  const info = cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate', state_reason=? WHERE task_id=? AND idx=? AND state IN ('translated','retranslated')").run(stateReason, taskId, idx);
+  return Number(info?.changes ?? 0);
+}
+
 export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown } | undefined {
   return cachedGet<{ state?: unknown }>(db, 'SELECT state FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
 }

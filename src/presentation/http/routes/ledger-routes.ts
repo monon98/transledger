@@ -5,12 +5,14 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
 import { deleteEntryVersion, insertEntryVersion, hasEntryVersions } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
-import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+import { ENTRY_STATES, GlossaryRowSchema } from '../../../domain/translation/api-schemas.js';
+import { checkTermGate, type TermEntry } from '../../../application/term/term-service.js';
+import { structureChecks, semanticChecks } from '../../../application/quality/qa-gate.js';
 
 export interface LedgerRouteDeps {
   app: FastifyInstance;
@@ -32,6 +34,62 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         affected += markLedgerRetranslate(db, taskId, idx);
       }
       return { ok: true, affected };
+    } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+  });
+
+  app.post('/ledger/batch-keep-original', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
+    const body = (req.body ?? null) as { entries?: unknown } | null;
+    const entries = Array.isArray(body?.entries) ? body.entries : [];
+    let affected = 0;
+    try {
+      const db = storage.db;
+      for (const e of entries) {
+        const taskId = e?.taskId !== undefined ? String(e.taskId) : (e?.task_id !== undefined ? String(e.task_id) : '');
+        const idx = Number(e?.idx);
+        if (!taskId || !Number.isFinite(idx)) continue;
+        const row = getLedgerSource(db, taskId, idx);
+        if (!row) continue;
+        keepOriginalLedgerEntry(db, taskId, idx);
+        try { deleteQueueEntry(db, taskId, idx); } catch {}
+        try { deleteEntryVersion(db, taskId, idx); } catch {}
+        affected++;
+      }
+      return { ok: true, affected };
+    } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+  });
+
+  app.post('/ledger/validate-all', { schema: { body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+    const body = (req.body ?? null) as { taskId?: unknown } | null;
+    const taskId = body?.taskId !== undefined ? String(body.taskId) : '';
+    if (!taskId) return { error: 'taskId required' };
+    try {
+      const db = storage.db;
+      const grows = GlossaryRowSchema.partial().array().parse(db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(taskId));
+      const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
+      const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
+      const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
+      const rows = listLedgerEntriesByTask(db, taskId);
+      let checked = 0; let passed = 0; let skipped = 0;
+      const byReason = { term: 0, qa: 0, term_qa: 0 };
+      for (const row of rows) {
+        const idx = Number(row.idx);
+        const state = String(row.state ?? '');
+        if ((state !== 'translated' && state !== 'retranslated') || !Number.isFinite(idx)) { skipped++; continue; }
+        const source = String(row.source ?? '');
+        if (!source.trim()) { skipped++; continue; }
+        const target = String(row.target ?? '');
+        checked++;
+        const termOk = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
+        const qaOk = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa })].every((c) => c.passed);
+        if (termOk && qaOk) { passed++; continue; }
+        const reason = !termOk && !qaOk ? 'term+qa' : !termOk ? 'term' : 'qa';
+        if (markLedgerNeedsRetranslate(db, taskId, idx, reason) > 0) {
+          if (reason === 'term') byReason.term++;
+          else if (reason === 'qa') byReason.qa++;
+          else byReason.term_qa++;
+        }
+      }
+      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, skipped };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
