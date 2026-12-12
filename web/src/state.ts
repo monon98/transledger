@@ -1,5 +1,20 @@
 // Shared mutable state for the web client.
-export const state: any = {
+interface AppState {
+  routes: string[];
+  termScopeFilter: string;
+  PAGE_SIZE: number;
+  pageState: Record<string, number>;
+  pageSizes: Record<string, number>;
+  logsPageSize: number;
+  proxyEditing: boolean;
+  lastTasksSig: string;
+  forceTaskRender: boolean;
+  loadAllTimer: ReturnType<typeof setTimeout> | null;
+  loadAllRunning: boolean;
+  loadAllQueued: boolean;
+  importJob: Record<string, unknown> | null;
+}
+export const state: AppState = {
   routes: ['tasks', 'terms', 'review', 'retranslate', 'artifacts', 'nodes', 'proxy', 'logs', 'audit'],
   termScopeFilter: 'global',
   PAGE_SIZE: 10,
@@ -15,7 +30,7 @@ export const state: any = {
   importJob: null,
 };
 
-export function pageSizeFor(key: any) {
-  const v = parseInt((state.pageSizes as any)[key], 10);
+export function pageSizeFor(key: string) {
+  const v = parseInt(String(state.pageSizes[key]), 10);
   return Number.isFinite(v) && v >= 1 ? Math.min(200, v) : 10;
 }

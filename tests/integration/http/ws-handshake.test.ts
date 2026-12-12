@@ -40,10 +40,10 @@ describe('WS handshake auth', () => {
     });
   });
 
-  it('accepts /ws?token=valid', async () => {
-    const ws = await app.injectWS('/ws?token=' + encodeURIComponent(validToken));
-    // handshake succeeded (101 upgrade). Close cleanly.
-    ws.close();
+  it('rejects /ws?token=valid (legacy token removed)', async () => {
+    await expect(app.injectWS('/ws?token=' + encodeURIComponent(validToken))).rejects.toMatchObject({
+      message: expect.stringContaining('401'),
+    });
   });
 
   it('ws-ticket issuance requires auth', async () => {

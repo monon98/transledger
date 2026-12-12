@@ -3,8 +3,8 @@ import { api } from '../api';
 import { esc } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadGlossary(ctx: any) {
-  const sel = document.getElementById('termScopeSelect');
+export async function loadGlossary(ctx: AppContext) {
+  const sel = document.getElementById('termScopeSelect')!;
   const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
   const scopeParam = state.termScopeFilter || 'global';
   const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(state.pageState.terms || 1), pageSize: String(pageSizeFor('terms')) });
@@ -23,7 +23,7 @@ export async function loadGlossary(ctx: any) {
   if (state.termScopeFilter) sel.value = state.termScopeFilter;
   if (sel.value) state.termScopeFilter = sel.value;
 
-  const tbody = document.getElementById('glossaryBody');
+  const tbody = document.getElementById('glossaryBody')!;
   tbody.innerHTML = '';
   const pageRows = (gRes && Array.isArray(gRes.rows)) ? gRes.rows : [];
   const total = (gRes && typeof gRes.total === 'number') ? gRes.total : pageRows.length;
@@ -32,7 +32,7 @@ export async function loadGlossary(ctx: any) {
     state.pageState.terms = Math.max(1, Math.ceil(total / pageSizeFor('terms')));
     return ctx.loadGlossary();
   }
-  pageRows.forEach((x: any) => {
+  pageRows.forEach((x: Record<string, unknown>) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${esc(x.term)}</td>
       <td>
@@ -52,12 +52,12 @@ export async function loadGlossary(ctx: any) {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('glossaryPager', total, state.pageState.terms, (p: any) => { state.pageState.terms = p; ctx.loadGlossary(); }, pageSizeFor('terms'), 'terms');
-  tbody.querySelectorAll('button[data-action=delete-term]').forEach((btn: any) => {
+  pager('glossaryPager', total, state.pageState.terms, (p: number) => { state.pageState.terms = p; ctx.loadGlossary(); }, pageSizeFor('terms'), 'terms');
+  tbody.querySelectorAll('button[data-action=delete-term]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
-      const row = btn.closest('tr');
-      const kindSel = row.querySelector('select[data-field=kind]');
+      const row = btn.closest('tr')!;
+      const kindSel = row.querySelector('select[data-field=kind]')!;
       const kind = kindSel ? kindSel.value : 'candidate';
       const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : '';
       const params = new URLSearchParams();
@@ -66,64 +66,64 @@ export async function loadGlossary(ctx: any) {
       if (kind === 'fixed') { params.set('retranslateAffected','1'); params.set('async','1'); }
       row.remove();
       showToast(kind === 'fixed' ? '术语已删除，受影响词条正在后台标记重译' : '术语已删除', 'ok');
-      await api('/glossary/' + encodeURIComponent(term) + '?' + params.toString(), { method: 'DELETE' }).catch(()=>{});
+      await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' }).catch(()=>{});
       ctx.loadGlossary();
     });
   });
   // 保留原文：强制重新翻译相关词条
-  tbody.querySelectorAll('button[data-action=force-retranslate]').forEach((btn: any) => {
+  tbody.querySelectorAll('button[data-action=force-retranslate]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
       const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : '';
       const params = new URLSearchParams();
       if (scope) params.set('taskId', scope);
-      await api('/glossary/' + encodeURIComponent(term) + '/retranslate-affected?' + params.toString(), { method: 'POST' }).catch(()=>{});
+      await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' }).catch(()=>{});
       showToast('已标记相关词条需重译', 'ok');
     });
   });
   // 自动保存：类型下拉变更
-  tbody.querySelectorAll('select[data-field=kind]').forEach((sel: any) => {
+  tbody.querySelectorAll('select[data-field=kind]').forEach((sel) => {
     sel.addEventListener('change', async () => {
       const term = sel.dataset.term;
       const kind = sel.value;
-      const row = sel.closest('tr');
-      const target = row.querySelector('td:nth-child(3)').textContent.trim();
+      const row = sel.closest('tr')!;
+      const target = row.querySelector('td:nth-child(3)')!.textContent.trim();
       const targetVal = target === '-' ? null : target;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) }).catch(()=>{});
+      await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) }).catch(()=>{});
       showToast('类型已更新', 'ok');
     });
   });
 
-  tbody.querySelectorAll('button[data-action=edit-target]').forEach((btn: any) => {
+  tbody.querySelectorAll('button[data-action=edit-target]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
-      const row = btn.closest('tr');
-      const cur = row.querySelector('td:nth-child(3)').textContent.trim();
+      const row = btn.closest('tr')!;
+      const cur = row.querySelector('td:nth-child(3)')!.textContent.trim();
       const val = prompt('输入译文（留空清除）', cur === '-' ? '' : cur);
       if (val === null) return;
       const target = val.trim() || null;
-      const kind = row.querySelector('select[data-field=kind]').value;
+      const kind = row.querySelector('select[data-field=kind]')!.value;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-      await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
+      await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
       showToast('译文已更新', 'ok');
       ctx.loadGlossary();
     });
   });
-  tbody.querySelectorAll('button[data-action=translate-term]').forEach((btn: any) => {
+  tbody.querySelectorAll('button[data-action=translate-term]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
-      const first = await api('/glossary/' + encodeURIComponent(term) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }).catch(()=>null);
+      const first = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }).catch(()=>null);
       if (!first || !first.ok) { showToast('翻译失败：' + (first?.error || 'unknown'), 'error'); return; }
       const cands = Array.isArray(first.candidates) ? first.candidates : [];
       if (!cands.length) { showToast('无可用翻译节点', 'error'); return; }
-      const list = cands.map((c: any, i: any) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated).join('\n');
+      const list = cands.map((c: Record<string, unknown>, i: number) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated).join('\n');
       const pick = prompt('选择翻译节点（输入序号）：\n' + list, '1');
       if (pick === null) return;
       const idx = parseInt(pick, 10) - 1;
       if (!Number.isFinite(idx) || idx < 0 || idx >= cands.length) { showToast('序号无效，已取消', 'error'); return; }
       const chosen = cands[idx];
-      const res = await api('/glossary/' + encodeURIComponent(term) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: chosen.nodeId }) }).catch(()=>null);
+      const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: chosen.nodeId }) }).catch(()=>null);
       if (res && res.ok) {
         showToast('术语已翻译（' + chosen.nodeId + '）：' + (res.translated || chosen.translated || ''), 'ok');
       } else {

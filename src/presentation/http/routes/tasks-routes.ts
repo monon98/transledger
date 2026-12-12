@@ -9,6 +9,7 @@ import { countQueueByTask, resetFailedQueue, listPendingQueueIdx, insertQueueOrI
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositories/glossary.js';
+import { isRvpackerTemplate, renderRvpackerFromEntries, renderRvpackerTxt } from '../../../application/format/rvpacker-txt.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type Row = Record<string, unknown>;
@@ -63,7 +64,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return map;
     };
 
-    app.get('/tasks/:id/export', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+    app.get('/tasks/:id/export', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { format: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const id = sanitizeName(req.params?.id);
       const rows = listLedgerExportRows(storage.db, id);
       // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target
@@ -76,6 +77,39 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         } catch {}
         return fallback;
       };
+      // rvpacker-txt 导出（?format=rvpacker-txt）：有导入模板则按模板逐行回填最后一槽
+      // （注释行/空行/IN-GAME 前缀/前置槽位原样保留）；无模板则按 idx 从台账渲染原文<#>译文
+      if ((req.query as { format?: unknown } | undefined)?.format === 'rvpacker-txt') {
+        const targets = new Map<number, string>();
+        for (const r of rows) {
+          if (!r.target || !r.ok || r.channel === 'no-translation') continue;
+          targets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''))));
+        }
+        let text: string | null = null;
+        try {
+          const fsPromises = await import('node:fs/promises');
+          const raw = await fsPromises.readFile(`data/tasks/${id}.rvpacker.json`, 'utf-8');
+          const parsed: unknown = JSON.parse(raw);
+          if (isRvpackerTemplate(parsed)) text = renderRvpackerTxt(parsed, targets);
+        } catch {}
+        if (text === null) {
+          text = renderRvpackerFromEntries(rows.filter((r) => r.source && r.ok).map((r) => ({ idx: Number(r.idx ?? 0), source: String(r.source ?? ''), target: targets.get(Number(r.idx ?? 0)) ?? '' })));
+        }
+        try {
+          const fsPromises = await import('node:fs/promises');
+          await fsPromises.mkdir('data/output', { recursive: true });
+          await fsPromises.writeFile(`data/output/${id}.txt`, text);
+          try {
+            const stat = await fsPromises.stat(`data/output/${id}.txt`);
+            const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+            const now = Date.now();
+            const taskRow = getTaskNameRow(storage.db, id);
+            upsertArtifact(storage.db, { id: `artifact-${id}-rvpacker`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.txt`, filePath: `data/output/${id}.txt`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.txt`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+          } catch {}
+        } catch {}
+        reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
+        return reply.type('text/plain; charset=utf-8').send(text);
+      }
       const exported = buildExportMap(rows.filter((r) => r.target && r.ok).map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? '')) })));
       try {
         const fsPromises = await import('node:fs/promises');

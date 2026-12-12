@@ -3,15 +3,15 @@ import { api, downloadWithAuth } from '../api';
 import { esc, formatBytes } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadArtifacts(ctx: any) {
+export async function loadArtifacts(ctx: AppContext) {
   try {
     const r = await api('/settings/artifacts');
-    const el = document.getElementById('artifactRetentionDays');
+    const el = document.getElementById('artifactRetentionDays')!;
     if (el && r && r.retentionDays != null) el.value = r.retentionDays;
   } catch {}
   try {
     const r2 = await api('/settings/logs');
-    const el2 = document.getElementById('logRetentionDays');
+    const el2 = document.getElementById('logRetentionDays')!;
     if (el2 && r2 && r2.retentionDays != null) el2.value = r2.retentionDays;
   } catch {}
   const page = state.pageState.artifacts;
@@ -19,30 +19,30 @@ export async function loadArtifacts(ctx: any) {
   const offset = (page - 1) * pageSize;
   const data = await api('/artifacts?limit=' + pageSize + '&offset=' + offset).catch(() => ({ items: [], total: 0 }));
   const items = Array.isArray(data.items) ? data.items : [];
-  const tbody = document.getElementById('artifactsBody');
+  const tbody = document.getElementById('artifactsBody')!;
   if (!tbody) return;
   tbody.innerHTML = '';
-  items.forEach((a: any) => {
+  items.forEach((a: Record<string, unknown>) => {
     const tr = document.createElement('tr');
-    const sizeText = formatBytes(a.sizeBytes);
-    const downloadHref = a.downloadUrl || ('/artifacts/' + encodeURIComponent(a.id) + '/download');
-    tr.innerHTML = `<td>${esc(a.id)}</td><td>${esc(a.taskId || '-')}</td><td>${esc(a.fileName)}</td><td>${esc(sizeText)}</td><td>${a.createdAt ? new Date(a.createdAt).toLocaleString() : '-'}</td><td>${a.expiresAt ? new Date(a.expiresAt).toLocaleString() : '-'}</td>
+    const sizeText = formatBytes(a.sizeBytes as number);
+    const downloadHref = (a.downloadUrl as string) || ('/artifacts/' + encodeURIComponent(String(a.id as string)) + '/download');
+    tr.innerHTML = `<td>${esc(a.id)}</td><td>${esc(a.taskId || '-')}</td><td>${esc(a.fileName)}</td><td>${esc(sizeText)}</td><td>${a.createdAt ? new Date(a.createdAt as string).toLocaleString() : '-'}</td><td>${a.expiresAt ? new Date(a.expiresAt as string).toLocaleString() : '-'}</td>
       <td>
         <button data-action="download-artifact" data-url="${esc(downloadHref)}" data-file="${esc(a.fileName || 'artifact')}">下载</button>
         <button data-action="delete-artifact" data-id="${esc(a.id)}">删除</button>
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('artifactsPager', (data.total ?? items.length), page, (pp: any) => { state.pageState.artifacts = pp; ctx.loadArtifacts(); });
-  tbody.querySelectorAll('button[data-action=download-artifact]').forEach((btn: any) => {
+  pager('artifactsPager', ((data.total as number) ?? items.length), page, (pp: number) => { state.pageState.artifacts = pp; ctx.loadArtifacts(); });
+  tbody.querySelectorAll('button[data-action=download-artifact]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      try { await downloadWithAuth(btn.dataset.url, btn.dataset.file || 'artifact'); } catch (e: any) { showToast('下载失败：' + (e && e.message ? e.message : e), 'error'); }
+      try { await downloadWithAuth(btn.dataset.url as string, btn.dataset.file || 'artifact'); } catch (e) { showToast('下载失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
     });
   });
-  tbody.querySelectorAll('button[data-action=delete-artifact]').forEach((btn: any) => {
+  tbody.querySelectorAll('button[data-action=delete-artifact]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm('确认删除该产物？')) return;
-      await api('/artifacts/' + encodeURIComponent(btn.dataset.id), { method: 'DELETE' }).catch(() => {});
+      await api('/artifacts/' + encodeURIComponent(String(btn.dataset.id as string)), { method: 'DELETE' }).catch(() => {});
       showToast('已删除', 'ok');
       ctx.loadArtifacts();
     });

@@ -65,12 +65,13 @@
 - 默认关闭（`AUTH_ENABLED` 未设/非 `true`）。
 - 启用：`AUTH_ENABLED=true`，可选 `ADMIN_USER`（默认 admin）、`ADMIN_PASS`（默认 admin）。
 - 生产环境必须启用并设置强密码。
-- WS 票据：`POST /auth/ws-ticket`（需 Bearer 登录令牌）签发 60s 一次性票据，握手时以 `?ticket=` 消费；复用/过期/伪造返回 401，`token=` 与 `ticket=` 在访问日志中脱敏。过渡期决策：`?token=<登录令牌>` 与 Bearer 继续被接受（现有 Web 客户端仍以 `?token=` 连接 `/ws`），客户端切换至票据后移除该 legacy 接受面。
+- WS 票据：`POST /auth/ws-ticket`（需 Bearer 登录令牌）签发 60s 一次性票据，握手时以 `?ticket=` 消费；复用/过期/伪造返回 401，`ticket=` 在访问日志中脱敏。Legacy `?token=` 与 Bearer header 在 `/ws` 升级路径已移除，仅接受 `?ticket=`。
 
 ### 配置
 - `config/default.json`：端口、worker 数、存储路径、日志级别。
 - 环境变量覆盖：`PORT`、`DB_PATH`、`LOG_PATH`、`AUTH_ENABLED`、`ADMIN_USER`、`ADMIN_PASS`、`PROXY_ENABLED`。
 
-### 限制与约束
-- `spawnSync`/argv 数组传参等旧文档描述与代码可能不一致；以代码为准。
-- 日志同步写入可能阻塞事件循环。
+## Docker 静态验证（Round 5）
+
+- 本地环境 Docker 客户端 29.8.1 可用，但 daemon 不可达（npipe 缺失），无法实际 build/run；已将 `docker build` + 容器冒烟（`/health`、`/readyz`、`/ui`）纳入 `.github/workflows/ci.yml` 的 `docker` job 作为持久门禁。
+- 静态检查：Dockerfile 多阶段 node:22.21.1-alpine，`pnpm install --frozen-lockfile`，build，runtime 非 root `node` 用户，HEALTHCHECK `/readyz`；`.dockerignore` 排除 data/。

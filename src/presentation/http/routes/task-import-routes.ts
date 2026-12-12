@@ -4,7 +4,7 @@ import type { Logger } from 'pino';
 import type { createTaskImportService } from '../../../application/task/task-import-service.js';
 import type { createRunTranslationService } from '../../../application/translation/run-translation.js';
 
-type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown };
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
 import { insertImportingTask, getTaskStatus } from '../../../infrastructure/storage/repositories/tasks.js';
 import { listLedgerSourcesByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { getCheckpointData } from '../../../infrastructure/storage/repositories/checkpoint.js';
@@ -32,7 +32,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
     importingTasks, runningTasks, runTaskImport, runTermExtraction, runTranslationService, broadcastImportProgress, setImportCheckpoint,
   } = ctx;
 
-    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' } } } } }, async (req, reply) => {
+    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' } } } } }, async (req, reply) => {
       const body = req.body as ImportBody | null;
       const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
       const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');

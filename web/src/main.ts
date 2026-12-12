@@ -4,6 +4,26 @@ import { state } from './state';
 import { ensureAuth, api } from './api';
 import { setToken } from './auth';
 import { showToast, pager } from './ui';
+interface AppContext {
+  state: typeof state;
+  api: typeof api;
+  esc: typeof esc;
+  formatBytes: typeof formatBytes;
+  showToast: typeof showToast;
+  pager: typeof pager;
+  pageSizeFor: typeof pageSizeFor;
+  loadNodes: () => unknown;
+  loadTasks: (force?: unknown) => unknown;
+  loadGlossary: () => unknown;
+  loadAudit: () => unknown;
+  loadLogs: () => unknown;
+  loadProxy: () => unknown;
+  loadReview: (taskId?: unknown) => unknown;
+  loadRetranslate: (taskId?: unknown) => unknown;
+  loadArtifacts: () => unknown;
+  loadAll: () => unknown;
+  scheduleLoadAll: (delay?: number) => unknown;
+}
 import * as nodesPage from './pages/nodes';
 import * as tasksPage from './pages/tasks';
 import * as glossaryPage from './pages/glossary';
@@ -21,13 +41,13 @@ function currentRoute() {
 
 function renderRoute() {
   const r = currentRoute();
-  document.querySelectorAll('.view').forEach((v: any) => v.classList.remove('active'));
+  document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
   const el = document.getElementById('view-' + r);
   if (el) el.classList.add('active');
-  document.querySelectorAll('nav a').forEach((a: any) => {
+  document.querySelectorAll('nav a').forEach((a) => {
     a.classList.toggle('active', a.dataset.route === r);
   });
-  if (r !== 'logs') { try { stopLogsRealtime(); } catch (_: any) {} }
+  if (r !== 'logs') { try { stopLogsRealtime(); } catch (_) {} }
   if (r === 'retranslate') loadRetranslate();
   if (r === 'artifacts') loadArtifacts();
   if (r === 'logs') loadLogs();
@@ -36,30 +56,30 @@ function renderRoute() {
 window.addEventListener('hashchange', renderRoute);
 renderRoute();
 
-let ctx: any = undefined;
+let ctx!: AppContext;
 function loadNodes() { return nodesPage.loadNodes(ctx); }
-function loadTasks(force = undefined) { return tasksPage.loadTasks(ctx, force); }
+function loadTasks(force: unknown = undefined) { return tasksPage.loadTasks(ctx, force); }
 function loadGlossary() { return glossaryPage.loadGlossary(ctx); }
 function loadAudit() { return auditPage.loadAudit(ctx); }
 function loadLogs() { return logsPage.loadLogs(ctx); }
 function loadProxy() { return proxyPage.loadProxy(ctx); }
-function loadReview(taskId?: any) { return reviewPage.loadReview(ctx, taskId); }
-function loadRetranslate(taskId?: any) { return retranslatePage.loadRetranslate(ctx, taskId); }
+function loadReview(taskId?: unknown) { return reviewPage.loadReview(ctx, taskId); }
+function loadRetranslate(taskId?: unknown) { return retranslatePage.loadRetranslate(ctx, taskId); }
 function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
 
 
 
 
-document.getElementById('termScopeSelect').addEventListener('change', (e: any) => { state.termScopeFilter = e.target.value; state.pageState.terms = 1; loadGlossary(); });
-document.getElementById('termKindFilter').addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
+document.getElementById('termScopeSelect')!.addEventListener('change', (e) => { state.termScopeFilter = (e.target as HTMLSelectElement).value; state.pageState.terms = 1; loadGlossary(); });
+document.getElementById('termKindFilter')!.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
 // 手动加入术语（写入当前范围）：复用 POST /glossary/:term 的 upsert，术语不存在时即新建
 document.getElementById('addTermBtn')?.addEventListener('click', async () => {
-  const input = document.getElementById('newTermText');
+  const input = document.getElementById('newTermText')!;
   const term = (input?.value || '').trim();
   if (!term) { showToast('请输入术语', 'error'); return; }
   const kind = document.getElementById('newTermKind')?.value || 'candidate';
   const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-  const r = await api('/glossary/' + encodeURIComponent(term), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId, source: 'manual' }) }).catch(()=>null);
+  const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId, source: 'manual' }) }).catch(()=>null);
   if (r && r.ok) { showToast('已加入术语：' + term, 'ok'); input.value = ''; state.pageState.terms = 1; loadGlossary(); }
   else showToast('加入术语失败', 'error');
 });
@@ -73,7 +93,7 @@ document.getElementById('batchDeleteTermsBtn')?.addEventListener('click', async 
   if (r && r.ok) { showToast('已批量删除 ' + (r.deleted ?? 0) + ' 条低频术语', 'ok'); state.pageState.terms = 1; loadGlossary(); }
   else showToast('批量删除失败', 'error');
 });
-document.getElementById('translateAllTermsBtn').addEventListener('click', async () => {
+document.getElementById('translateAllTermsBtn')!.addEventListener('click', async () => {
   const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
   const r = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: scope }) }).catch(()=>null);
   if (r && r.ok) showToast('一键翻译完成：成功 ' + r.okCount + ' / 失败 ' + r.failCount, 'ok');
@@ -82,18 +102,18 @@ document.getElementById('translateAllTermsBtn').addEventListener('click', async 
 });
 
 
-let logsRealtimeTimer: any = null;
+let logsRealtimeTimer: ReturnType<typeof setTimeout> | null = null;
 function stopLogsRealtime() {
   if (logsRealtimeTimer) { clearInterval(logsRealtimeTimer); logsRealtimeTimer = null; }
 }
 function logsRealtimeOn() {
-  const el = document.getElementById('logRealtime');
-  return !!(el && el.checked);
+  const el = document.getElementById('logRealtime')!;
+  return !!(el && (el as HTMLInputElement).checked);
 }
 
-document.getElementById('proxyImportUrlBtn').addEventListener('click', async () => {
-  const url = document.getElementById('proxyUrl').value.trim();
-  const status = document.getElementById('proxyStatus');
+document.getElementById('proxyImportUrlBtn')!.addEventListener('click', async () => {
+  const url = (document.getElementById('proxyUrl') as HTMLInputElement).value.trim();
+  const status = document.getElementById('proxyStatus')!;
   if (!url) { status.textContent = '请输入订阅 URL'; showToast('请输入订阅 URL', 'error'); return; }
   status.textContent = '导入中…';
   try {
@@ -102,13 +122,13 @@ document.getElementById('proxyImportUrlBtn').addEventListener('click', async () 
     status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
     showToast(`导入 ${r.imported} 个节点`, 'ok');
     await loadProxy();
-  } catch (e: any) {
-    status.textContent = '导入失败：' + e.message;
-    showToast('导入失败：' + e.message, 'error');
+  } catch (e) {
+    status.textContent = '导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e));
+    showToast('导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
   }
 });
-document.getElementById('proxyRefreshBtn').addEventListener('click', async () => {
-  const status = document.getElementById('proxyStatus');
+document.getElementById('proxyRefreshBtn')!.addEventListener('click', async () => {
+  const status = document.getElementById('proxyStatus')!;
   status.textContent = '刷新中…';
   try {
     const r = await api('/proxy/refresh', { method: 'POST' });
@@ -116,51 +136,52 @@ document.getElementById('proxyRefreshBtn').addEventListener('click', async () =>
     status.textContent = `刷新：导入 ${r.imported} 个，共 ${r.total} 个`;
     showToast(`刷新：${r.imported} 个节点`, 'ok');
     await loadProxy();
-  } catch (e: any) {
-    status.textContent = '刷新失败：' + e.message;
-    showToast('刷新失败：' + e.message, 'error');
+  } catch (e) {
+    status.textContent = '刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e));
+    showToast('刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
   }
 });
-const _autoRefreshSave = document.getElementById('proxyAutoRefreshSaveBtn');
+const _autoRefreshSave = document.getElementById('proxyAutoRefreshSaveBtn')!;
 if (_autoRefreshSave) _autoRefreshSave.addEventListener('click', async () => {
-  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 1440) * 60 * 1000);
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin')!.value) || 1440) * 60 * 1000);
   const autoRefresh = !!document.getElementById('proxyAutoRefresh')?.checked;
   try {
     const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, autoRefresh }) });
     if (r.error) throw new Error(r.error);
     showToast('自动刷新设置已保存，下次开始翻译时生效', 'ok');
-  } catch (e: any) { showToast('保存失败：' + e.message, 'error'); }
+  } catch (e) { showToast('保存失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error'); }
 });
 
-document.getElementById('proxyToggle').addEventListener('change', async (e: any) => {
-  const status = document.getElementById('proxyStatus');
+document.getElementById('proxyToggle')!.addEventListener('change', async (e) => {
+  const status = document.getElementById('proxyStatus')!;
   try {
-    const r = await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) });
+    const r = await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target!.checked }) });
     status.textContent = r.enabled ? '代理已启用' : '代理已关闭';
     showToast(r.enabled ? '代理已启用' : '代理已关闭', 'ok');
-  } catch (err: any) {
-    status.textContent = '切换失败：' + err.message + '（请确认 daemon 已重启为最新构建）';
-    showToast('切换失败：' + err.message, 'error');
-    e.target.checked = !e.target.checked;
+  } catch (err) {
+    const _e = err instanceof Error ? err : new Error(String(err));
+    status.textContent = '切换失败：' + (err instanceof Error ? (err as { message?: string })?.message : String(err)) + '（请确认 daemon 已重启为最新构建）';
+    showToast('切换失败：' + (err instanceof Error ? (err as { message?: string })?.message : String(err)), 'error');
+    e.target!.checked = !e.target!.checked;
   }
   loadProxy();
 });
-document.getElementById('proxyMaxActive').addEventListener('change', async (e: any) => {
-  const v = Number(e.target.value);
+document.getElementById('proxyMaxActive')!.addEventListener('change', async (e) => {
+  const v = Number(e.target!.value);
   if (!Number.isFinite(v) || v < 1) { showToast('备选池大小需 ≥1', 'error'); loadProxy(); return; }
   try {
     const r = await api('/proxy/max-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxActive: v }) });
     if (r.error) throw new Error(r.error);
     showToast(`备选池大小已保存（${r.maxActive}），下次开始翻译时生效`, 'ok');
-  } catch (err: any) {
-    showToast('设置失败：' + err.message, 'error');
+  } catch (err) {
+    showToast('设置失败：' + (err instanceof Error ? (err as { message?: string })?.message : String(err)), 'error');
     loadProxy();
   }
 });
 
-document.getElementById('proxyImportBtn').addEventListener('click', async () => {
-  const yaml = document.getElementById('proxyYaml').value;
-  const status = document.getElementById('proxyStatus');
+document.getElementById('proxyImportBtn')!.addEventListener('click', async () => {
+  const yaml = (document.getElementById('proxyYaml') as HTMLTextAreaElement).value;
+  const status = document.getElementById('proxyStatus')!;
   if (!yaml.trim()) { status.textContent = '请先粘贴 Clash YAML'; showToast('请先粘贴 Clash YAML', 'error'); return; }
   status.textContent = '导入中…';
   try {
@@ -168,31 +189,31 @@ document.getElementById('proxyImportBtn').addEventListener('click', async () => 
     status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
     showToast(`导入 ${r.imported} 个节点`, 'ok');
     await loadProxy();
-  } catch (e: any) {
-    status.textContent = '导入失败：' + e.message + '（请确认 daemon 已重启为最新构建）';
-    alert('导入失败：' + e.message);
+  } catch (e) {
+    status.textContent = '导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)) + '（请确认 daemon 已重启为最新构建）';
+    alert('导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)));
   }
 });
-document.getElementById('proxyHealthBtn').addEventListener('click', async () => {
+document.getElementById('proxyHealthBtn')!.addEventListener('click', async () => {
   try {
     const r = await api('/proxy/health', { method: 'POST' });
-    const healthy = (r.endpoints || []).filter((e: any) => e.healthy).length;
+    const healthy = (r.endpoints || []).filter((e: Record<string, unknown>) => e.healthy).length;
     showToast(`健康检查：${healthy}/${(r.endpoints||[]).length} 可用`, 'ok');
     loadProxy();
-  } catch (e: any) {
-    showToast('健康检查失败：' + e.message, 'error');
+  } catch (e) {
+    showToast('健康检查失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
   }
 });
 
-document.getElementById('reviewLoadBtn').addEventListener('click', () => { state.pageState.review = 1; loadReview(); });
-document.getElementById('reviewKeyword').addEventListener('keydown', (e: any) => { if (e.key === 'Enter') { state.pageState.review = 1; loadReview(); } });
-document.getElementById('reviewStatusFilter').addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
+document.getElementById('reviewLoadBtn')!.addEventListener('click', () => { state.pageState.review = 1; loadReview(); });
+document.getElementById('reviewKeyword')!.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.review = 1; loadReview(); } });
+document.getElementById('reviewStatusFilter')!.addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
 document.getElementById('reviewTaskSelect')?.addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
 
-document.getElementById('rtLoadBtn').addEventListener('click', () => { state.pageState.retranslate = 1; loadRetranslate(); });
+document.getElementById('rtLoadBtn')!.addEventListener('click', () => { state.pageState.retranslate = 1; loadRetranslate(); });
 // init task select on first show
 // add rtTaskSelect change handler
-document.getElementById('rtTaskSelect').addEventListener('change', () => { state.pageState.retranslate = 1; loadRetranslate(); });
+document.getElementById('rtTaskSelect')!.addEventListener('change', () => { state.pageState.retranslate = 1; loadRetranslate(); });
 
 async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
@@ -204,7 +225,7 @@ async function loadAll() {
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
   }
 }
-function scheduleLoadAll(delay: any = 0) {
+function scheduleLoadAll(delay = 0) {
   if (state.loadAllTimer) return;
   state.loadAllTimer = setTimeout(() => {
     state.loadAllTimer = null;
@@ -233,7 +254,7 @@ ctx = {
   scheduleLoadAll,
 };
 
-document.getElementById('createTaskBtn').addEventListener('click', async () => {
+document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
     { idx: 0, source: 'Hello world, welcome to DeepSeek Translate.' },
     { idx: 1, source: 'This is a test sentence for the translation pipeline.' },
@@ -267,55 +288,56 @@ document.getElementById('createTaskBtn').addEventListener('click', async () => {
 
 
 const importUi = {
-  panel: () => document.getElementById('importPanel'),
-  title: () => document.getElementById('importTitle'),
-  stage: () => document.getElementById('importStage'),
-  pct: () => document.getElementById('importPct'),
-  bar: () => document.getElementById('importBar'),
-  detail: () => document.getElementById('importDetail'),
-  err: () => document.getElementById('importError'),
-  term: () => document.getElementById('importTermStatus'),
-  retry: () => document.getElementById('importRetryBtn'),
-  dismiss: () => document.getElementById('importDismissBtn'),
-  btn: () => document.getElementById('importFileBtn'),
+  panel: () => document.getElementById('importPanel')!,
+  title: () => document.getElementById('importTitle')!,
+  stage: () => document.getElementById('importStage')!,
+  pct: () => document.getElementById('importPct')!,
+  bar: () => document.getElementById('importBar')!,
+  detail: () => document.getElementById('importDetail')!,
+  err: () => document.getElementById('importError')!,
+  term: () => document.getElementById('importTermStatus')!,
+  retry: () => document.getElementById('importRetryBtn')!,
+  dismiss: () => document.getElementById('importDismissBtn')!,
+  btn: () => document.getElementById('importFileBtn')!,
 };
 
-function setImportBusy(busy: any) {
+function setImportBusy(busy: unknown) {
   const btn = importUi.btn();
   if (btn) { btn.disabled = !!busy; btn.textContent = busy ? '导入中…' : '导入并创建任务'; }
-  const input = document.getElementById('importFileInput');
+  const input = document.getElementById('importFileInput')!;
   if (input) input.disabled = !!busy;
 }
-function showImportPanel(show: any) {
+function showImportPanel(show: unknown) {
   const p = importUi.panel();
   if (p) p.style.display = show ? 'block' : 'none';
 }
-function setImportProgress({ title, stage, pct, detail, error, termStatus, done, failed, showRetry }: any) {
+function setImportProgress(opts: { title?: unknown; stage?: unknown; pct?: unknown; detail?: unknown; error?: unknown; termStatus?: unknown; done?: unknown; failed?: unknown; showRetry?: unknown }) {
+  const { title, stage, pct, detail, error, termStatus, done, failed, showRetry } = opts || {};
   showImportPanel(true);
-  if (title != null && importUi.title()) importUi.title().textContent = title;
-  if (stage != null && importUi.stage()) importUi.stage().textContent = stage;
+  if (title != null && importUi.title()) importUi.title().textContent = String(title);
+  if (stage != null && importUi.stage()) importUi.stage().textContent = String(stage);
   if (pct != null) {
-    const v = Math.max(0, Math.min(100, pct));
+    const v = Math.max(0, Math.min(100, Number(pct)));
     if (importUi.pct()) importUi.pct().textContent = v.toFixed(0) + '%';
     if (importUi.bar()) { importUi.bar().style.width = v + '%'; importUi.bar().className = 'progress-bar' + (failed ? ' error' : (done ? ' done' : '')); }
   }
-  if (detail != null && importUi.detail()) importUi.detail().textContent = detail;
-  if (importUi.err()) { importUi.err().style.display = error ? 'block' : 'none'; importUi.err().textContent = error || ''; }
-  if (importUi.term()) { importUi.term().style.display = termStatus ? 'block' : 'none'; importUi.term().innerHTML = termStatus || ''; }
+  if (detail != null && importUi.detail()) importUi.detail().textContent = String(detail);
+  if (importUi.err()) { importUi.err().style.display = error ? 'block' : 'none'; importUi.err().textContent = String(error || ''); }
+  if (importUi.term()) { importUi.term().style.display = termStatus ? 'block' : 'none'; importUi.term().innerHTML = String(termStatus || ''); }
   if (importUi.retry()) importUi.retry().style.display = showRetry ? 'inline-block' : 'none';
 }
 function nextTick() { return new Promise(resolve => setTimeout(resolve, 0)); }
-function readFileAsText(file: any, onProgress: any): Promise<any> {
+function readFileAsText(file: File, onProgress: (loaded: number, total: number) => void): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error || new Error('文件读取失败'));
-    reader.onprogress = (e: any) => { if (e && e.lengthComputable && onProgress) onProgress(e.loaded, e.total); };
+    reader.onprogress = (e) => { if (e && e.lengthComputable && onProgress) onProgress(e.loaded, e.total); };
     reader.onload = () => resolve(String(reader.result || ''));
     reader.readAsText(file);
   });
 }
-function extLower(name: any) { return String(name || '').toLowerCase(); }
-function normalizeImportedEntries(raw: any) {
+function extLower(name: string) { return String(name || '').toLowerCase(); }
+function normalizeImportedEntries(raw: string) {
   const out = [];
   if (Array.isArray(raw)) {
     for (let i = 0; i < raw.length; i++) {
@@ -336,10 +358,17 @@ function normalizeImportedEntries(raw: any) {
   }
   return out;
 }
-async function parseFileToEntries(file: any) {
+// rvpacker-txt: sniffed on '<#>' presence; template rides along in the import
+// payload so the daemon can persist it and export ?format=rvpacker-txt can
+// refill the last slot per line while keeping comments/blank lines verbatim.
+let pendingRvpackerTemplate: unknown = null;
+const RVPACKER_SEP = '<#>';
+const RVPACKER_IN_GAME_PREFIX = '<!>IN-GAME DISPLAYED NAME: ';
+async function parseFileToEntries(file: File) {
+  pendingRvpackerTemplate = null;
   const name = extLower(file.name);
   setImportProgress({ title: '导入：' + file.name, stage: '读取文件', pct: 0, detail: '正在读取文件（' + formatBytes(file.size) + '）…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
-  const text = await readFileAsText(file, (loaded: any, total: any) => {
+  const text = await readFileAsText(file, (loaded: number, total: number) => {
     const pct = total ? (loaded / total * 30) : 10;
     setImportProgress({ stage: '读取文件', pct, detail: '正在读取文件：' + formatBytes(loaded) + ' / ' + formatBytes(total) });
   });
@@ -348,7 +377,7 @@ async function parseFileToEntries(file: any) {
   let entries = [];
   if (name.endsWith('.json')) {
     let obj;
-    try { obj = JSON.parse(text); } catch (e: any) { throw new Error('JSON 解析失败：' + (e && e.message ? e.message : e), { cause: e }); }
+    try { obj = JSON.parse(String(text)); } catch (e) { throw new Error('JSON 解析失败：' + String((e as Error)?.message || e), { cause: e }); }
     await nextTick();
     const normalized = normalizeImportedEntries(obj);
     // chunked filter to keep UI responsive
@@ -363,6 +392,37 @@ async function parseFileToEntries(file: any) {
       setImportProgress({ stage: '解析文件', pct, detail: '正在解析条目：' + Math.min(i + chunk, normalized.length) + ' / ' + normalized.length });
       if (i + chunk < normalized.length) await nextTick();
     }
+  } else if (String(text || '').includes(RVPACKER_SEP) || String(text || '').includes(RVPACKER_IN_GAME_PREFIX)) {
+    // rvpacker TXT: 原文<#>译文; <!> comment lines kept in template only,
+    // IN-GAME DISPLAYED NAME lines become normal entries (prefix kept in template);
+    // existing translation = last non-empty slot; \# preserved literally.
+    const body = String(text || '').replace(/^\uFEFF/, '');
+    const eol = body.includes('\r\n') ? '\r\n' : '\n';
+    const rawLines = body.split(/\r\n|\n|\r/);
+    const tplLines: Array<{ kind: string; raw?: string; idx?: number; prefix?: string; segments?: string[]; hasSeparator?: boolean }> = [];
+    const chunk = 5000;
+    let idx = 0;
+    for (let i = 0; i < rawLines.length; i += chunk) {
+      const end = Math.min(i + chunk, rawLines.length);
+      for (let k = i; k < end; k++) {
+        const raw = String(rawLines[k] || '');
+        const inGame = raw.startsWith(RVPACKER_IN_GAME_PREFIX);
+        if ((!inGame && raw.startsWith('<!>')) || raw.trim() === '') { tplLines.push({ kind: 'raw', raw }); continue; }
+        const prefix = inGame ? RVPACKER_IN_GAME_PREFIX : '';
+        const segments = raw.slice(prefix.length).split(RVPACKER_SEP);
+        const source = segments[0] || '';
+        if (source.trim() === '') { tplLines.push({ kind: 'raw', raw }); continue; }
+        let target = undefined;
+        for (let s = segments.length - 1; s >= 1; s--) { if (String(segments[s] || '').trim() !== '') { target = segments[s]; break; } }
+        const entryIdx = idx++;
+        tplLines.push({ kind: 'entry', idx: entryIdx, prefix, segments, hasSeparator: segments.length > 1 });
+        entries.push(target !== undefined ? { idx: entryIdx, source, target } : { idx: entryIdx, source });
+      }
+      const pct = 35 + (rawLines.length ? (end / rawLines.length * 45) : 45);
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + rawLines.length + '（有效条目 ' + entries.length + '）' });
+      if (end < rawLines.length) await nextTick();
+    }
+    pendingRvpackerTemplate = { format: 'rvpacker-txt', separator: RVPACKER_SEP, eol, lines: tplLines };
   } else {
     // TXT: parse in chunks by lines
     const lines = String(text || '').split(/\r?\n/);
@@ -389,8 +449,8 @@ async function parseFileToEntries(file: any) {
   return entries;
 }
 
-async function submitImportPayload(payload: any) {
-  setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交到后端（条目 ' + (payload.entries ? payload.entries.length : 0) + '）…' });
+async function submitImportPayload(payload: Record<string, unknown>) {
+  setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交到后端（条目 ' + (payload.entries ? (payload.entries as { length?: number }).length || 0 : 0) + '）…' });
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   if (!res || res.error) {
     const err = (res && res.error) ? res.error : '未知错误';
@@ -399,7 +459,7 @@ async function submitImportPayload(payload: any) {
   return res;
 }
 
-function termStatusHtml(stage: any, done: any, failed: any) {
+function termStatusHtml(stage: unknown, done: boolean, failed: boolean) {
   if (stage === 'terms') return '<span class="status-badge status-needs_retranslate">术语分析中</span> 正在提取/生成术语…';
   if (stage === 'ledger') return '<span class="status-badge status-retranslated">写入中</span> 术语分析已完成，正在写入账本/队列…';
   if (stage === 'file') return '<span class="status-badge status-retranslated">收尾中</span> 正在写入任务文件…';
@@ -408,12 +468,12 @@ function termStatusHtml(stage: any, done: any, failed: any) {
   return '<span class="status-badge status-untranslated">术语待处理</span> 等待后端导入/术语分析…';
 }
 
-async function waitForImportCompletion(taskId: any, opts: any) {
-  const timeoutMs = (opts && opts.timeoutMs) || 10 * 60 * 1000;
+async function waitForImportCompletion(taskId: unknown, opts: unknown) {
+  const timeoutMs = ((opts as { timeoutMs?: number } | null)?.timeoutMs) || 10 * 60 * 1000;
   const started = Date.now();
   let lastStage = 'started';
   while (Date.now() - started < timeoutMs) {
-    if (state.importJob && state.importJob.taskId === taskId && state.importJob.failed) throw new Error(state.importJob.error || '导入失败');
+    if (state.importJob && state.importJob.taskId === taskId && state.importJob.failed) throw new Error(String(state.importJob.error || '导入失败'));
     if (state.importJob && state.importJob.taskId === taskId && state.importJob.done) return { ok: true };
     try {
       const tasks = await api('/tasks').catch(() => []);
@@ -422,44 +482,44 @@ async function waitForImportCompletion(taskId: any, opts: any) {
         if (t.status === 'failed') throw new Error('后端导入失败（任务状态 failed）');
         if (t.status !== 'importing') return { ok: true, status: t.status, task: t };
         // poll progress for detail
-        const p = await api('/tasks/' + encodeURIComponent(taskId) + '/progress').catch(() => null);
+        const p = await api('/tasks/' + encodeURIComponent(String(String(taskId))) + '/progress').catch(() => null);
         if (p && p.stage === 'importing' && p.data) {
-          const d = p.data;
-          const done = Number(d.done || 0);
-          const total = Number(d.total || 0);
+          const d = p.data as Record<string, unknown>;
+          const done = Number((d.done as number) || 0);
+          const total = Number((d.total as number) || 0);
           const pct = total > 0 ? (90 + (done / total) * 9) : 92;
-          lastStage = d.stage || lastStage;
+          lastStage = String(d.stage || lastStage);
           setImportProgress({ stage: '后端导入', pct, detail: '后端导入中：' + (d.stage || '处理中') + '（' + done + '/' + total + '）', termStatus: termStatusHtml(d.stage, false, false) });
         } else if (p && p.stage === 'imported') {
           return { ok: true, status: 'imported' };
         }
       }
-    } catch (e: any) {
+    } catch (e) {
       // keep polling unless clearly failed
-      if (String(e && e.message || '').includes('导入失败')) throw e;
+      if (String((e as { message?: unknown })?.message || '').includes('导入失败')) throw e;
     }
     await new Promise(r => setTimeout(r, 1200));
   }
   throw new Error('等待导入完成超时（可稍后在任务列表确认状态后手动运行）');
 }
 
-async function runTaskAfterImport(taskId: any) {
+async function runTaskAfterImport(taskId: unknown) {
   // only call run when import is truly finished
   setImportProgress({ stage: '启动翻译', pct: 99, detail: '导入完成，正在启动翻译…', termStatus: termStatusHtml('done', true, false) });
-  const r = await api('/tasks/' + encodeURIComponent(taskId) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
-  if (r && r.error) throw new Error('启动翻译失败：' + r.error + (r.message ? ('，' + r.message) : ''));
+  const r = await api('/tasks/' + encodeURIComponent(String(String(taskId))) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+  if (r && (r as Record<string, unknown>).error) throw new Error('启动翻译失败：' + (r as Record<string, unknown>).error + (((r as Record<string, unknown>).message) ? ('，' + (r as Record<string, unknown>).message) : ''));
   return r;
 }
 
-async function startImportFlow(file: any, existingPayload: any) {
+async function startImportFlow(file: File | null, existingPayload: Record<string, unknown> | null) {
   if (state.importJob && !state.importJob.done && !state.importJob.failed) {
     showToast('已有导入任务进行中，请等待完成', 'error');
     return;
   }
-  const skipTerm = document.getElementById('customSkipTerm').checked;
-  const base = document.getElementById('newTaskBase').value;
+  const skipTerm = document.getElementById('customSkipTerm')!.checked;
+  const base = (document.getElementById('newTaskBase') as HTMLSelectElement).value;
   const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
-  let payload = existingPayload;
+  let payload: Record<string, unknown> | null = existingPayload;
   setImportBusy(true);
   state.importJob = { taskId: null, fileName: file ? file.name : (payload && payload.fileName) || '', payload: null, autoRun: false, skipTerm, done: false, failed: false, error: null };
   try {
@@ -468,13 +528,17 @@ async function startImportFlow(file: any, existingPayload: any) {
       entries = payload.entries;
       setImportProgress({ title: '导入：' + (payload.fileName || '重试任务'), stage: '复用解析结果', pct: 80, detail: '复用上次解析结果（' + entries.length + ' 条），准备提交…', error: '', termStatus: termStatusHtml('', false, false), done: false, failed: false, showRetry: false });
     } else {
-      entries = await parseFileToEntries(file);
+      entries = await parseFileToEntries(file as File);
       entries = entries.filter(e => e && e.source && String(e.source).trim().length > 0);
     }
     if (entries.length === 0) throw new Error('未解析到有效词条');
-    const effectiveSkipTerm = !!skipTerm || !!base || entries.every((e: any) => !!e.target);
+    const effectiveSkipTerm = !!skipTerm || !!base || entries.every((e: Record<string, unknown>) => !!e.target);
     const name = (file ? file.name : (payload && payload.fileName) || 'import') + '-' + serialized;
+    const rvpackerTemplate = pendingRvpackerTemplate || (payload && payload.rvpackerTemplate) || null;
+    const rvpackerFormat = pendingRvpackerTemplate ? 'rvpacker-txt' : (payload && payload.format);
+    pendingRvpackerTemplate = null;
     payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
+    if (rvpackerFormat === 'rvpacker-txt' && rvpackerTemplate) { payload.format = 'rvpacker-txt'; payload.rvpackerTemplate = rvpackerTemplate; }
     if (base) payload.baseTaskId = base;
     state.importJob.payload = payload;
     state.importJob.skipTerm = effectiveSkipTerm;
@@ -493,17 +557,17 @@ async function startImportFlow(file: any, existingPayload: any) {
       try {
         await runTaskAfterImport(res.id);
         showToast('任务 ' + res.id + ' 导入完成并已开始翻译', 'ok');
-      } catch (e: any) {
+      } catch (e) {
         // import itself succeeded; run failed separately
-        showToast((e && e.message) ? e.message : '启动翻译失败', 'error');
-        setImportProgress({ stage: '导入完成', pct: 100, detail: '导入完成，但自动启动翻译失败：' + ((e && e.message) || e) + '。可在任务列表手动点击“开始翻译”。', termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
+        showToast((e as { message?: string })?.message ? (e as { message: string }).message : '启动翻译失败', 'error');
+        setImportProgress({ stage: '导入完成', pct: 100, detail: '导入完成，但自动启动翻译失败：' + (((e as { message?: string })?.message) || e) + '。可在任务列表手动点击“开始翻译”。', termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
       }
     } else {
       showToast('任务 ' + res.id + ' 导入完成，可确认术语后开始翻译', 'ok');
     }
     await loadAll();
-  } catch (e: any) {
-    const msg = (e && e.message) ? e.message : String(e);
+  } catch (e) {
+    const msg = (e as { message?: string })?.message ? (e as { message: string }).message : String(e);
     if (state.importJob) { state.importJob.failed = true; state.importJob.error = msg; }
     setImportProgress({ stage: '失败', pct: 100, detail: '导入失败。', error: msg, termStatus: termStatusHtml('error', false, true), failed: true, done: false, showRetry: true });
     showToast('导入失败：' + msg, 'error');
@@ -512,13 +576,13 @@ async function startImportFlow(file: any, existingPayload: any) {
   }
 }
 
-document.getElementById('importFileBtn').addEventListener('click', async () => {
-  const input = document.getElementById('importFileInput');
+document.getElementById('importFileBtn')!.addEventListener('click', async () => {
+  const input = document.getElementById('importFileInput')!;
   const file = input.files && input.files[0];
   if (!file) { alert('请选择文件'); return; }
   await startImportFlow(file, null);
 });
-const _importRetry = document.getElementById('importRetryBtn');
+const _importRetry = document.getElementById('importRetryBtn')!;
 if (_importRetry) _importRetry.addEventListener('click', async () => {
   if (!state.importJob || !state.importJob.payload) { showToast('没有可重试的导入任务', 'error'); return; }
   // retry by resubmitting the same payload; new task id will be created
@@ -526,40 +590,40 @@ if (_importRetry) _importRetry.addEventListener('click', async () => {
   // refresh name timestamp to avoid duplicate-id conflict
   const serialized = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
   payload.name = (payload.fileName || 'import') + '-' + serialized;
-  await startImportFlow(null, payload);
+  await startImportFlow(null, payload as Record<string, unknown>);
 });
-const _importDismiss = document.getElementById('importDismissBtn');
+const _importDismiss = document.getElementById('importDismissBtn')!;
 if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); if (state.importJob) { state.importJob.dismissed = true; if (state.importJob.done || state.importJob.failed) state.importJob = null; } });
-document.getElementById('refreshBtn').addEventListener('click', loadAll);
+document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
 
-document.getElementById('proxyEditBtn').addEventListener('click', () => {
+document.getElementById('proxyEditBtn')!.addEventListener('click', () => {
   state.proxyEditing = !state.proxyEditing;
-  const btn = document.getElementById('proxyEditBtn');
+  const btn = document.getElementById('proxyEditBtn')!;
   if (btn) btn.textContent = state.proxyEditing ? '取消编辑' : '编辑';
   loadProxy();
 });
 
-const _proxySaveBtn = document.getElementById('proxySaveSettingsBtn');
+const _proxySaveBtn = document.getElementById('proxySaveSettingsBtn')!;
 if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
-  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin').value) || 60) * 60 * 1000);
-  const pingIntervalMs = Number(document.getElementById('proxyPingIntervalMs').value);
-  const maxProxyRetries = Number(document.getElementById('proxyMaxProxyRetries').value);
+  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin')!.value) || 60) * 60 * 1000);
+  const pingIntervalMs = Number(document.getElementById('proxyPingIntervalMs')!.value);
+  const maxProxyRetries = Number(document.getElementById('proxyMaxProxyRetries')!.value);
   const thresholds = {
-    pingDegraded: Number(document.getElementById('pingDegradedThreshold').value),
-    pingUnhealthy: Number(document.getElementById('pingUnhealthyThreshold').value),
-    pingRemove: Number(document.getElementById('pingRemoveThreshold').value),
-    subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold').value),
+    pingDegraded: Number(document.getElementById('pingDegradedThreshold')!.value),
+    pingUnhealthy: Number(document.getElementById('pingUnhealthyThreshold')!.value),
+    pingRemove: Number(document.getElementById('pingRemoveThreshold')!.value),
+    subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold')!.value),
   };
-  const maxActive = Number(document.getElementById('proxyMaxActive').value);
+  const maxActive = Number(document.getElementById('proxyMaxActive')!.value);
   const _proxyNums = [pingIntervalMs, maxProxyRetries, maxActive, thresholds.pingDegraded, thresholds.pingUnhealthy, thresholds.pingRemove, thresholds.subscriptionFailRemove];
   if (_proxyNums.some((v) => !Number.isFinite(v))) { showToast('代理参数必须是数字', 'error'); return; }
   try {
     const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxActive }) });
     if (r.error) throw new Error(r.error);
     showToast('设置已保存，下次开始翻译时生效', 'ok');
-  } catch (e: any) { showToast('保存失败：' + e.message, 'error'); }
+  } catch (e) { showToast('保存失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error'); }
   state.proxyEditing = false;
-  const eb = document.getElementById('proxyEditBtn');
+  const eb = document.getElementById('proxyEditBtn')!;
   if (eb) eb.textContent = '编辑';
   await loadProxy();
 });
@@ -570,39 +634,39 @@ document.getElementById('entryConcurrencySaveBtn')?.addEventListener('click', as
   const r = await api('/settings/entry-concurrency', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }) }).catch(() => null);
   if (r && r.ok) showToast('全局并发数已保存：' + r.value + '（下次开始翻译时生效）', 'ok'); else showToast('保存失败', 'error');
 });
-const _artSave = document.getElementById('artifactRetentionSaveBtn');
+const _artSave = document.getElementById('artifactRetentionSaveBtn')!;
 if (_artSave) _artSave.addEventListener('click', async () => {
-  const n = Number(document.getElementById('artifactRetentionDays').value);
+  const n = Number(document.getElementById('artifactRetentionDays')!.value);
   if (!Number.isFinite(n) || n < 1) { showToast('产物保留期必须是数字（天）', 'error'); return; }
   await api('/settings/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
   showToast('产物保留期已保存', 'ok');
   loadArtifacts();
 });
-const _logSave = document.getElementById('logRetentionSaveBtn');
+const _logSave = document.getElementById('logRetentionSaveBtn')!;
 if (_logSave) _logSave.addEventListener('click', async () => {
-  const n = Number(document.getElementById('logRetentionDays').value);
+  const n = Number(document.getElementById('logRetentionDays')!.value);
   if (!Number.isFinite(n) || n < 1) { showToast('日志保留期必须是数字（天）', 'error'); return; }
   await api('/settings/logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
   showToast('日志保留期已保存', 'ok');
 });
-const _logRefresh = document.getElementById('logRefreshBtn');
+const _logRefresh = document.getElementById('logRefreshBtn')!;
 if (_logRefresh) _logRefresh.addEventListener('click', async () => {
   await api('/logs/refresh', { method: 'POST' }).catch(() => {});
   state.pageState.logs = 1;
   loadLogs();
 });
-const _logLoad = document.getElementById('logLoadBtn');
+const _logLoad = document.getElementById('logLoadBtn')!;
 if (_logLoad) _logLoad.addEventListener('click', () => { state.pageState.logs = 1; loadLogs(); });
-const _logDate = document.getElementById('logDate');
+const _logDate = document.getElementById('logDate')!;
 if (_logDate) _logDate.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
-const _logSearch = document.getElementById('logSearch');
+const _logSearch = document.getElementById('logSearch')!;
 if (_logSearch) {
   _logSearch.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
-  _logSearch.addEventListener('keydown', (e: any) => { if (e.key === 'Enter') { state.pageState.logs = 1; loadLogs(); } });
+  _logSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.logs = 1; loadLogs(); } });
 }
-const _logLevel = document.getElementById('logLevel');
+const _logLevel = document.getElementById('logLevel')!;
 if (_logLevel) _logLevel.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
-const _logRealtime = document.getElementById('logRealtime');
+const _logRealtime = document.getElementById('logRealtime')!;
 if (_logRealtime) _logRealtime.addEventListener('change', () => {
   stopLogsRealtime();
   if (_logRealtime.checked) {
@@ -613,7 +677,7 @@ if (_logRealtime) _logRealtime.addEventListener('change', () => {
     loadLogs();
   }
 });
-const _logPageSize = document.getElementById('logPageSize');
+const _logPageSize = document.getElementById('logPageSize')!;
 if (_logPageSize) _logPageSize.addEventListener('change', () => {
   state.logsPageSize = Number(_logPageSize.value) || 20;
   state.pageState.logs = 1;
@@ -628,21 +692,21 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
       const _tok = await ensureAuth();
       const r = await api('/auth/ws-ticket', { method: 'POST', headers: _tok ? { Authorization: 'Bearer ' + _tok } : {} });
       return (r && r.ticket) ? String(r.ticket) : '';
-    } catch (_: any) { return ''; }
+    } catch (_) { return ''; }
   }
   async function connectWs() {
     let opened = false;
     let retried = false;
     try {
       const _wsTicket = await fetchWsTicket();
-      const wsUrl = wsProto + '//' + location.host + '/ws' + (_wsTicket ? ('?ticket=' + encodeURIComponent(_wsTicket)) : '');
+      const wsUrl = wsProto + '//' + location.host + '/ws' + (_wsTicket ? ('?ticket=' + encodeURIComponent(String(_wsTicket))) : '');
       const ws = new WebSocket(wsUrl);
       ws.onopen = () => {
         opened = true;
-        const banner = document.getElementById('wsBanner');
+        const banner = document.getElementById('wsBanner')!;
         if (banner) banner.style.display = 'none';
       };
-      ws.onmessage = (ev: any) => {
+      ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'progress') {
@@ -745,7 +809,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
       };
       ws.onclose = () => {
         // 断线/漏事件时提示刷新，避免静默不同步；自动重连并用最新 token
-        const banner = document.getElementById('wsBanner');
+        const banner = document.getElementById('wsBanner')!;
         if (banner) banner.style.display = 'block';
         // 若从未成功握手就断开，token 可能已失效/被服务端清空；清掉以便下次 ensureAuth 重新登录
         if (!opened) { try { setToken(''); } catch {} }

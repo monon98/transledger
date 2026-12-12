@@ -17,16 +17,18 @@ export async function downloadWithAuth(url: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export async function api(path: string, opts?: any) {
-  const o = Object.assign({}, opts || {});
-  o.headers = Object.assign({}, o.headers || {});
+export async function api(path: string, opts?: RequestInit) {
+  const o: RequestInit = { ...opts };
+  const headers: Record<string, string> = {};
+  Object.assign(headers, o.headers || {});
+  o.headers = headers;
   let token0 = await ensureAuth();
-  if (token0) o.headers.Authorization = 'Bearer ' + token0;
+  if (token0) headers.Authorization = 'Bearer ' + token0;
   let r = await fetch(path, o);
   if (r.status === 401) {
     setToken('');
     const token1 = await ensureAuth();
-    if (token1) { o.headers.Authorization = 'Bearer ' + token1; r = await fetch(path, o); }
+    if (token1) { headers.Authorization = 'Bearer ' + token1; r = await fetch(path, o); }
   }
   if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
   const ct = r.headers.get('content-type') || '';

@@ -2,13 +2,13 @@ import { api } from '../api';
 import { esc } from '../utils';
 import { showToast } from '../ui';
 
-export async function loadNodes(ctx: any) {
+export async function loadNodes(ctx: AppContext) {
   // 编辑进行中（焦点在节点表格内）时不重建 DOM，避免输入被刷新冲掉
   const active = document.activeElement;
   if (active && active.closest && active.closest('#nodesBody')) return;
   const nodes = await api('/nodes').catch(() => []);
-  try { const ec = await api('/settings/entry-concurrency'); const ecEl = document.getElementById('entryConcurrency'); if (ecEl && ec) ecEl.value = ec.value ?? 5; } catch {}
-  const tbody = document.getElementById('nodesBody');
+  try { const ec = await api('/settings/entry-concurrency'); const ecEl = document.getElementById('entryConcurrency')!; if (ecEl && ec) ecEl.value = ec.value ?? 5; } catch {}
+  const tbody = document.getElementById('nodesBody')!;
   tbody.innerHTML = '';
   const allNodes = Array.isArray(nodes) ? nodes : [];
    allNodes.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
@@ -23,14 +23,14 @@ export async function loadNodes(ctx: any) {
       <td>${n.adult ? '✓' : '✗'}</td>`;
     tbody.appendChild(tr);
   });
-  const np = document.getElementById('nodesPager'); if (np) np.innerHTML = '共 ' + allNodes.length + ' 个节点';
-  tbody.querySelectorAll('input').forEach((inp: any) => {
-    inp.addEventListener('change', async (e: any) => {
-      const id = e.target.dataset.id;
-      const field = e.target.dataset.field;
-      const val = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+  const np = document.getElementById('nodesPager')!; if (np) np.innerHTML = '共 ' + allNodes.length + ' 个节点';
+  tbody.querySelectorAll('input').forEach((inp) => {
+    inp.addEventListener('change', async (e) => {
+      const id = (e.target as HTMLElement).dataset.id;
+      const field = (e.target as HTMLElement).dataset.field;
+      const val = (e.target as HTMLInputElement).type === 'checkbox' ? (e.target as HTMLInputElement).checked : Number((e.target as HTMLInputElement).value);
       if (field === 'priority' && !Number.isFinite(val)) { showToast('优先级必须是数字', 'error'); ctx.loadNodes(); return; }
-      await api('/nodes/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [field]: val }) }).catch(()=>{});
+      await api('/nodes/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [String(field)]: val }) }).catch(()=>{});
       showToast('节点已更新', 'ok');
     });
   });

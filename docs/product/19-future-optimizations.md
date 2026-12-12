@@ -28,4 +28,8 @@
 - **建议顺序**：先为 `globals.d.ts` 引入最小 DOM/事件类型声明，再逐文件替换事件回调与 API 返回的 `any`，最后移除 `state: any` 宽类型；每步跑 `tsc -p tsconfig.web.json` + vitest runtime-smoke。
 - **优先级**：低（类型债务，不影响运行时）。
 
-（plan.md 无未勾选条目；已完成条目见 git 历史。）
+## 4. Playwright 浏览器冒烟（Round 5 决策记录）
+
+- **状态**：延后（Round 5 t5）。t1 审计未显示低成本路径：无现成 Playwright 依赖/脚本，本地 CI 无浏览器；引入需新增 devDeps + 浏览器下载，成本高于收益。
+- **触发条件**：后续 Round 若需要真实渲染/WS 实时刷新验证，再建单引入 `@playwright/test` 与 `web-build-smoke` 互补冒烟。
+- **优先级**：低。

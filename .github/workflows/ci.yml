@@ -7,6 +7,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -19,4 +20,22 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm build
-      - run: pnpm test
+      - run: pnpm test:coverage
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t translate:ci .
+      - name: Container smoke
+        run: |
+          docker run -d --name translate -p 3000:3000 translate:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/readyz && break; sleep 2; done
+          curl -fsS http://127.0.0.1:3000/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ui)" = "200"
+          docker logs translate
+      - name: Cleanup
+        if: always()
+        run: docker rm -f translate || true

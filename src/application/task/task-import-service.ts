@@ -5,13 +5,14 @@ import type { NormalizedCandidate } from '../term/term-normalizer.js';
 import { GlossaryRowSchema, EntryVersionRowSchema } from '../../domain/translation/api-schemas.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
+import { isRvpackerTemplate } from '../format/rvpacker-txt.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
 type IncrementalOldRow = { source_hash?: unknown; target?: unknown; ok?: unknown; retranslate?: unknown; retranslated?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
 type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
 type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?: unknown };
-type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown };
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
 
 export interface TaskImportServiceDeps {
   storage: Storage;
@@ -303,6 +304,18 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           await writeFileAsync(`data/tasks/${id}.json`, JSON.stringify(pendingEntries));
         } catch (e) {
           log.warn({ taskId: id, error: errMsg(e) }, 'writing pending entries file failed');
+        }
+        await yieldToLoop();
+      }
+      // rvpacker-txt：模板随任务落盘（data/tasks/<id>.rvpacker.json），
+      // 导出 ?format=rvpacker-txt 时按模板逐行回填，注释行/空行/前置槽位原样保留
+      if (body?.format === 'rvpacker-txt' && isRvpackerTemplate(body.rvpackerTemplate)) {
+        throwIfImportAborted(id);
+        try {
+          await mkdirAsync('data/tasks', { recursive: true });
+          await writeFileAsync(`data/tasks/${id}.rvpacker.json`, JSON.stringify(body.rvpackerTemplate));
+        } catch (e) {
+          log.warn({ taskId: id, error: errMsg(e) }, 'writing rvpacker template file failed');
         }
         await yieldToLoop();
       }

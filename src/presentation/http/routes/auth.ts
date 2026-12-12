@@ -6,9 +6,6 @@ import { env } from '../../../config/env.js';
 /**
  * WS 短时一次性票据（替代 URL 中的长效登录令牌）：随机 32 字节 hex，
  * TTL 60s，握手时消费一次。票据仅存过期时间（单管理员系统，不绑用户）。
- * Legacy 决策：`?token=<24h 登录令牌>` 与 Authorization Bearer 继续接受（过渡期）——
- * 现有 Web 客户端（web/src/main.ts）仍以 `?token=` 连接 /ws，票据路径就绪后
- * 由客户端迁移跟进；迁移完成后应删除 legacy 分支，届时 URL 将不再出现长效令牌。
  */
 export const WS_TICKET_TTL_MS = 60_000;
 const wsTickets = new Map<string, number>();
@@ -73,16 +70,20 @@ export function registerAuth(app: FastifyInstance): void {
   app.addHook('preHandler', async (req, reply) => {
     if (!authEnabled) return;
     if (req.url === '/health' || req.url === '/readyz' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login') return;
-    const qTicket = (req.query as { ticket?: unknown } | undefined)?.ticket;
-    if (typeof qTicket === 'string' && qTicket) {
-      if (consumeWsTicket(qTicket)) return;
+    // WS upgrade path: ONLY accept ?ticket= (legacy ?token= and Bearer header removed)
+    if (req.url.startsWith('/ws')) {
+      const qTicket = (req.query as { ticket?: unknown } | undefined)?.ticket;
+      if (typeof qTicket === 'string' && qTicket) {
+        if (consumeWsTicket(qTicket)) return;
+        reply.code(401).send({ error: 'unauthorized' });
+        return;
+      }
       reply.code(401).send({ error: 'unauthorized' });
       return;
     }
+    // REST APIs: Bearer token authentication
     const auth = req.headers.authorization ?? '';
-    const qToken = (req.query as { token?: unknown } | undefined)?.token;
-    const authHeader = auth || (typeof qToken === 'string' && qToken ? `Bearer ${qToken}` : '');
-    const t = authHeader.replace(/^Bearer\s+/i, '');
+    const t = auth.replace(/^Bearer\s+/i, '');
     const exp = tokens.get(t);
     if (!exp || exp <= Date.now()) { if (exp) tokens.delete(t); reply.code(401).send({ error: 'unauthorized' }); }
   });

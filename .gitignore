@@ -43,6 +43,9 @@ Thumbs.db
 # Frontend build output
 dist-web/
 
+# Coverage reports
+coverage/
+
 # Temp workspace dirs
 tmp/
 tmp_run/

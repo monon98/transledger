@@ -59,6 +59,12 @@ export default tseslint.config(
       },
     },
     {
+      files: ["web/src/**/*.ts"],
+      rules: {
+        "@typescript-eslint/no-explicit-any": "error",
+      },
+    },
+    {
       files: ["tests/**/*.ts"],
     rules: {
       "@typescript-eslint/no-explicit-any": "off",

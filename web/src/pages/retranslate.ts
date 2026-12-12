@@ -3,8 +3,8 @@ import { api } from '../api';
 import { esc, reviewStatusOf, reviewStatusZh } from '../utils';
 import { showToast, pager } from '../ui';
 
-export async function loadRetranslate(ctx: any, taskId: any) {
-  const sel = document.getElementById('rtTaskSelect');
+export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
+  const sel = document.getElementById('rtTaskSelect')!;
   const tasks = await api('/tasks').catch(() => []);
   const cur = taskId || sel.value;
   sel.innerHTML = '';
@@ -14,32 +14,32 @@ export async function loadRetranslate(ctx: any, taskId: any) {
     opt.textContent = t.id + ' (' + t.status + ')';
     sel.appendChild(opt);
   });
-  if (cur) sel.value = cur;
-  const tid = sel.value;
+  if (cur) sel.value = String(cur);
+  const tid = (sel as HTMLSelectElement).value || '';
   // F1: 展示“需重译或已有重译版本”的词条（含已重译）
-  const data = tid ? await api('/tasks/' + encodeURIComponent(tid) + '/versions').catch(() => ({ entries: [] })) : { entries: [] };
-  const entries = (Array.isArray(data.entries) ? data.entries : []).filter((e: any) => {
+  const data = tid ? await api('/tasks/' + encodeURIComponent(String(tid)) + '/versions').catch(() => ({ entries: [] })) : { entries: [] };
+  const entries = (Array.isArray(data.entries) ? data.entries : []).filter((e: Record<string, unknown>) => {
     const hasVersions = Array.isArray(e.versions) && e.versions.length >= 2;
     const needs = !!e.retranslate && !e.retranslated;
     const done = !!e.retranslated;
     return hasVersions || needs || done;
   });
-  const tbody = document.getElementById('rtBody');
+  const tbody = document.getElementById('rtBody')!;
   tbody.innerHTML = '';
   const pg = state.pageState.retranslate;
   const rtPs = pageSizeFor('retranslate');
   const start = (pg - 1) * rtPs;
-  entries.slice(start, start + rtPs).forEach((e: any) => {
+  entries.slice(start, start + rtPs).forEach((e: Record<string, unknown>) => {
     const tr = document.createElement('tr');
-    const versionsHtml = (e.versions || []).map((v: any, i: any) => {
+    const versionsHtml = (Array.isArray(e.versions) ? (e.versions as Record<string, unknown>[]) : []).map((v: Record<string, unknown>, i: number) => {
       const label = esc(v.target || '-');
       return `<div style="margin:2px 0;"><span style="font-size:11px;color:#666;">v${i + 1}</span> ${label} <button data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(e.idx)}" style="font-size:11px;">${v.selected ? '已选' : '选择'}</button></div>`;
     }).join('') || '<span style="color:#999;">无历史版本</span>';
     // diff 对比：原文 vs 重译（第一个版本 vs 最新版本）
-    const firstVer = (e.versions || [])[0];
-    const latestVer = (e.versions || []).length > 1 ? (e.versions || [])[(e.versions || []).length - 1] : null;
+    const firstVer = (Array.isArray(e.versions) ? (e.versions as Record<string, unknown>[])[0] : undefined);
+    const latestVer = Array.isArray(e.versions) && e.versions.length > 1 ? (e.versions as Record<string, unknown>[])[e.versions.length - 1] : null;
     const diffHtml = (firstVer && latestVer && firstVer.target !== latestVer.target)
-      ? `<details style="margin-top:4px;"><summary style="font-size:11px;cursor:pointer;color:#2563eb;">对比 v1 vs v${(e.versions||[]).length}</summary>
+      ? `<details style="margin-top:4px;"><summary style="font-size:11px;cursor:pointer;color:#2563eb;">对比 v1 vs v${Array.isArray(e.versions) ? e.versions.length : 0}</summary>
          <div style="display:flex;gap:8px;margin-top:4px;">
            <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#fef2f2;padding:4px;border-radius:4px;">${esc(firstVer.target || '-')}</div>
            <div style="flex:1;max-width:160px;white-space:pre-wrap;font-size:11px;background:#f0fdf4;padding:4px;border-radius:4px;">${esc(latestVer.target || '-')}</div>
@@ -54,38 +54,38 @@ export async function loadRetranslate(ctx: any, taskId: any) {
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('rtPager', entries.length, pg, (p: any) => { state.pageState.retranslate = p; ctx.loadRetranslate(); }, pageSizeFor('retranslate'), 'retranslate');
+  pager('rtPager', entries.length, pg, (p: number) => { state.pageState.retranslate = p; ctx.loadRetranslate(); }, pageSizeFor('retranslate'), 'retranslate');
 
-  tbody.querySelectorAll('button[data-action=select-version]').forEach((btn: any) => {
+  tbody.querySelectorAll('button[data-action=select-version]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const t = btn.dataset.task;
       const vid = btn.dataset.version;
       try {
-        await api('/tasks/' + encodeURIComponent(t) + '/versions/' + vid + '/select', { method: 'POST' });
+        await api('/tasks/' + encodeURIComponent(String(t)) + '/versions/' + vid + '/select', { method: 'POST' });
         showToast('已替换当前译文', 'ok');
       } catch { showToast('选择失败', 'error'); }
       ctx.loadRetranslate(t);
       ctx.loadReview();
     });
   });
-  tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach((btn: any) => {
+  tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const t = btn.dataset.task;
       const idx = btn.dataset.idx;
       try {
-        await api('/ledger/' + encodeURIComponent(t) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) });
+        await api('/ledger/' + encodeURIComponent(String(t)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) });
         showToast('已标记需重译', 'ok');
       } catch { showToast('标记失败', 'error'); }
       ctx.loadRetranslate(t);
       ctx.loadReview();
     });
   });
-  tbody.querySelectorAll('button[data-action=keep-original]').forEach((btn: any) => {
+  tbody.querySelectorAll('button[data-action=keep-original]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const t = btn.dataset.task;
       const idx = btn.dataset.idx;
       try {
-        const r = await api('/ledger/' + encodeURIComponent(t) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) });
+        const r = await api('/ledger/' + encodeURIComponent(String(t)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) });
         if (r && r.error) throw new Error(r.error);
         showToast('已保持原文（无需翻译）', 'ok');
       } catch { showToast('保持原文失败', 'error'); }
