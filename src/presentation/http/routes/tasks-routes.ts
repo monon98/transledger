@@ -10,6 +10,9 @@ import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/s
 import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositories/glossary.js';
 import { isTxtTemplate, renderTxt, renderTxtFromEntries } from '../../../application/format/txt.js';
+import { isZipManifest, renderZipFiles, buildZipBuffer, type ZipManifest, type ZipFileRecord } from '../../../application/format/zip.js';
+import { readFileSync } from 'node:fs';
+import { join as pathJoin } from 'node:path';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
@@ -92,6 +95,42 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       let effectiveFormat = exportFormat;
       if (!effectiveFormat) {
         try { const fsPromises0 = await import('node:fs/promises'); await fsPromises0.access(`data/tasks/${id}.rvpacker.json`); effectiveFormat = 'txt'; } catch {}
+      }
+      // zip 导出：清单存在（或显式 ?format=zip）时按清单逐文件渲染重打包
+      let zipManifest: ZipManifest | null = null;
+      try {
+        const fsM = await import('node:fs/promises');
+        const rawM = await fsM.readFile(`data/tasks/${id}/manifest.json`, 'utf-8');
+        const parsedM: unknown = JSON.parse(rawM);
+        if (isZipManifest(parsedM)) zipManifest = parsedM;
+      } catch {}
+      if (effectiveFormat === 'zip' || (!effectiveFormat && zipManifest)) {
+        if (!zipManifest) return reply.code(404).send({ error: 'zip manifest not found' });
+        const targets = new Map<number, string>();
+        for (const r of rows) {
+          if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
+          targets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''))));
+        }
+        const rendered = renderZipFiles(zipManifest, (rec: ZipFileRecord) => {
+          const fn = rec.templateFile ?? rec.skeletonFile;
+          if (!fn) throw new Error(`清单缺少数据文件：${rec.name}`);
+          return JSON.parse(readFileSync(pathJoin('data', 'tasks', id, fn), 'utf-8'));
+        }, targets);
+        const buf = buildZipBuffer(rendered);
+        try {
+          const fsPromises = await import('node:fs/promises');
+          await fsPromises.mkdir('data/output', { recursive: true });
+          await fsPromises.writeFile(`data/output/${id}.zip`, buf);
+          try {
+            const stat = await fsPromises.stat(`data/output/${id}.zip`);
+            const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+            const now = Date.now();
+            const taskRow = getTaskNameRow(storage.db, id);
+            upsertArtifact(storage.db, { id: `artifact-${id}-zip`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.zip`, filePath: `data/output/${id}.zip`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.zip`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+          } catch {}
+        } catch {}
+        reply.header('Content-Disposition', `attachment; filename="${id}.zip"`);
+        return reply.type('application/zip').send(buf);
       }
       if (effectiveFormat === 'txt' || effectiveFormat === 'rvpacker-txt') {
         const targets = new Map<number, string>();

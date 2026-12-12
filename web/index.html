@@ -50,7 +50,7 @@
       </div>
       <!-- 待翻译输入框暂时移除，后续可做成在线一键翻译 -->
       <div class="row" style="margin-top:4px;">
-        <label>导入文件 <input type="file" id="importFileInput" accept=".json,.txt" title="支持 JSON 与 rvpacker TXT（原文&lt;#&gt;译文，&lt;!&gt; 注释行保留）"/></label>
+        <label>导入文件 <input type="file" id="importFileInput" accept=".json,.txt,.zip" title="支持 ZIP（一层 txt/json 压缩包）、JSON 与 rvpacker TXT（原文&lt;#&gt;译文，&lt;!&gt; 注释行保留）"/></label>
         <button id="importFileBtn">导入并创建任务</button>
         <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>
         <label><input type="checkbox" id="customSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>

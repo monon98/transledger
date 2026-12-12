@@ -6,6 +6,7 @@
 
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
+import multipart from '@fastify/multipart';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createStorage } from '../../infrastructure/storage/storage.js';
@@ -23,6 +24,7 @@ export async function buildServer(dbPath: string) {
   mkdirSync(dirname(dbPath), { recursive: true });
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024, trustProxy: env.TRUST_PROXY });
   await app.register(websocket);
+  await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
   const storage = createStorage(dbPath);
   const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch {} };
   log('daemon starting');

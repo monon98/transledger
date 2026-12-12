@@ -53,6 +53,9 @@ export async function cleanupTaskFiles(workDirOrTaskId: string, keepOutput = fal
  */
 export async function cleanupAllTaskFiles(taskId: string): Promise<void> {
   await cleanupTaskFiles(taskId, false);
+  // zip 任务：清单与每文件模板/骨架目录一并删除
+  try { await rm(join('data', 'tasks', taskId), { recursive: true, force: true }); } catch {}
+  try { await unlink(join('data', 'tasks', `${taskId}.manifest.json`)); } catch {}
 }
 
 /**

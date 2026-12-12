@@ -4,6 +4,9 @@ import type { Logger } from 'pino';
 import type { createTaskImportService } from '../../../application/task/task-import-service.js';
 import type { createRunTranslationService } from '../../../application/translation/run-translation.js';
 import { buildDefaultTaskName } from '../../../application/task/task-name.js';
+import { processZipBuffer, ZipImportError, type ZipFileRecord, type ZipManifest } from '../../../application/format/zip.js';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join as pathJoin } from 'node:path';
 
 type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
 import { insertImportingTask, getTaskStatus } from '../../../infrastructure/storage/repositories/tasks.js';
@@ -55,6 +58,67 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
       setImmediate(() => { void runTaskImport(id, name, body ?? {}); });
       log.info({ taskId: id, name, entries: total, baseTaskId: body?.baseTaskId ?? body?.base_task_id ?? null, skipTermAnalysis: body?.skipTermAnalysis === true }, 'task import accepted');
       return { id, name, importing: true };
+    });
+
+    app.post('/tasks/import-zip', async (req, reply) => {
+      const file = await req.file().catch(() => null);
+      if (!file) return reply.code(400).send({ ok: false, error: 'missing file', message: '未收到 zip 文件' });
+      const buffer = await file.toBuffer().catch(() => null);
+      if (!buffer) return reply.code(400).send({ ok: false, error: 'read-failed', message: '读取上传文件失败' });
+      let result: ReturnType<typeof processZipBuffer>;
+      try {
+        result = processZipBuffer(buffer);
+      } catch (e) {
+        if (e instanceof ZipImportError) return reply.code(400).send({ ok: false, error: e.code, message: e.message });
+        throw e;
+      }
+      if (result.totalEntries === 0) {
+        return reply.code(400).send({ ok: false, error: 'no-matching-files', message: '压缩包内没有可解析的 txt/json 词条文件', report: result.report });
+      }
+      const fieldVal = (key: string): string | undefined => {
+        const raw = file.fields?.[key];
+        const one = Array.isArray(raw) ? raw[0] : raw;
+        const v = one && 'value' in one ? one.value : undefined;
+        return typeof v === 'string' && v ? v : undefined;
+      };
+      const zipBase = sanitizeName(String(file.filename ?? '').replace(/\.zip$/i, ''));
+      const defaultName = buildDefaultTaskName(zipBase);
+      const name = sanitizeName(fieldVal('name') ?? fieldVal('taskName') ?? defaultName) || defaultName;
+      const id = sanitizeName(fieldVal('id') ?? defaultName) || defaultName;
+      try {
+        insertImportingTask(storage.db, { id, profile: fieldVal('profile') ?? 'default', name, now: Date.now() });
+      } catch (e) {
+        if (errMsg(e).includes('UNIQUE') || errMsg(e).includes('constraint')) {
+          return reply.code(409).send({ ok: false, error: 'task already exists', id });
+        }
+        throw e;
+      }
+      const dir = pathJoin('data', 'tasks', id);
+      await mkdir(dir, { recursive: true });
+      const manifestFiles: ZipFileRecord[] = [];
+      for (let i = 0; i < result.files.length; i++) {
+        const f = result.files[i];
+        if (!f) continue;
+        const rec: ZipFileRecord = { ...f.record };
+        if (f.template) {
+          rec.templateFile = `f${i}.template.json`;
+          await writeFile(pathJoin(dir, rec.templateFile), JSON.stringify(f.template));
+        }
+        if (f.skeleton !== undefined) {
+          rec.skeletonFile = `f${i}.source.json`;
+          await writeFile(pathJoin(dir, rec.skeletonFile), JSON.stringify(f.skeleton));
+        }
+        manifestFiles.push(rec);
+      }
+      const manifest: ZipManifest = { format: 'zip', files: manifestFiles };
+      await writeFile(pathJoin(dir, 'manifest.json'), JSON.stringify(manifest));
+      importingTasks.add(id);
+      const entries = result.files.flatMap((f) => f.entries);
+      broadcastImportProgress(id, 'started', 0, entries.length);
+      const skipTermAnalysis = fieldVal('skipTermAnalysis') === 'true';
+      setImmediate(() => { void runTaskImport(id, name, { entries, format: 'zip', skipTermAnalysis }); });
+      log.info({ taskId: id, name, entries: entries.length, files: manifestFiles.length }, 'zip task import accepted');
+      return { id, name, importing: true, report: { files: result.report, totalEntries: result.totalEntries } };
     });
 
     // 重新术语分析：对存量任务（旧导入阈值等问题导致术语过少/缺失）按当前提取器重新生成术语，并更新 checkpoint 术语状态

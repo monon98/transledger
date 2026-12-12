@@ -597,10 +597,35 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
   }
 }
 
+async function startZipImportFlow(file: File) {
+  setImportBusy(true);
+  setImportProgress({ title: '导入压缩包：' + file.name, stage: '上传压缩包', pct: 10, detail: '正在上传并解析 ' + formatBytes(file.size) + '…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
+  try {
+    const token = await ensureAuth();
+    const fd = new FormData();
+    fd.append('file', file);
+    const r = await fetch('/tasks/import-zip', { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: fd });
+    const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) throw new Error(String(body.message || body.error || (r.status + ' ' + r.statusText)));
+    const report = (body.report ?? {}) as { files?: Array<{ name: string; status: string; reason?: string; entries?: number }>; totalEntries?: number };
+    const lines = (report.files ?? []).map((f) => `${f.status === 'imported' ? '✓' : '跳过'} ${f.name}${f.entries ? '（' + f.entries + ' 条）' : ''}${f.reason ? '：' + f.reason : ''}`);
+    setImportProgress({ stage: '已提交', pct: 100, done: true, detail: '任务 ' + String(body.id ?? '') + ' 已创建，共 ' + (report.totalEntries ?? 0) + ' 条。\n' + lines.join('\n') });
+    showToast('压缩包导入已提交：' + (report.totalEntries ?? 0) + ' 条词条', 'ok');
+    scheduleLoadAll();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    setImportProgress({ stage: '导入失败', pct: 100, failed: true, error: msg });
+    showToast('压缩包导入失败：' + msg, 'error');
+  } finally {
+    setImportBusy(false);
+  }
+}
+
 document.getElementById('importFileBtn')!.addEventListener('click', async () => {
   const input = document.getElementById('importFileInput')!;
   const file = input.files && input.files[0];
   if (!file) { alert('请选择文件'); return; }
+  if (extLower(file.name).endsWith('.zip')) { await startZipImportFlow(file); return; }
   await startImportFlow(file, null);
 });
 const _importRetry = document.getElementById('importRetryBtn')!;

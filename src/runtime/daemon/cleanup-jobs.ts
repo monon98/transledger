@@ -86,6 +86,9 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
             const ofp = resolve(tasksBase, fn);
             if (ofp.startsWith(tasksBase + sep)) { try { await unlink(ofp); } catch {} }
           }
+          // zip 任务：清单与每文件模板/骨架目录一并删除
+          const manifestDir = resolve(tasksBase, tid);
+          if (manifestDir.startsWith(tasksBase + sep)) { try { await rm(manifestDir, { recursive: true, force: true }); } catch {} }
         }
       } catch {}
     }
