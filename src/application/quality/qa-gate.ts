@@ -7,10 +7,10 @@ export interface QACheck { name: string; passed: boolean; detail?: string; }
 
 /** 计算 CJK 归一化长度：CJK 字符按字计，拉丁部分按单词计。 */
 function normalizedLength(text: string): number {
-  const cjkMatches = text.match(/[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]/g);
+  const cjkMatches = text.match(/[一-鿿぀-ヿ가-힯]/g);
   const cjkCount = cjkMatches ? cjkMatches.length : 0;
-  const nonCjk = text.replace(/[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]/g, ' ');
-  const latinWords = nonCjk.trim().split(/\\s+/).filter(Boolean).length;
+  const nonCjk = text.replace(/[一-鿿぀-ヿ가-힯]/g, ' ');
+  const latinWords = nonCjk.trim().split(/\s+/).filter(Boolean).length;
   return Math.max(1, cjkCount + latinWords);
 }
 

@@ -28,6 +28,17 @@ describe('qa gate', () => {
     expect(ratio?.passed).toBe(true);
   });
 
+  it('length ratio counts CJK characters for long English to spaceless Chinese', () => {
+    // Regression: CJK regex must count Chinese chars, otherwise ratio collapses to ~1/words
+    const s1 = structureChecks('She looks at you desperately.', '她绝望地看着你。');
+    expect(s1.find(c => c.name === 'length-ratio')?.passed).toBe(true);
+    const s2 = structureChecks(
+      'You take a picture of each page of the schedule, and then export it to a spreadsheet on your laptop.',
+      '你拍下日程表的每一页照片，然后导出到笔记本电脑上的电子表格。',
+    );
+    expect(s2.find(c => c.name === 'length-ratio')?.passed).toBe(true);
+  });
+
   it('special-char runs exact multiset equality', () => {
     // [[ vs [[[ should fail (different run lengths)
     const s1 = structureChecks('a[[b', 'x[[[y');
