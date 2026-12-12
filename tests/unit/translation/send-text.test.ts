@@ -6,6 +6,9 @@ import {
   restoreHashEscape,
   joinBatch,
   splitBatchResult,
+  hasTags,
+  protectTags,
+  restoreTags,
 } from '../../../src/application/translation/send-text.js';
 import { GoogleFreeTranslateResponseSchema } from '../../../src/domain/translation/api-schemas.js';
 
@@ -74,5 +77,28 @@ describe('GoogleFreeTranslateResponseSchema (doc27 §5.1)', () => {
 
   it('still rejects a non-array top level', () => {
     expect(() => GoogleFreeTranslateResponseSchema.parse({ nope: 1 })).toThrow();
+  });
+});
+
+describe('tag placeholder protection (A+B)', () => {
+  it('protects html tags and twine macros, restores verbatim', () => {
+    const src = '<small>text</small> and <<if $ready>>go<<endif>> <br>';
+    expect(hasTags(src)).toBe(true);
+    const prot = protectTags(src);
+    expect(prot.tags).toEqual(['<small>', '</small>', '<<if $ready>>', '<<endif>>', '<br>']);
+    expect(prot.text).not.toContain('<');
+    expect(restoreTags(prot.text, prot.tags)).toBe(src);
+  });
+
+  it('no tags stays unchanged', () => {
+    expect(hasTags('plain text 1 < 2')).toBe(false);
+    const prot = protectTags('plain text');
+    expect(prot).toEqual({ text: 'plain text', tags: [] });
+    expect(restoreTags('plain text', [])).toBe('plain text');
+  });
+
+  it('missing placeholder in returned text is left for QA to catch', () => {
+    const prot = protectTags('<b>hello</b>');
+    expect(restoreTags('你好', prot.tags)).toBe('你好');
   });
 });

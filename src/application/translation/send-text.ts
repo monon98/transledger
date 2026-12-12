@@ -26,3 +26,25 @@ export const joinBatch = (sendTexts: readonly string[]): string => sendTexts.joi
 
 /** 按独占行 `####` 切分回包，段不做 trim（保持现行行为）。 */
 export const splitBatchResult = (result: string): string[] => result.split(/\r?\n####\r?\n/);
+
+/** HTML 标签与 Twine 宏：发送前占位保护（实测 ⟦n⟧ 三节点全存活，见 docs/design/27）。 */
+const TAG_PATTERN = /<<[^>]*>>|<[^>]*>/g;
+
+/** 条目是否含 HTML 标签或 Twine 宏（决定收方是否需要还原标签）。 */
+export const hasTags = (text: string): boolean => text.match(TAG_PATTERN) !== null;
+
+/** 发送保护：标签逐个替换为 ⟦i⟧ 占位符，返回保护后文本与标签原文列表。 */
+export function protectTags(text: string): { text: string; tags: string[] } {
+  const tags: string[] = [];
+  const protectedText = text.replace(TAG_PATTERN, (m) => {
+    const ph = `\u27E6${tags.length}\u27E7`;
+    tags.push(m);
+    return ph;
+  });
+  return { text: protectedText, tags };
+}
+
+/** 收方还原：⟦i⟧ -> 第 i 个标签原文（占位符缺失/越界时原样保留，交 QA tag-sequence 检出）。 */
+export function restoreTags(text: string, tags: readonly string[]): string {
+  return text.replace(/\u27E6(\d+)\u27E7/g, (m, n) => tags[Number(n)] ?? m);
+}

@@ -28,7 +28,7 @@ import {
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
-import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult } from './send-text.js';
+import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags } from './send-text.js';
 
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
@@ -131,7 +131,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
-        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean }[]) => {
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[] }[]) => {
           if (batch.length === 0) return;
           const first = batchFirst(batch);
           const firstText = first.sourceText ?? first.text;
@@ -297,6 +297,9 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const sourceText = b.sourceText ?? b.text;
 
             // §4.3 收方还原：原条目含 \# 时，把结果中的真实换行转回 \#（须在 QA/术语门禁前）
+            if (rr.ok && rr.text && b.protectedTags && b.protectedTags.length > 0) {
+              rr.text = restoreTags(rr.text, b.protectedTags);
+            }
             if (rr.ok && rr.text && b.hadHashEscape) {
               rr.text = restoreHashEscape(rr.text);
             }
@@ -474,28 +477,29 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const node = schedNodes.find(n => n.id === nodeId);
           const maxChars = node?.maxChars ?? 5000;
           const target = Math.floor(maxChars * TARGET_RATIO);
-          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean }[] = [];
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[] }[] = [];
           // §4.1 发送预处理（send-text 一处）：字面 \# → 真实换行；原文存 sourceText
           // §4.2 预检只检候选批：先按发送后文本字符预算（含每界 6 字符分隔符）与 cap 30 算候选，
           // 候选内任一条含字面 #### 则该批改单发第一条（不拼 ####，避免假边界/吞后文）
           const BATCH_CAP = 30;
           const SEP_LEN = 6; // '\n####\n'
-          const candidates: { r: (typeof rows)[number]; text: string; sendT: string }[] = [];
+          const candidates: { r: (typeof rows)[number]; text: string; sendT: string; protectedTags: string[] }[] = [];
           let chars = 0;
           for (const r of rows) {
             const text = byIdx.get(r.idx ?? 0)?.source ?? '';
             // t8f：空源文永不入批（认领时过滤并删队列行，残留空源不会被反复领取）
             if (!text.trim()) { try { deleteQueueEntry(storage.db, id, r.idx ?? 0); } catch {} continue; }
-            const sendT = toSendText(text);
+            const prot = protectTags(toSendText(text));
+            const sendT = prot.text;
             const addLen = candidates.length === 0 ? sendT.length : SEP_LEN + sendT.length;
             if (candidates.length > 0 && chars + addLen > target) break;
-            candidates.push({ r, text, sendT });
+            candidates.push({ r, text, sendT, protectedTags: prot.tags });
             chars += addLen;
             if (chars >= target || candidates.length >= BATCH_CAP) break;
           }
           const claimOne = (c: (typeof candidates)[number]) => {
             storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, c.r.idx ?? 0);
-            batch.push({ idx: c.r.idx ?? 0, sourceHash: c.r.source_hash ?? '', preferredNode: c.r.preferred_node ?? nodeId, avoidNode: c.r.avoid_node ?? null, text: c.sendT, sourceText: c.text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy, hadHashEscape: entryHasHashEscape(c.text) });
+            batch.push({ idx: c.r.idx ?? 0, sourceHash: c.r.source_hash ?? '', preferredNode: c.r.preferred_node ?? nodeId, avoidNode: c.r.avoid_node ?? null, text: c.sendT, sourceText: c.text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy, hadHashEscape: entryHasHashEscape(c.text), protectedTags: c.protectedTags });
           };
           const firstCand = candidates[0];
           if (firstCand && candidates.some((c) => c.text.includes('####'))) claimOne(firstCand);

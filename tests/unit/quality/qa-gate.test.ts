@@ -63,6 +63,23 @@ describe('qa gate', () => {
     expect(s3.find(c => c.name === 'special-char-runs')?.passed).toBe(false);
   });
 
+  it('tag-sequence catches translated or dropped tag names', () => {
+    // idx39088 类：开标签被译名，闭标签完好 -> 序列不一致
+    const s1 = structureChecks('<small>text</small>', '<小>文本</small>');
+    expect(s1.find(c => c.name === 'tag-sequence')?.passed).toBe(false);
+    // Twine 宏名被译
+    const s2 = structureChecks('<<if $ready>>go<<endif>>', '<<如果 $ready>>走<<endif>>');
+    expect(s2.find(c => c.name === 'tag-sequence')?.passed).toBe(false);
+    // 标签被吞
+    const s3 = structureChecks('a<<set $x to 1>>b', 'ab');
+    expect(s3.find(c => c.name === 'tag-sequence')?.passed).toBe(false);
+    // 一致（含大小写不敏感）通过
+    const s4 = structureChecks('<DIV>text</DIV>', '<div>文本</div>');
+    expect(s4.find(c => c.name === 'tag-sequence')?.passed).toBe(true);
+    const s5 = structureChecks('<<if $x>>a<<endif>>', '<<if $x>>甲<<endif>>');
+    expect(s5.find(c => c.name === 'tag-sequence')?.passed).toBe(true);
+  });
+
   it('&/underscore words count equality', () => {
     // Equal counts should pass
     const s1 = structureChecks('&name _var', '&name2 _var2');

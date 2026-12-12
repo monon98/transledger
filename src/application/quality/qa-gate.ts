@@ -55,6 +55,20 @@ function getSpecialCharRuns(text: string): string[] {
 }
 
 /**
+ * 提取标签序列：HTML 开/闭标签（名小写化）与 Twine 宏（<<name，以 << 前缀标记宏），按出现顺序。
+ * @param text 要检查的文本。
+ * @returns 标签序列 token 列表。
+ */
+function getTagSequence(text: string): string[] {
+  const seq: string[] = [];
+  for (const m of text.matchAll(/<<([a-zA-Z][a-zA-Z0-9-]*)>|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/g)) {
+    if (m[1] !== undefined) seq.push('<<' + m[1].toLowerCase());
+    else seq.push((m[2] ? '/' : '') + (m[3] ?? '').toLowerCase());
+  }
+  return seq;
+}
+
+/**
  * 结构检查：非空目标、占位符数量一致、长度比例合理（考虑 CJK）、
  * 特殊字符运行计数以及 &/_ 开头单词计数。
  * 编程特殊字符的最大连续运行计数为单个 token；运行字符串 multiset 必须精确匹配
@@ -82,6 +96,14 @@ export function structureChecks(source: string, target: string): QACheck[] {
     name: 'special-char-runs',
     passed: srcRuns.length === tgtRuns.length && srcRuns.every((s, i) => s === tgtRuns[i]),
     detail: `${JSON.stringify(srcRuns)} vs ${JSON.stringify(tgtRuns)}`
+  });
+  // 标签序列检查：HTML/Twine 标签名顺序与数量必须与原文一致（防标签名被译/被吞）
+  const srcTags = getTagSequence(source);
+  const tgtTags = getTagSequence(target);
+  checks.push({
+    name: 'tag-sequence',
+    passed: srcTags.length === tgtTags.length && srcTags.every((v, i) => v === tgtTags[i]),
+    detail: `${JSON.stringify(srcTags)} vs ${JSON.stringify(tgtTags)}`
   });
   // & 或 _ 开头单词计数相等
   const srcAmpUnderscoreWords = source.match(/[&_][a-zA-Z0-9_]/g) ?? [];
