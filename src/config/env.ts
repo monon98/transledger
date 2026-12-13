@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(3000),
+  PORT: z.coerce.number().int().positive().default(62163),
   DB_PATH: z.string().min(1).default('data/translate.sqlite'),
   LOG_PATH: z.string().min(1).default('data/daemon.log'),
   LOG_LEVEL: z.string().min(1).default('info'),

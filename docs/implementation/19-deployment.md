@@ -3,7 +3,7 @@
 ## 启动
 - `pnpm install`（本地 store：`--store-dir .pnpm-store`）
 - `pnpm build`（tsc）
-- `pnpm start` → daemon 默认端口 3000（环境变量 `PORT`）
+- `pnpm start` → daemon 默认端口 62163（环境变量 `PORT`）
 
 ## 数据目录
 - `data/translate.sqlite`（SQLite WAL；env `DB_PATH`）
@@ -50,7 +50,7 @@
 ### Daemon
 - 进程：`translate-daemon`，长期运行；入口 `src/runtime/daemon/server.ts`。
 - 提供 HTTP API + WebSocket（实时进度，每 3s 广播）。
-- 端口默认 3000（env `PORT`）。
+- 端口默认 62163（env `PORT`）。
 - 进程守护：watchdog；优雅停机保存 checkpoint（SIGTERM/SIGINT → app.close() → exit）。
 - 部署：systemd (Linux) / Windows Service / PM2 / Docker。
 

@@ -31,10 +31,10 @@ jobs:
         run: docker build -t translate:ci .
       - name: Container smoke
         run: |
-          docker run -d --name translate -p 3000:3000 translate:ci
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/readyz && break; sleep 2; done
-          curl -fsS http://127.0.0.1:3000/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ui)" = "200"
+          docker run -d --name translate -p 62163:62163 translate:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:62163/readyz && break; sleep 2; done
+          curl -fsS http://127.0.0.1:62163/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:62163/ui)" = "200"
           docker logs translate
       - name: Cleanup
         if: always()

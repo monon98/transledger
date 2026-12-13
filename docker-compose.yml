@@ -3,10 +3,10 @@ services:
   translate:
     build: .
     ports:
-      - "3000:3000"
+      - "62163:62163"
     volumes:
       - ./data:/app/data
     environment:
-      - PORT=3000
+      - PORT=62163
       - PROXY_ENABLED=false
     restart: unless-stopped
