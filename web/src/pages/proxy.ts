@@ -31,7 +31,7 @@ export async function loadProxy(ctx: AppContext) {
     const activeCount = endpoints.filter((e: Record<string, unknown>) => e.active && (e.upstreamSubscription === subId || e.upstreamSubscription === u.url)).length;
     const lastRefresh = u.lastRefreshAt ? new Date(u.lastRefreshAt as string).toLocaleString() : '-';
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td style="max-width:260px;word-break:break-all;">${esc(u.url)}</td>
+    tr.innerHTML = `<td class="cell-url">${esc(u.url)}</td>
       <td>${esc(u.endpointCount ?? 0)}</td><td>${esc(activeCount)}</td><td>${esc(u.failCount ?? 0)}</td><td>${esc(lastRefresh)}</td><td>${esc(u.status || 'active')}</td>
       <td>
         <button class="sub-refresh" data-id="${esc(subId)}" data-url="${esc(u.url)}">刷新</button>
@@ -62,7 +62,7 @@ export async function loadProxy(ctx: AppContext) {
 
   const epRow = (e: Record<string, unknown>, showToggle: unknown) => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}</td><td>${esc(epStatus(e))}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${esc((e.latency as number) >= 0 ? (e.latency as number) : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td style="max-width:180px;word-break:break-all;">${esc(e.upstreamSubscription || '-')}</td>
+    tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}</td><td>${esc(epStatus(e))}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${esc((e.latency as number) >= 0 ? (e.latency as number) : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td class="cell-upstream">${esc(e.upstreamSubscription || '-')}</td>
       <td>
         ${showToggle ? `<button class="act-btn" data-id="${esc(e.id)}" data-active="${esc(e.active)}">${e.active ? '停用' : '激活'}</button>` : ''}
         <button class="del-btn" data-id="${esc(e.id)}">删除</button>
@@ -129,4 +129,3 @@ export async function loadProxy(ctx: AppContext) {
   const candCount = endpoints.filter((e: Record<string, unknown>) => e.active).length;
   document.getElementById('proxyStatus')!.textContent = `全池 ${endpoints.length} · 备选(激活) ${candCount}` + (p.enabled ? ' · 已启用' : '') + ` · 订阅 ${subs.length}`;
 }
-

@@ -133,7 +133,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     const nrReason = st === 'needs_retranslate' ? (nrReasonMap[String(r.state_reason || '')] || '') : '';
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : nrReason ? `${reviewStatusZh(st)}（${nrReason}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translation' && st !== 'untranslated';
-    tr.innerHTML = `<td>${esc(r.idx)}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
+    tr.innerHTML = `<td>${esc(r.idx)}</td><td class="cell-wrap">${esc(r.source || '-')}</td><td class="cell-wrap">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
       <td>
         <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
         ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为重翻译</button>` : ''}

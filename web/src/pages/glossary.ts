@@ -52,7 +52,7 @@ export async function loadGlossary(ctx: AppContext) {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${esc(x.term)}</td>
       <td>
-        <select data-term="${esc(x.term)}" data-field="kind" style="width:90px;">
+        <select data-term="${esc(x.term)}" data-field="kind" class="w90">
           <option value="keep" ${x.kind==='keep'?'selected':''}>保留原文</option>
           <option value="fixed" ${x.kind==='fixed'?'selected':''}>固定译文</option>
           <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
@@ -149,4 +149,3 @@ export async function loadGlossary(ctx: AppContext) {
     });
   });
 }
-

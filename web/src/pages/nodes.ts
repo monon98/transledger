@@ -17,7 +17,7 @@ export async function loadNodes(ctx: AppContext) {
     tr.innerHTML = `
       <td>${esc(n.id)}</td><td>${esc(n.type)}</td>
       <td><input type="checkbox" ${n.enabled ? 'checked' : ''} data-id="${esc(n.id)}" data-field="enabled"/></td>
-      <td><input type="text" inputmode="numeric" value="${esc(n.priority ?? 0)}" data-id="${esc(n.id)}" data-field="priority" style="width:60px"/></td>
+      <td><input type="text" inputmode="numeric" value="${esc(n.priority ?? 0)}" data-id="${esc(n.id)}" data-field="priority" class="w60"/></td>
       <td>${esc(n.max_chars ?? '-')}</td>
       <td>${n.batch ? '✓' : '✗'}</td>
       <td>${n.adult ? '✓' : '✗'}</td>`;
@@ -35,4 +35,3 @@ export async function loadNodes(ctx: AppContext) {
     });
   });
 }
-

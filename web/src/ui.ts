@@ -4,10 +4,9 @@ export function showToast(msg: unknown, type: unknown) {
   const t = document.getElementById('toast')!;
   if (!t) return;
   t.textContent = String(msg);
-  t.style.background = type === 'error' ? '#dc2626' : '#16a34a';
-  t.style.display = 'block';
+  t.className = 'show ' + (type === 'error' ? 'error' : 'ok');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.style.display = 'none'; }, 3000);
+  t._timer = setTimeout(() => { t.className = ''; }, 3000);
 }
 
 export function pager(id: string, total: number, page: number, onChange: (p: number) => void, size: number | null = null, sizeKey: string | null = null) {
@@ -21,7 +20,7 @@ export function pager(id: string, total: number, page: number, onChange: (p: num
     if (page < pages) html += '<button data-p="next">下一页</button> <button data-p="last">尾页</button> ';
   }
   if (pages > 1) {
-    html += '<span style="margin-left:6px;">跳转到 <input type="text" inputmode="numeric" value="' + page + '" data-jump="1" style="width:52px;"/> <button data-p="jump">GO</button></span>';
+    html += '<span class="pager-jump">跳转到 <input type="text" inputmode="numeric" value="' + page + '" data-jump="1"/> <button data-p="jump">GO</button></span>';
     if (sizeKey) {
       html += ' 每页 <select data-pagesize="1">' + [10, 20, 50, 100].map(v => '<option value="' + v + '"' + (v === ps ? ' selected' : '') + '>' + v + '</option>').join('') + '</select>';
     }

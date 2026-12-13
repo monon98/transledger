@@ -8,7 +8,7 @@
 </head>
 <body>
 <nav>
-  <span style="font-weight:bold;margin-right:12px;">翻译系统</span>
+  <span class="brand">翻译系统<small>TRANSLATE CONSOLE</small></span>
   <a href="#/tasks" data-route="tasks">任务</a>
   <a href="#/terms" data-route="terms">术语管理</a>
   <a href="#/review" data-route="review">检查翻译管理</a>
@@ -19,19 +19,19 @@
   <a href="#/logs" data-route="logs">日志记录</a>
   <a href="#/audit" data-route="audit">审计记录</a>
 </nav>
-<div id="wsBanner" style="display:none;background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:6px;margin:8px 0;">
+<div id="wsBanner" class="ws-banner" style="display:none;">
   WebSocket 连接已断开或可能漏掉事件。
   <button onclick="location.reload()">刷新页面</button>
   <button onclick="document.getElementById('wsBanner').style.display='none'">忽略</button>
 </div>
-<div id="toast" role="status" aria-live="polite" style="display:none;position:fixed;top:16px;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:6px;color:#fff;z-index:9999;box-shadow:0 2px 8px rgba(0,0,0,.2);"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <main>
   <div id="view-tasks" class="view">
     <section>
       <h2>任务列表</h2>
-      <details style="margin-bottom:8px;max-width:820px;">
+      <details class="help">
         <summary>任务操作说明</summary>
-        <ul style="line-height:1.7;margin:6px 0 0 18px;">
+        <ul>
           <li><b>暂停</b>：挂起正在运行的任务，保留进度与队列，可稍后恢复。</li>
           <li><b>恢复</b>：继续已暂停的任务，从断点处继续翻译。</li>
           <li><b>删除</b>：任务标记为待删除，5 分钟后后台自动清理数据；最终产物可在“最终产物管理”页下载/删除，不再自动导出弹窗。</li>
@@ -43,35 +43,35 @@
           <li><b>下载</b>：将已翻译词条导出为 JSON 文件下载。</li>
         </ul>
       </details>
-      <div class="row">
-        <button id="createTaskBtn">创建示例任务</button>
+      <div class="row toolbar">
+        <button id="createTaskBtn" class="btn-primary">创建示例任务</button>
         <button id="refreshBtn">刷新</button>
         <button id="tasksPauseAllBtn">暂停全部任务</button>
       </div>
       <!-- 待翻译输入框暂时移除，后续可做成在线一键翻译 -->
-      <div class="row" style="margin-top:4px;">
+      <div class="row toolbar">
         <label>导入文件 <input type="file" id="importFileInput" accept=".json,.txt,.zip" title="支持 ZIP（一层 txt/json 压缩包）、JSON 与 rvpacker TXT（原文&lt;#&gt;译文，&lt;!&gt; 注释行保留）"/></label>
-        <button id="importFileBtn">导入并创建任务</button>
+        <button id="importFileBtn" class="btn-primary">导入并创建任务</button>
         <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>
         <label><input type="checkbox" id="customSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
       </div>
-      <div id="importPanel" class="import-panel" style="display:none;margin-top:8px;" aria-live="polite">
+      <div id="importPanel" class="import-panel" style="display:none;" aria-live="polite">
         <div class="row" style="gap:8px;align-items:center;">
           <strong id="importTitle">导入进度</strong>
           <span id="importStage" class="badge">等待中</span>
-          <span id="importPct" style="font-size:12px;color:#555;"></span>
+          <span id="importPct" class="muted"></span>
         </div>
         <div class="progress-track" aria-hidden="true"><div id="importBar" class="progress-bar" style="width:0%"></div></div>
-        <div id="importDetail" style="font-size:12px;color:#555;margin-top:4px;">等待开始…</div>
-        <div id="importError" style="display:none;font-size:12px;color:#b91c1c;margin-top:4px;white-space:pre-wrap;"></div>
-        <div id="importTermStatus" style="display:none;font-size:12px;margin-top:4px;"></div>
+        <div id="importDetail" class="import-meta">等待开始…</div>
+        <div id="importError" class="import-error"></div>
+        <div id="importTermStatus" class="import-terms"></div>
         <div class="row" style="margin-top:6px;gap:8px;">
           <button id="importRetryBtn" style="display:none;">重试导入</button>
           <button id="importDismissBtn" type="button">关闭</button>
         </div>
       </div>
-      <div class="row" style="margin-top:8px;">
-        <p style="max-width:720px;line-height:1.6;">
+      <div class="row">
+        <p class="hint">
           <b>创建任务方式：</b><br/>
           1) 点击「导入并创建任务」，选择 JSON/TXT 文件：TXT 每行一条词条；JSON 支持数组或对象；已有译文可用 <code>源文 ||| 译文</code> 或 <code>源文\\t译文</code>。<br/>
           2) 「基于任务」选择已有任务，可复用其已翻译词条，仅翻译增量部分。<br/>
@@ -80,87 +80,87 @@
         </p>
       </div>
       <table><thead><tr><th>ID</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
-      <div id="tasksPager" style="margin-top:6px;"></div>
+      <div id="tasksPager"></div>
     </section>
   </div>
   <div id="view-nodes" class="view">
     <section>
       <h2>翻译节点管理</h2>
-      <div class="row" style="margin-top:6px;"><label>全局并发数 <input type="text" inputmode="numeric" id="entryConcurrency" value="5" style="width:60px;"/></label><button id="entryConcurrencySaveBtn" style="margin-left:8px;">保存</button></div>
+      <div class="row toolbar"><label>全局并发数 <input type="text" inputmode="numeric" id="entryConcurrency" value="5" class="w60"/></label><button id="entryConcurrencySaveBtn">保存</button></div>
       <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>优先级</th><th>最大字符</th><th>批量</th><th>NSFW</th></tr></thead><tbody id="nodesBody"></tbody></table>
-      <div id="nodesPager" style="margin-top:6px;"></div>
+      <div id="nodesPager"></div>
     </section>
   </div>
   <div id="view-terms" class="view">
     <section>
       <h2>术语管理（可标记是否需重新翻译）</h2>
-      <p style="font-size:12px;color:#666;margin:4px 0 8px;">提取规则：从原文中抽取连续大写开头的短语（如 Machine Learning、New York），按出现频次过滤（默认至少 2 次）；默认类型为「候选术语」，可手动改为「保留原文」或「固定译文」。删除固定译文会自动标记受影响词条需重译。</p>
-      <div class="row">
+      <p class="hint">提取规则：从原文中抽取连续大写开头的短语（如 Machine Learning、New York），按出现频次过滤（默认至少 2 次）；默认类型为「候选术语」，可手动改为「保留原文」或「固定译文」。删除固定译文会自动标记受影响词条需重译。</p>
+      <div class="row toolbar">
         <label>范围 <select id="termScopeSelect"><option value="global">全局</option></select></label>
         <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
          <button id="translateAllTermsBtn" class="btn">一键翻译</button>
          <button id="glossaryRetermsBtn" class="btn">重新术语分析</button>
-        <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" style="width:100px;"></label>
+        <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" class="w100"></label>
         <select id="newTermKind"><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
         <button id="addTermBtn" class="btn">加入术语</button>
-        <label>频次 ≤ <input id="batchDeleteMaxCount" type="text" inputmode="numeric" value="20" min="0" style="width:64px;"></label>
-        <button id="batchDeleteTermsBtn" class="btn">批量删除低频</button>
+        <label>频次 ≤ <input id="batchDeleteMaxCount" type="text" inputmode="numeric" value="20" min="0" class="w64"></label>
+        <button id="batchDeleteTermsBtn" class="btn-danger">批量删除低频</button>
       </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
-      <div id="glossaryPager" style="margin-top:6px;"></div>
+      <div id="glossaryPager"></div>
     </section>
   </div>
   <div id="view-review" class="view">
     <section>
       <h2>检查翻译管理（可标记需重新翻译）</h2>
-      <div class="row">
+      <div class="row toolbar">
         <label>任务 <select id="reviewTaskSelect"></select></label>
         <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="untranslated">未翻译</option><option value="needs_retranslate">需重译</option><option value="retranslated">已重译</option><option value="failed">翻译失败</option><option value="translated">翻译完成</option><option value="kept_original">保留原文</option><option value="gate_failed">门禁未过</option><option value="no_translation">无需翻译</option></select></label>
-        <input id="reviewKeyword" type="text" style="max-width:200px;" placeholder="关键词搜索原文/译文"/>
+        <input id="reviewKeyword" type="text" class="w200" placeholder="关键词搜索原文/译文"/>
         <button id="reviewLoadBtn">搜索</button>
         <button id="reviewMarkPageBtn">本页全部置为重翻译</button>
         <button id="reviewKeepPageBtn">本页全部保留原文</button>
         <button id="reviewValidateBtn">全量校验</button>
-        <button id="reviewRunBtn">开始翻译</button>
+        <button id="reviewRunBtn" class="btn-primary">开始翻译</button>
         <button id="reviewPauseBtn">暂停翻译</button>
         <button id="reviewRetryFailedBtn">重试失败</button>
       </div>
-      <div id="reviewSummary" class="muted" style="margin:6px 0;"></div>
+      <div id="reviewSummary" class="muted"></div>
       <table><thead><tr><th>序号</th><th>原文</th><th>当前译文</th><th>状态/失败类型</th><th>选择</th></tr></thead><tbody id="reviewBody"></tbody></table>
-      <div id="reviewPager" style="margin-top:6px;"></div>
+      <div id="reviewPager"></div>
     </section>
   </div>
   <div id="view-retranslate" class="view">
     <section>
       <h2>重译词条管理（前后对比与版本选择）</h2>
-      <p style="font-size:12px;color:#666;margin:4px 0 8px;">重译时将优先使用与上次不同的节点；节点报错会换代理重试，拒绝翻译/无效结果会切换翻译商。</p>
-      <div class="row">
+      <p class="hint">重译时将优先使用与上次不同的节点；节点报错会换代理重试，拒绝翻译/无效结果会切换翻译商。</p>
+      <div class="row toolbar">
         <label>任务 <select id="rtTaskSelect"></select></label>
         <button id="rtLoadBtn">加载</button>
-        <button id="rtStartBtn">开始重译</button>
+        <button id="rtStartBtn" class="btn-primary">开始重译</button>
       </div>
       <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table>
-      <div id="rtPager" style="margin-top:6px;"></div>
+      <div id="rtPager"></div>
     </section>
   </div>
   <div id="view-artifacts" class="view">
     <section>
       <h2>最终产物管理</h2>
-      <details style="margin-bottom:8px;max-width:820px;">
+      <details class="help">
         <summary>产物操作说明</summary>
-        <ul style="line-height:1.7;margin:6px 0 0 18px;">
+        <ul>
           <li><b>下载</b>：点击产物行的“下载”获取文件（文件名使用产物名）。</li>
           <li><b>删除</b>：删除产物文件与记录。</li>
           <li><b>保留期</b>：默认 7 天，可配置；到期自动清理。</li>
           <li><b>任务删除</b>：任务删除后不再自动导出，最终产物在本页管理。</li>
         </ul>
       </details>
-      <div class="row">
-        <label>产物保留期(天) <input type="text" inputmode="numeric" id="artifactRetentionDays" min="1" value="7" style="width:60px;"/></label>
+      <div class="row toolbar">
+        <label>产物保留期(天) <input type="text" inputmode="numeric" id="artifactRetentionDays" min="1" value="7" class="w60"/></label>
         <button id="artifactRetentionSaveBtn">保存保留期</button>
       </div>
-      <table style="margin-top:8px;"><thead><tr><th>ID</th><th>任务</th><th>文件名</th><th>大小</th><th>创建时间</th><th>过期时间</th><th>操作</th></tr></thead><tbody id="artifactsBody"></tbody></table>
-      <div id="artifactsPager" style="margin-top:6px;"></div>
+      <table><thead><tr><th>ID</th><th>任务</th><th>文件名</th><th>大小</th><th>创建时间</th><th>过期时间</th><th>操作</th></tr></thead><tbody id="artifactsBody"></tbody></table>
+      <div id="artifactsPager"></div>
     </section>
   </div>
   <div id="view-audit" class="view">
@@ -172,18 +172,18 @@
   <div id="view-logs" class="view">
     <section>
       <h2>日志 Tail</h2>
-      <details style="margin-bottom:8px;max-width:820px;">
+      <details class="help">
         <summary>日志操作说明</summary>
-        <ul style="line-height:1.7;margin:6px 0 0 18px;">
+        <ul>
           <li><b>手动刷新</b>：点击“手动刷新”更新日志；勾选“实时日志”后自动刷新最新一页。</li>
           <li><b>日期筛选</b>：默认当天，可切换日期自动查询。</li>
           <li><b>分页大小</b>：可选择 20/50/100。</li>
           <li><b>保留期</b>：默认 30 天，可在本页配置。</li>
         </ul>
       </details>
-      <div class="row">
+      <div class="row toolbar">
         <label>日期 <input type="date" id="logDate"/></label>
-        <label>搜索 <input type="text" id="logSearch" placeholder="关键词（如任务ID/术语分析）" style="width:200px;"/></label>
+        <label>搜索 <input type="text" id="logSearch" class="w200" placeholder="关键词（如任务ID/术语分析）"/></label>
         <label>级别
           <select id="logLevel">
             <option value="all" selected>全部级别</option>
@@ -194,19 +194,19 @@
           </select>
         </label>
         <button id="logRefreshBtn">手动刷新</button>
-        <label style="margin-left:12px;"><input type="checkbox" id="logRealtime"/> 实时日志</label>
-        <label style="margin-left:12px;">分页大小
+        <label><input type="checkbox" id="logRealtime"/> 实时日志</label>
+        <label>分页大小
           <select id="logPageSize">
             <option value="20" selected>20</option>
             <option value="50">50</option>
             <option value="100">100</option>
           </select>
         </label>
-        <label style="margin-left:12px;">日志保留期(天) <input type="text" inputmode="numeric" id="logRetentionDays" min="1" value="30" style="width:60px;"/></label>
+        <label>日志保留期(天) <input type="text" inputmode="numeric" id="logRetentionDays" min="1" value="30" class="w60"/></label>
         <button id="logRetentionSaveBtn">保存日志保留期</button>
       </div>
       <pre id="logTail"></pre>
-      <div id="logsPager" style="margin-top:6px;"></div>
+      <div id="logsPager"></div>
     </section>
   </div>
   <div id="view-proxy" class="view">
@@ -216,59 +216,58 @@
         <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
         <span id="proxyStatus" class="badge">-</span>
       </div>
-      <div class="row" style="margin-top:6px;">
-        <label>备选池大小 <input type="text" inputmode="numeric" id="proxyMaxActive" min="1" value="10" style="width:50px;"/></label>
-        <label style="margin-left:12px;">节点报错重试次数 <input type="text" inputmode="numeric" id="proxyMaxProxyRetries" min="0" value="3" style="width:50px;"/></label>
+      <div class="row toolbar">
+        <label>备选池大小 <input type="text" inputmode="numeric" id="proxyMaxActive" min="1" value="10" class="w52"/></label>
+        <label>节点报错重试次数 <input type="text" inputmode="numeric" id="proxyMaxProxyRetries" min="0" value="3" class="w52"/></label>
       </div>
-      <div class="row" style="margin-top:6px;">
-        <label>Ping间隔(ms) <input type="text" inputmode="numeric" id="proxyPingIntervalMs" min="10000" value="600000" style="width:80px;"/></label>
-        <label style="margin-left:12px;">降级阈值 <input type="text" inputmode="numeric" id="pingDegradedThreshold" min="1" value="3" style="width:50px;"/></label>
-        <label style="margin-left:12px;">不健康阈值 <input type="text" inputmode="numeric" id="pingUnhealthyThreshold" min="1" value="6" style="width:50px;"/></label>
-        <label style="margin-left:12px;">移除阈值 <input type="text" inputmode="numeric" id="pingRemoveThreshold" min="1" value="9" style="width:50px;"/></label>
-        <label style="margin-left:12px;">订阅失败移除阈值 <input type="text" inputmode="numeric" id="subscriptionFailRemoveThreshold" min="1" value="5" style="width:50px;"/></label>
-        <button id="proxyEditBtn" style="margin-left:12px;">编辑</button>
-        <button id="proxySaveSettingsBtn" style="margin-left:12px;">保存</button>
+      <div class="row toolbar">
+        <label>Ping间隔(ms) <input type="text" inputmode="numeric" id="proxyPingIntervalMs" min="10000" value="600000" class="w60"/></label>
+        <label>降级阈值 <input type="text" inputmode="numeric" id="pingDegradedThreshold" min="1" value="3" class="w52"/></label>
+        <label>不健康阈值 <input type="text" inputmode="numeric" id="pingUnhealthyThreshold" min="1" value="6" class="w52"/></label>
+        <label>移除阈值 <input type="text" inputmode="numeric" id="pingRemoveThreshold" min="1" value="9" class="w52"/></label>
+        <label>订阅失败移除阈值 <input type="text" inputmode="numeric" id="subscriptionFailRemoveThreshold" min="1" value="5" class="w52"/></label>
+        <button id="proxyEditBtn">编辑</button>
+        <button id="proxySaveSettingsBtn" class="btn-primary">保存</button>
       </div>
 
 
-
-      <details open id="proxy-nav-subs" style="margin-top:12px;">
-        <summary><h3 style="display:inline;margin:0;">订阅链接池</h3></summary>
+      <details open id="proxy-nav-subs" class="panel-block">
+        <summary><h3>订阅链接池</h3></summary>
       <div class="row">
-        <input id="proxyUrl" type="text" style="flex:1;" placeholder="https://.../clash"/>
+        <input id="proxyUrl" type="text" placeholder="https://.../clash"/>
         <button id="proxyImportUrlBtn">添加订阅</button>
-        <button id="proxyRefreshBtn" style="margin-left:8px;">刷新全部订阅</button>
+        <button id="proxyRefreshBtn">刷新全部订阅</button>
       </div>
       <div class="row" style="margin-top:6px;">
         <label><input type="checkbox" id="proxyAutoRefresh"/> 自动刷新订阅链接池</label>
-        <label style="margin-left:8px;">间隔(分钟) <input type="text" inputmode="numeric" id="proxyRefreshIntervalMin" min="1" value="1440" style="width:60px;"/></label>
-        <button id="proxyAutoRefreshSaveBtn" style="margin-left:8px;">保存自动刷新</button>
-        <span style="margin-left:8px;font-size:12px;color:#666;">说明：自动刷新仅针对订阅链接池，按间隔重新拉取订阅并更新全池/备选池；与代理启用开关独立。</span>
+        <label>间隔(分钟) <input type="text" inputmode="numeric" id="proxyRefreshIntervalMin" min="1" value="1440" class="w60"/></label>
+        <button id="proxyAutoRefreshSaveBtn">保存自动刷新</button>
+        <span class="muted">说明：自动刷新仅针对订阅链接池，按间隔重新拉取订阅并更新全池/备选池；与代理启用开关独立。</span>
       </div>
-      <table style="margin-top:8px;"><thead><tr><th>URL</th><th>端点数</th><th>激活数</th><th>失败次数</th><th>上次刷新</th><th>状态</th><th>操作</th></tr></thead><tbody id="subsBody"></tbody></table>
-      <div id="subsPager" style="margin-top:6px;"></div>
+      <table><thead><tr><th>URL</th><th>端点数</th><th>激活数</th><th>失败次数</th><th>上次刷新</th><th>状态</th><th>操作</th></tr></thead><tbody id="subsBody"></tbody></table>
+      <div id="subsPager"></div>
 
-      <p style="margin-top:12px;">或粘贴 Clash YAML：</p>
-      <textarea id="proxyYaml" rows="6" style="width:100%;font-family:monospace;font-size:12px;"></textarea>
+      <p>或粘贴 Clash YAML：</p>
+      <textarea id="proxyYaml" rows="6"></textarea>
       <div class="row" style="margin-top:8px;">
         <button id="proxyImportBtn">导入 YAML</button>
       </div>
       </details>
 
-      <details open id="proxy-nav-cand" style="margin-top:12px;">
-        <summary><h3 style="display:inline;margin:0;">备选池（激活，自动维护）</h3></summary>
+      <details open id="proxy-nav-cand" class="panel-block">
+        <summary><h3>备选池（激活，自动维护）</h3></summary>
       <div class="row" style="margin:6px 0;">
         <button id="proxyHealthBtn">健康检查（备选池）</button>
-        <span style="margin-left:8px;font-size:12px;color:#666;">说明：按备选池延迟检查；不足时从全池补充。</span>
+        <span class="muted">说明：按备选池延迟检查；不足时从全池补充。</span>
       </div>
       <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="candBody"></tbody></table>
-      <div id="candPager" style="margin-top:6px;"></div>
+      <div id="candPager"></div>
       </details>
 
-      <details open id="proxy-nav-full" style="margin-top:12px;">
-        <summary><h3 style="display:inline;margin:0;">全池（所有节点，按延迟排序）</h3></summary>
+      <details open id="proxy-nav-full" class="panel-block">
+        <summary><h3>全池（所有节点，按延迟排序）</h3></summary>
       <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="fullBody"></tbody></table>
-      <div id="fullPager" style="margin-top:6px;"></div>
+      <div id="fullPager"></div>
       </details>
     </section>
   </div>

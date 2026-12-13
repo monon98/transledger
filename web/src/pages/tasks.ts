@@ -48,11 +48,11 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     tr.innerHTML = `
       <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
-        <span><span style="font-size:11px;color:#888;">跳转：</span>
+        <span><span class="actions-label">跳转：</span>
         <button data-action="terms" data-id="${esc(t.id)}">术语管理</button>
         <button data-action="review" data-id="${esc(t.id)}">检查翻译管理</button>
         <button data-action="retranslate-mgmt" data-id="${esc(t.id)}">重译词条</button></span>
-        <span style="margin-left:8px;"><span style="font-size:11px;color:#888;">状态变更：</span>
+        <span><span class="actions-label">状态变更：</span>
         <button data-action="export-download" data-id="${esc(t.id)}">下载产物</button>
         <button data-action="delete" data-id="${esc(t.id)}" ${t.status==='pending_delete'?'disabled':''}>删除</button></span>
       </td>`;
