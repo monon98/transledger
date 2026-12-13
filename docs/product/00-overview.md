@@ -1,5 +1,7 @@
 # 00 · 概述
 
+> 产品现名：**TransLedger（译账台）**，作者 monon98。仓库根目录 README 为对外入口；过滤与门禁见 [30 号文档](../design/30-filtering-and-gates.md)，词条状态见 [34 号文档](../design/34-entry-state-management.md)。
+
 ## 设计目标
 
 设计一款翻译文本程序，满足：

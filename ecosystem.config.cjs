@@ -1,6 +1,6 @@
 module.exports = {
   apps: [{
-    name: 'translate-daemon',
+    name: 'transledger-daemon',
     script: 'dist/runtime/daemon/server.js',
     instances: 1,
     autorestart: true,

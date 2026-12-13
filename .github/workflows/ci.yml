@@ -28,14 +28,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build image
-        run: docker build -t translate:ci .
+        run: docker build -t transledger:ci .
       - name: Container smoke
         run: |
-          docker run -d --name translate -p 62163:62163 translate:ci
+          docker run -d --name transledger -p 62163:62163 transledger:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:62163/readyz && break; sleep 2; done
           curl -fsS http://127.0.0.1:62163/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:62163/ui)" = "200"
-          docker logs translate
+          docker logs transledger
       - name: Cleanup
         if: always()
-        run: docker rm -f translate || true
+        run: docker rm -f transledger || true

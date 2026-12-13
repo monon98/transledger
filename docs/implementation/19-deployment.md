@@ -48,7 +48,7 @@
 - 日志文件默认 `data/daemon.log`（env `LOG_PATH` 覆盖）。
 
 ### Daemon
-- 进程：`translate-daemon`，长期运行；入口 `src/runtime/daemon/server.ts`。
+- 进程：`transledger-daemon`，长期运行；入口 `src/runtime/daemon/server.ts`。
 - 提供 HTTP API + WebSocket（实时进度，每 3s 广播）。
 - 端口默认 62163（env `PORT`）。
 - 进程守护：watchdog；优雅停机保存 checkpoint（SIGTERM/SIGINT → app.close() → exit）。

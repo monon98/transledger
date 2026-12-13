@@ -1,7 +1,9 @@
 {
-  "name": "translate-system",
+  "name": "transledger",
   "version": "0.1.0",
-  "description": "Modular translation system with incremental, multi-task, node management, proxy pool",
+  "description": "TransLedger (译账台) — local translation operations console: incremental multi-task translation daemon with glossary/QA gates, node scheduling and proxy pool",
+  "author": "monon98",
+  "license": "MIT",
   "type": "module",
   "main": "dist/runtime/daemon/server.js",
   "scripts": {

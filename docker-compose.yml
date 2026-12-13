@@ -1,6 +1,6 @@
 version: "3.9"
 services:
-  translate:
+  transledger:
     build: .
     ports:
       - "62163:62163"

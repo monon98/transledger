@@ -40,7 +40,7 @@
 - [11 · Web UI 与认证](design/11-web-ui.md)
 - [12 · API 契约](design/12-api.md)
 - [23 · 翻译失败处理与代理池/订阅链接增强设计](design/23-translation-failure-proxy-subscription.md)
-- [24 · 翻译系统 v2：节点排序、产物管理、日志分批、代理池 UI 与自动重译条件改进](design/24-ui-proxy-artifacts-v2.md)
+- [24 · TransLedger v2：节点排序、产物管理、日志分批、代理池 UI 与自动重译条件改进](design/24-ui-proxy-artifacts-v2.md)
 - [25 UI placement status v3](design/25-ui-placement-status-v3.md)
 - [34 · 词条状态管理（统一）](design/34-entry-state-management.md)
 - [27 · 批分隔符与 hash 转义](design/27-batch-separator-and-hash-escape.md)
