@@ -36,20 +36,11 @@
 
 ## 占位符与遮罩校验
 
-- 翻译后比对占位符集合；缺失/多余 → QA 失败 → 自动修复或重翻。
-- **遮罩严格校验**：Keep-English token（`XNAME{n}X`）必须完整往返；位置式修复禁止；标记不匹配 → QA 失败 → 重翻。
+占位符计数与标签保护的门禁判据统一见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.1（`placeholder-count`/`tag-sequence`）；发送前标签占位保护见 `src/application/translation/send-text.ts`。
 
 ## 跳过翻译的文本规则（注册表）
 
-规则集中在 `src/domain/text/rules.ts` 注册表，单项谓词在 `src/domain/text/special.ts`，顺序即优先级。命中 skip 规则的条目导入时落 `ledger.state='no_translation'`（`state_reason` 取规则原因）；存量 pending 条目在队列领取时同样被过滤（`src/application/queue/queue-service.ts`），不会发往翻译节点（状态不变，重新导入才落终态）。
-
-| 规则 id | reason | 谓词 | 命中口径（保守） |
-|---|---|---|---|
-| `numeric` | numeric | `isNoTranslationText` | 纯整数/小数/千分位/百分比/编号串/日期/数字元组（多段逗号数字组，含坐标串形态）；含字母、货币符号前缀不命中 |
-| `pure-code` | code | `isPureCodeText` | 围栏块、代码关键字+代码标点、控制语句、箭头、短赋值式、cmdlet 形式（大写 Verb-Noun+`-参数`，如 `Add-Type -TypeDefinition @`）、命令参数串（单词+逗号数字参数列，如 `box,48,48,0,0`）等；正常句不命中 |
-| `dollar-ref` | code | `isVariableRefText` | 纯 `$ident(.ident/[index])*` 变量链，或仅由 $链+数字+比较/逻辑运算符组成的表达式；正文提及 $ 变量不命中 |
-| `id-token` | id | `isIdTokenText` | 无空白整串：字母+≥2位数字（EV001）、小写词+1位数字（fog4）、数字+字母（1080p）、带数字蛇形（item_001）、无数字小写蛇形键名（≥2 下划线，`welcome_to_adorevia`；单下划线如 `use_item` 不命中）、长字母数字交错 token（≥16 位且字母数字切换 ≥2 次）；专名/普通词/R2D2 类短交错名、全大写词组+数字的显示标签（`MOUSE ICON 48`，同形 `LEVEL 5` 应译）不命中 |
-| `pascal-command` | command | `isPascalCaseCommand` | 无空白大驼峰指令（GoTo、PlaySE）；普通单词 Hello 不命中 |
+规则清单、命中口径与优先级统一维护在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1（注册表 `src/domain/text/rules.ts`，谓词 `src/domain/text/special.ts`）；本节旧表（仅 5 条，已落后于现行 8 条）删除。命中 skip 的条目导入时落 `no_translation`，存量 pending 条目在队列领取时同样过滤（`queue-service.ts`）。
 
 ## 限制与约束
 - 编码检测仅 UTF-8 + NFC；不支持 GBK/Shift-JIS/BOM 解码。
@@ -57,5 +48,4 @@
 - 成人内容分类为简单子串匹配，无外部关键词库集成；关键词需人工配置与审计。
 - 占位符/遮罩校验与 UTF-8 损坏防御在文档中有描述，占位符遮罩/校验的旧纯函数实现（`src/domain/translation/mask.ts`、`validate.ts`）已于 Round 3 目录重构删除（零引用死代码，见 docs/audits/architecture-audit-archive.md）；现行特殊文本处理在 `src/domain/text/special.ts` 与 application 层。
 - **UTF-8 损坏防御**：批量拼接可能切分多字节字符；保留解码校验 + per-entry fallback 三层防御。
-
 

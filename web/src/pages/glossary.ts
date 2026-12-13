@@ -82,7 +82,14 @@ export async function loadGlossary(ctx: AppContext) {
       // 固定译文删除需要重译受影响词条；候选术语/保留原文删除不需要
       if (kind === 'fixed') { params.set('retranslateAffected','1'); params.set('async','1'); }
       try {
-        await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' });
+        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' }) as { resetKept?: number } | null;
+        if (kind === 'keep') {
+          const rk = Number(res?.resetKept ?? 0);
+          showToast('术语已删除' + (rk > 0 ? `，已重置 ${rk} 条保留原文词条为需重译（译文未修改）` : ''), 'ok');
+          row.remove();
+          ctx.loadGlossary();
+          return;
+        }
       } catch (e) { showToast('删除失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); return; }
       row.remove();
       showToast(kind === 'fixed' ? '术语已删除，受影响词条正在后台标记重译' : '术语已删除', 'ok');

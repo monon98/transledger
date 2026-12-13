@@ -192,12 +192,30 @@ export function isIdTokenText(text: string): boolean {
  */
 export function isNotetagLineText(text: string): boolean {
   const t = text.trim().replace(/^\\[#]?/, '');
-  if (!/^<[^<>]+>$/.test(t)) return false;
-  const inner = t.slice(1, -1).trim();
-  if (!inner || inner.length > 80) return false;
-  if (/[.!?。！？]/.test(inner)) return false;
-  const words = inner.match(/[A-Za-z]+/g) ?? [];
-  return words.length <= 6;
+  if (!t) return false;
+  const segments = t.split(/\\#/);
+  if (segments.length === 1) {
+    if (!/^<[^<>]+>$/.test(t)) return false;
+    const inner = t.slice(1, -1).trim();
+    if (!inner || inner.length > 80) return false;
+    if (/[.!?。！？]/.test(inner)) return false;
+    const words = inner.match(/[A-Za-z]+/g) ?? [];
+    return words.length <= 6;
+  }
+  // 复合链：多个单标签以 \# 串联（`<Column 1 Variables: 2>\#<mainbust: "Ruksana3_1">`），
+  // 每段参数为数字/标识符/短串（先剥引号串与标识符点链再查句子标点）、词数 ≤4
+  return segments.every((seg) => {
+    const s = seg.trim();
+    if (!/^<[^<>]+>$/.test(s)) return false;
+    const inner = s.slice(1, -1).trim();
+    if (!inner || inner.length > 80) return false;
+    const residue = inner
+      .replace(/"[^"]*"|'[^']*'/g, ' ')
+      .replace(/\$?[A-Za-z_][A-Za-z0-9_.$\[\]]*(?:\([^()]*\))?/g, ' ');
+    if (/[.!?。！？]/.test(residue)) return false;
+    const words = inner.match(/[A-Za-z]+/g) ?? [];
+    return words.length <= 4;
+  });
 }
 
 /**

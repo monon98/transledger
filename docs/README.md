@@ -35,22 +35,21 @@
 
 按模块/专题的技术设计。每篇设计应引用具体代码路径；当前代码对应见 [architecture/module-map.md](architecture/module-map.md)。注：专题设计成文较早，旧路径按 [architecture/traceability.md](architecture/traceability.md) 的换算表理解（`src/runtime/daemon/*-routes.ts` → `src/presentation/http/routes/*`；`web/app.js`、`web/js/*` → `web/src/*.ts`）。
 
-- [04 · 节点管理](design/04-node-management.md)
 - [05 · 特殊文本处理](design/05-special-text.md)
-- [08 · 术语管理](design/08-glossary.md)
 - [10 · 日志与审计追溯](design/10-logging-audit.md)
 - [11 · Web UI 与认证](design/11-web-ui.md)
 - [12 · API 契约](design/12-api.md)
-- [16 · 调度器核心逻辑](design/16-scheduler.md)
-- [18 · 代理池与多 IP 调用](design/18-proxy-pool.md)
-- [22 · 术语抽取流程与逻辑架构](design/22-term-extraction.md)
 - [23 · 翻译失败处理与代理池/订阅链接增强设计](design/23-translation-failure-proxy-subscription.md)
 - [24 · 翻译系统 v2：节点排序、产物管理、日志分批、代理池 UI 与自动重译条件改进](design/24-ui-proxy-artifacts-v2.md)
 - [25 UI placement status v3](design/25-ui-placement-status-v3.md)
-- [26 · 词条状态模型](design/26-entry-state-model.md)
+- [34 · 词条状态管理（统一）](design/34-entry-state-management.md)
 - [27 · 批分隔符与 hash 转义](design/27-batch-separator-and-hash-escape.md)
 - [28 · txt 格式层](design/28-txt-format-layer.md)
 - [29 · zip 导入与往返导出](design/29-zip-import-export.md)
+- [30 · 翻译过滤与质量门禁（统一）](design/30-filtering-and-gates.md)
+- [31 · 术语管理规则（统一）](design/31-glossary-rules.md)
+- [32 · 代理池（统一）](design/32-proxy-pool.md)
+- [33 · 翻译节点管理（统一）](design/33-node-management.md)
 
 ### 实施层（`implementation/`）
 

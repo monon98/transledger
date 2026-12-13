@@ -1,0 +1,181 @@
+# 33 · 翻译节点管理
+
+> 本文是翻译节点管理的**单一权威入口**：上半部分（§0 概览）一页看懂认领—选节点—发送—冷却链路；下半部分（§1–§6 详细）按代码事实逐层展开。
+> 翻译失败分类的定义仍在 [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) §7 与代码 `src/application/translation/failure-classifier.ts`，本文只指针引用、不重复定义。
+> 维护约定（2026-12-13）：节点管理主题全局只维护本文一份；旧文档相关章节已删除并以指针回链本文，后续新增节点类型、调度策略与管理字段只补本文对应层。
+> 口径总则：运行时以 `nodes` 表行（`run-translation.ts` 读取）为准；适配器类字段只是构造默认值，与种子不一致处见 §1.2 表，不以类字段或旧文清单为准。
+
+## 0. 概览：认领到结算一页看懂
+
+```mermaid
+flowchart TD
+    A[认领批次 claimBatch<br/>queue pending, priority DESC, idx] --> B[先选代理 proxyPool.pick<br/>启用时本批共用一个, 见 §3]
+    B --> C{queue.preferred_node 有值?}
+    C -- 有 --> D[直接用该节点]
+    C -- 无 --> E[pickNode 选节点<br/>启用/未失败/未冷却, 见 §3]
+    E --> F[组批<br/>maxChars×80% 且 ≤30 条, 见 §4]
+    D --> F
+    F --> G[发送 translate<br/>支持批量则 #### 合并, 否则逐条]
+    G -- 成功 --> H[清零 failure_count<br/>recordSuccess / recordPairSuccess]
+    G -- 失败 --> I[失败节点+1, 记 last_failure_type<br/>换下一个节点, 代理不变]
+    I --> J{还有可用节点<br/>且未达切换上限?}
+    J -- 是 --> G
+    J -- 否 --> K[统一冷却<br/>限流组合 60s / 配额 12h / 其余 30s, 见 §3]
+    K --> L[结算 ledger<br/>门禁与状态机见 30 号文档]
+    H --> L
+```
+
+| 层 | 回答的问题 | 判定代码 | 详细节 |
+| --- | --- | --- | --- |
+| 节点模型与注册表 | 有哪些节点、字段从哪来？ | `src/infrastructure/nodes/factory.ts`、`registry.ts`、`migrations.ts` / `seeds.ts` | §1 |
+| 接入与验证 | 新节点要满足什么才算接入？ | `TranslationNode` 端口、`verifyNode`、工厂 id 校验测试 | §2 |
+| 调度器 | 这条选哪个节点、失败后冷却谁？ | `src/application/scheduler/scheduler.ts` `pickNode` | §3 |
+| 批量组装与发送 | 一批几条、怎么拼、拼错怎么退？ | `run-translation.ts` `claimBatch`、`send-text.ts` | §4 |
+| 全局并发数 | 同时在飞几个批次？ | `entryConcurrency` 设置与 `effectiveConcurrency` | §5 |
+| 管理 UI | 在页面上能改什么？ | `web/src/pages/nodes.ts`、`nodes-routes.ts` | §6 |
+
+两条总规则先记住：**先选代理、后选节点，失败只换节点不换代理**（本批代理在认领时选定全程不变）；**全局并发数 `entryConcurrency` 始终生效**，启用代理时仅额外受可用备选数封顶（§5）。
+
+## 1. 详细：节点模型与注册表
+
+### 1.1 `nodes` 表字段（`src/infrastructure/storage/migrations.ts` 建表 + `repositories/nodes.ts` 列清单）
+
+| 列 | 类型/默认 | 含义与现行用途 |
+| --- | --- | --- |
+| `id` | TEXT PK | 节点 id，必须与适配器类 `id` 及工厂键一致（§2） |
+| `type` | TEXT NOT NULL | 类型串（free/local/paid），仅展示与种子分类，不参与调度筛选 |
+| `enabled` | INTEGER DEFAULT 0 | 是否参与调度；运行启动时按此过滤成 `schedNodes` |
+| `priority` | INTEGER DEFAULT 0 | 调度排序第一键（§3）、列表排序键（§6） |
+| `max_chars` | INTEGER DEFAULT 500 | 组批预算的基数（×80%，§4）；以 DB 值为准，不是类字段 |
+| `max_concurrent` | INTEGER DEFAULT 5 | 仅存列：运行路径读入映射但不按节点封顶在飞数（§5），现行未生效 |
+| `batch` | INTEGER DEFAULT 1 | 节点是否支持批量合并发送（§4） |
+| `adult` | INTEGER DEFAULT 0 | 成人内容标志：随行读入 `SchedulableNode`，但 `pickNode` 不按它或条目 kind 筛选（§3），现行仅元数据 |
+| `config` | TEXT | JSON 配置串，种子写 `'{}'`；节点服务解析为对象，运行发送路径不读它 |
+| `circuit` | TEXT DEFAULT 'CLOSED' | 熔断状态列。运行路径不写也不读它；现行冷却是调度器内存 Map（§3），重启即失效 |
+| `cooldown_until` | INTEGER DEFAULT 0 | 同上，持久列存在但不参与 `pickNode` 判定 |
+| `failure_count` | INTEGER DEFAULT 0 | 失败计数：运行时每次失败 +1、成功清零（会落库）；运行启动时折算为 `failureRate = failure_count/10` 参与排序 |
+| `last_failure_type` | TEXT | 最近失败分类（§3 冷却分流的审计留痕），由运行路径失败时写入 |
+
+仓储层 `listNodes` 恒按 `priority DESC, id ASC` 返回全列（显式列清单，非 `SELECT *`）；另有调度行/推送行/启用 id 的窄列查询供启动与推送使用。
+
+### 1.2 节点类型清单（以 `factory.ts` 的 `NODE_CTORS` 为准，逐项核对）
+
+工厂共注册 **9 个具体节点**：`google-free`、`google-internal`、`mymemory`、`bing`、`alibaba`、`lara`、`lingvanex`、`bilibili`、`local-llama`。`NodeRegistry` 只是内存数组（add/list/enabled/get），无健康状态机；进程内有两处装配：工厂 `createNodeRegistry()`/`buildNodeAdapterMap()`（供术语/台账等路由按请求构造），与运行引擎 `run-translation.ts` 启动时逐个 `new` 的硬编码清单——两者 id 集合相同（9 个），无 `paid-api`。
+
+下表并列「适配器类默认」与「DB 种子默认（`seeds.ts`，空表时播种）」；运行时调度读 DB 行（enabled/priority/max_chars/batch/adult/failureRate），类字段只决定验证器可用性检查等读类实例的路径。
+
+| id | type（类/种子） | 类默认 enabled/maxChars/adult | 种子 enabled/priority/maxChars/batch/adult |
+| --- | --- | --- | --- |
+| `google-free` | free/free | true / 2000 / false | 1 / 10 / 2500 / 1 / 1 |
+| `google-internal` | free/free | false / 4000 / false | 1 / 20 / 4000 / 1 / 1 |
+| `mymemory` | free/free | true / 90 / false | 1 / 8 / 90 / 0 / 0 |
+| `bing` | free/free | true / 5000 / false | 1 / 30 / 5000 / 1 / 1 |
+| `alibaba` | free/free | true / 5000 / false | 0 / 5 / 500 / 0 / 0 |
+| `lara` | free/free | true / 5000 / false | 0 / 5 / 500 / 0 / 0 |
+| `lingvanex` | free/free | true / 5000 / false | 0 / 5 / 500 / 0 / 0 |
+| `bilibili` | free/free | true / 450 / false | 0 / 4 / 450 / 0 / 0 |
+| `local-llama` | local/local | false / 2000 / true | 0 / 1 / 1000 / 0 / 1 |
+| `paid-api`（种子行，非注册节点） | — / paid | 抽象基类 `PaidApiNode`（type=paid、enabled=false、adult=true，无具体子类） | 0 / 1 / 4000 / 1 / 1 |
+
+两个现行事实须写明，避免误读：
+
+- **`local-llama` 是桩实现**：`translate()` 恒返回 `ok:false, error:'local model disabled by default'`。行被启用（DB `enabled=1`）也只会贡献失败计数与换节点，不会真的调用本地模型。
+- **`paid-api` 无具体适配器**：只有种子行与抽象基类（默认 `translate` 也恒失败：未启用/无预算/未实现）。工厂与运行引擎都未注册它；调度选中时运行路径的适配器映射取不到实例，回退构造 `GoogleFreeNode`——即页面上启用 `paid-api` 并不会发出付费请求。
+- 类与种子不一致处（以 DB 种子/现行库行覆盖的为准）：`google-free` 类 2000 vs 种子 2500、`alibaba/lara/lingvanex` 类 5000 vs 种子 500、`local-llama` 类 2000 vs 种子 1000、`google-internal` 类默认关 vs 种子开、多个节点 adult 类值 false vs 种子 true。旧文那张「节点 maxChars 参考表」以类字段抄录，不再维护。
+
+### 1.3 适配器端口
+
+端口 `TranslationNode`（`src/domain/translation/node-port.ts`）只有五项：`id`、`type`、`enabled`、`maxChars`、`adult` 与 `translate(req)`。`TranslateRequest.proxy` 可选（`{host, port, protocol}`）；现行免费适配器把 `req.proxy` 透传给 `proxyFetch`，缺省即直连，不支持的适配器可忽略该字段。端口无 capabilities 对象——批量/字符上限/成人标志的调度取值全部来自 DB 行（§1.1），不来自类。
+
+## 2. 详细：接入与验证
+
+新节点接入是指：新增一个 `TranslationNode` 实现并让它进得了注册表、进得了 `nodes` 表、过得了验证器。旧 §4.3 的十步验收表里只有与代码对应的项保留如下；其余项代码不强制（见表后说明）。
+
+| # | 要求 | 代码依据（不满足的后果） |
+| --- | --- | --- |
+| 1 | 实现 `TranslationNode`：`id`/`type`/`enabled`/`maxChars`/`adult`/`translate()`，`translate` 返回 `{text, ok, error?}` | 端口类型；工厂与验证器按它构造与调用 |
+| 2 | 在 `factory.ts` 的 `NODE_CTORS` 注册，键与类 `id` 字段一致 | `listNodeIds()`/`createNodeById()` 以键为准；`tests/unit/node/node-factory.test.ts` 校验键=id，不一致测试红 |
+| 3 | 在运行引擎装配清单中可被构造（`run-translation.ts` 的硬编码 `NodeRegistry.add(new XxxNode())` 序列与适配器映射） | 只注册工厂不进运行清单时，调度选中该 id 也取不到自己的适配器、回退 google-free（同 `paid-api` 现状） |
+| 4 | 在 `nodes` 表有行（id/type/enabled/priority/max_chars/batch/adult），且 `enabled=1` 才参与调度 | 运行启动只把 DB 启用行装进 `schedNodes`；无行或未启用则 `pickNode` 永不选中，种子外新节点须自备行 |
+| 5 | 过 `verifyNode`（`src/application/node/verifier.ts`）真实执行项：正常文本 `Hello world` 与探针文本 `probe text sample` 调用返回 `ok`；空输入与超限文本（`maxChars+10`）调用不崩溃（detail 只记录 accepted/rejected，不断言） | 验证器第 2、7 步以 `r.ok` 判 passed；第 1、3 步恒 passed 只记录形态。`tests/unit/node/verifier.test.ts` 示例即按此口径 |
+| 6 | `node.enabled` 为 true（验证器 availability 步） | 第 10 步 `passed = node.enabled`；类默认关的节点（如 google-internal 类字段）过不了此步，须以启用实例验证或先在实例上置开 |
+
+逐项核对结论——旧文 §4.3 十步中**不保留**的项（无代码强制对应）：术语表剥离/`fixed_renderings` 检查、`/health` 与 `/translate`（代码无此验证路径）、成人内容 3–5 条实测定级、QPS 并发 1–20 + 50 条连续记录、批量成功率 ≥99%、模拟超时验证重试与熔断、健康检查自动降级。其中 `timeout-config`/`retry-on-failure`/`error-classification`/`batch-boundary`/`rate-limit` 在验证器里恒 `passed:true` 的是占位记录（detail 写死为 default 10s / node handles internally 等），不是真实校验，不得当作通过标准引用。验证记录路径 `tests/results/verification-YYYY-MM-DD.md` 亦无代码引用，不作要求。
+
+## 3. 详细：调度器（`src/application/scheduler/scheduler.ts`）
+
+### 3.1 选节点：过滤 → 排序 → 轮询
+
+`pickNode(item, failedSources, avoidNodeId?, proxyKey?)` 三步：
+
+1. **过滤**（`eligibleNodes`）：只留 `enabled`（指已装进调度器的 `schedNodes`，即 DB 启用行）、不在本条 `failedSources`、不在节点级冷却、且（传入 proxyKey 时）不在该 `proxyKey::nodeId` 组合冷却中的节点。
+2. **排序**（`sortNodes`）：`priority` 高者优先；同优先级批量节点优先；再 `maxChars` 大者优先；最后 `failureRate` 低者优先。其中 `failureRate` 不是实时值——运行启动时按 `failure_count/10` 从 DB 行折算后冻结为快照，本轮运行中成功清零不回写该快照（落库的 `failure_count` 在下轮启动才生效）。
+3. **轮询**（round-robin）：在排序结果上取 `rrCounter % len` 并递增计数器，避免最高优先级节点独占。故「优先级最高」不等于「必被选中」，同优先级组内按轮询分摊。
+
+明确不做的筛选：`item.kind` 与节点 `adult` 均不参与过滤（`eligibleNodes` 不读它们），即旧文 `content-aware` 按 EntryKind/capabilities 路由在现行 `pickNode` 中不存在；负载/配额感知（`load-aware`）亦不存在。`queue.preferred_node` 有值时，认领与运行两处都跳过 `pickNode` 直接用该节点（无启用/冷却复核），此为显式指定通道。
+
+### 3.2 重译避开上次节点
+
+`avoidNodeId` 来源（认领时算、本批选取时传入、批内换节点时续传同一值）：队列行 `avoid_node` 优先；否则有版本行时取 `entry_versions` 最新行 `node_id`；否则 `ledger` 行 `state='needs_retranslate'` 时取其 `node_id`。`eligibleNodes` 先把该节点从候选中剔除，**仅当剔除后为空才保留其可选**——即所有其他节点不可用时才允许复用上次节点。
+
+### 3.3 失败换节点与冷却（统一在全部失败后生效）
+
+批内发送失败时（分类见 23 §7 与 `failure-classifier.ts`，本文不重复定义）：当前节点落库 `failure_count+1`、`last_failure_type=<失败类型>`，加入本条 `failedSources`，代理不变，调 `pickNode` 换下一个节点；切换上限 `MAX_SWITCHES = max(3, schedNodes.length)`，达上限或无可用节点即耗尽。**失败途中不立即冷却**：任一节点最终成功，则先前失败节点不进冷却（只留失败计数）；只有本条全部节点失败（`entrySuccess=false`）时才统一按失败类型进冷却：
+
+| 失败类型 | 冷却方式 | 冷却时长 |
+| --- | --- | --- |
+| `rate_limited` | 组合冷却 `recordPairFailure(proxyKey, nodeId)`，只挡该代理下该节点，不冷却节点本身 | 60s（`pairCooldownMs`） |
+| `quota_exhausted` | 节点冷却 `recordFailure` | 12h |
+| 其余（`node_error`/`rejected`/`invalid_result`/`unknown` 等） | 节点冷却 `recordFailure` | 默认 30s（`cooldownMs`） |
+
+成功结算：落库 `failure_count=0`，调度器 `recordSuccess` 清内存失败计数、`recordPairSuccess` 清该组合冷却。注意运行路径只写 `failure_count`/`last_failure_type` 两列，§1.1 的 `circuit`/`cooldown_until` 持久列不被运行路径读写（`node-service.ts` 的熔断写逻辑不在运行路径上）。
+
+失败条目的后续去向（回队列/终态）属结算状态机，见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §3，不在本文展开。
+
+## 4. 详细：批量组装与发送
+
+组批发生在认领层 `claimBatch`（`run-translation.ts`），不是调度器：
+
+- **上限**：候选批字符预算 = `floor(节点 max_chars × 80%)`（`TARGET_RATIO=0.8`，与 §3.1 的 DB 行 `maxChars` 取数一致），且条数封顶 **30 条**（`BATCH_CAP`）。计量口径为发送后文本（标签保护后）长度，后续每条计入分隔符 6 字符（`\n####\n`）；第一条即使单条超预算也必入批（空批时不拒绝），其后累计超预算即停。
+- **分隔**：支持批量的节点（DB 行 `batch=1` 且批内条数 >1）用 `joinBatch` 以独占一行 `####`（`\n####\n`）拼接为一次 `translate` 调用，回包按同一独占行正则切分（段不做 trim）；节点 `batch=0` 或单条时逐条调用同一节点同一代理。
+- **切分段数不符回退**：合并回包切分数 ≠ 批内条数时，记警告并在**同一节点、同一代理**下逐条重发，不换节点、不换代理。
+- **字面 `####` 预检**：候选内任一条源文含字面 `####`，该批改单发第一条（其余条目留待再认领），避免假边界吞后文——预检只看候选批，不改其后批次。
+- **发送前预处理**：认领时统一走 `send-text.ts`（`\#` 转真实换行、标签占位保护，源文另存 `sourceText` 供门禁），单行调用式等文本形态的跳过保护规则见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1（`call-expression` 等谓词），本文只点到此衔接。
+
+调度器 `Scheduler.assembleBatch` 有同为 80% 的等价实现，但 `src` 内无调用方；现行 daemon 发送路径只经 `claimBatch` 组批。旧文「调度器内部等待下一条攒批」的描述不成立——攒批是认领时一次性取齐候选批，无等待凑批的队列行为。
+
+`localEnabled`/`paidEnabled`/`batchEnabled` 三个 Profile 开关（旧 §4.5）：`src/config/profile-loader.ts` 只解析这三个字段，守护进程运行路径不读取它们；本地/付费节点是否参与只取决于 DB `enabled` 与适配器实现（§1.2），批量是否合并只取决于节点行 `batch`。三开关当前仅 CLI 默认画像的字面存在，不作现行调度语义。
+
+## 5. 详细：全局并发数语义
+
+- **设置**：全局单一配置 `entryConcurrency`（存 `app_settings`），默认 **5**，取值钳制 1–200（读：非法/缺失回落 5；写：`POST /settings/entry-concurrency` 四舍五入后钳制）。端点：`GET /settings/entry-concurrency`、`POST /settings/entry-concurrency {value}`（`ops-routes.ts`）。
+- **语义**：任务启动时读一次全局值，worker 数 = 有效并发数；**全局值始终生效**，不是节点级也非任务级——无代理时有效值即全局值，有代理时取 `min(全局, 可用备选数)`（见下）。改配置在当前运行不即时生效，下一轮 `runTask` 重新读取。
+- **代理备选封顶**：代理池启用且 `activeCount() < 全局值` 时，有效并发封顶为备选数，并打警告日志、广播 `concurrency-capped` 事件（带 `totalSlots`/`activeProxies`）供页面提示；公式 `effectiveConcurrency = max(1, min(全局, 启用代理 ? 备选数 : 全局))`。
+- **诚实边界**：节点级 `max_concurrent` 列不参与封顶（§1.1）；在飞批次统计的 `cap` 即有效值、`totalSlots` 即全局值，页面展示的「条数」是批次 worker 数不是词条数。
+
+## 6. 详细：管理 UI
+
+页面 `web/src/pages/nodes.ts`（节点管理页，与全局并发数输入框同页）：
+
+| 展示列 | 来源 | 可编辑 |
+| --- | --- | --- |
+| id、type | `GET /nodes` 行直显 | 否 |
+| 启用 | 复选框（勾选态 = enabled） | 是 |
+| 优先级 | 数字文本框 | 是（非数字时 toast 报错并重载列表） |
+| 最大字符（`max_chars`） | 直显 | **否**（页面只读展示，改值须直接改库行） |
+| 批量（batch） | ✓/✗ 直显 | **否** |
+| NSFW（adult） | ✓/✗ 直显 | **否** |
+
+- **排序**：服务端 `GET /nodes` 恒按 `priority DESC, id ASC`；前端载入后再按 `priority` 降序排一次（不带 id 次键，靠服务端序兜底）。禁用节点照常列出（复选框未勾），页面不做置灰处理。保存优先级后下次载入即按新序；编辑焦点停留在表格内时页面跳过重建 DOM 以防冲掉输入。
+- **写端点**：页面变更统一 `POST /nodes/:id {enabled?, priority?}`（`updateNodeFields` 只认这两个字段）。旧端点 `POST /nodes/:id/enabled` 仍在（只写 enabled，body 里的 priority 被忽略），页面不使用它。无新增/删除节点、无改 `max_chars`/`batch`/`adult` 的端点——这三项的当前编辑途径是直接改 `nodes` 表行。
+- **计数**：页脚仅显示「共 N 个节点」总数，不按启用/禁用拆分（本任务不展开此计数口径）。
+
+## 附录：与旧文档的关系
+
+| 旧文档 | 与本文关系 |
+| --- | --- |
+| 旧节点/调度文档（已删除） | 节点模型、调度排序、冷却、批量与管理 UI 以本文 §1–§6 取代；旧文 §4.5 三开关与 §4.3 十步验收中无代码对应的设想（§2、§4 已逐项核对舍弃）不再沿用；旧 §4.7 的失败分类指针仍以 23 §7 与 `failure-classifier.ts` 为准，其中「节点失败换代理重试」已由「先选代理后选节点、失败只换节点」取代 |
+| [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) §3.5、`§8`、`§11`（节点段） | 节点表字段、重译避节点、调度签名的节点侧演进史以本文 §1.1/§3 取代；23 §7 失败分类与分类器代码仍为该主题权威，本文只指针 |
+| [24-ui-proxy-artifacts-v2.md](24-ui-proxy-artifacts-v2.md) F1 与 §5.1/§6.1 节点段 | 节点按优先级排序与可编辑 priority 以本文 §6 为准（页面现实为只读三列，见 §6 表）；24 其余主题（产物、日志、代理池 UI 等）不受影响 |
+| [30-filtering-and-gates.md](30-filtering-and-gates.md) §1、§3 | 单行调用等文本保护谓词与结算状态机仍以 30 号为准，本文 §4 只指针衔接 |
+

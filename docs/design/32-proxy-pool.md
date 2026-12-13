@@ -1,0 +1,176 @@
+# 32 · 代理池
+
+> 本文是代理池域的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§6 详细）按代码事实逐层展开。
+> 旧文档中与代理池有关的段落已被本文取代，判据与默认值以本文与代码为准（多处旧默认值已过期，见 §3、§5）。
+> 维护约定（2026-12-13）：代理池主题全局只维护本文一份；后续新增订阅/健康/调度集成规则只补本文对应层，不再回写旧文档。
+> 代码锚点：池 `src/application/proxy/proxy-pool.ts`、路由 `src/presentation/http/routes/proxy-routes.ts`、持久化 `src/infrastructure/storage/repositories/proxy.ts` + `migrations.ts`、调度集成 `src/application/translation/run-translation.ts`、UI `web/src/pages/proxy.ts`。
+
+## 0. 概览：一页看懂代理池
+
+```mermaid
+flowchart TD
+    A[订阅 URL / 本地 Clash YAML 导入] --> B[全池 endpoints<br/>host+port+protocol 去重]
+    A --> C[订阅表 subscriptions<br/>failCount / lastError]
+    C -- 定时或手动刷新 --> D{刷新成功?}
+    D -- 是 --> B
+    D -- 否 --> E{failCount ≥ 订阅失败移除阈值?}
+    E -- 是 --> F[移除订阅<br/>端点保留, upstream 置空]
+    E -- 否 --> C
+    B --> G[定时 / 手动 Ping 健康检查<br/>http://host:port, 5s]
+    G --> H[备选池 active=true<br/>按 healthy+latency 裁剪至 maxActive]
+    H --> I[pick: healthy 且 active 优先<br/>延迟排序 + round-robin]
+    I --> J[认领批次整批共用该代理<br/>失败只换翻译节点]
+    J --> K[翻译运行]
+```
+
+| 层 | 回答的问题 | 代码 | 详细节 |
+| --- | --- | --- | --- |
+| 数据模型 | 端点/订阅/设置存什么？ | `migrations.ts`、`repositories/proxy.ts`、`proxy-pool.ts` 类型 | §1 |
+| 订阅管理 | 怎么导入、刷新、删除、自动移除？ | `createProxyPool` 订阅函数、`proxy-routes.ts` 订阅端点 | §2 |
+| 健康检查 | 怎么 ping、降级、移除、补齐备选？ | `healthCheck` / `finalPing`（`proxy-pool.ts`） | §3 |
+| 调度集成 | 代理怎么供翻译运行？ | `run-translation.ts` 认领与失败循环 | §4 |
+| 配置项 | 默认值与何时生效？ | `proxy-routes.ts` settings 校验 + 待应用快照、池默认值 | §5 |
+| UI | 代理页怎么展示与编辑？ | `web/src/pages/proxy.ts`、`web/src/utils.ts` `epStatus` | §6 |
+
+## 1. 详细：数据模型
+
+三张表（`migrations.ts` 建表 + 后补列迁移），仓储为 `repositories/proxy.ts`（`clearProxyTables` / `insertProxyEndpoint` / `insertProxySubscription` / `listProxyEndpoints` / `listProxySubscriptions`）；`proxy_settings` 读写走 `repositories/settings.ts` 的 `getProxySetting` / `setProxySetting`。
+
+### 1.1 `proxy_endpoints`（全池端点）
+
+| 列 | 类型/默认 | 说明 |
+| --- | --- | --- |
+| `id` | TEXT PK | Clash 条目 `name`，缺失时 `host:port` |
+| `host` / `port` / `protocol` | TEXT / INTEGER / TEXT | `protocol` 仅 `http` / `socks5`（`type==='socks5'` 才为 socks5，其余归 http） |
+| `healthy` | INTEGER DEFAULT 1 | 健康标志（0/1） |
+| `latency` | INTEGER DEFAULT -1 | 最近 ping 延迟 ms；-1 = 未测/失败（排序视作 99999） |
+| `last_check` / `last_success_at` | INTEGER DEFAULT 0 | 最近检查 / 最近 ping 成功时间（epoch ms） |
+| `fail_count` | INTEGER DEFAULT 0 | 与 `ping_fail_count` 同步写入（`failCount = pingFailCount`） |
+| `ping_fail_count` | INTEGER DEFAULT 0 | 连续 ping 失败次数 |
+| `priority` | INTEGER DEFAULT 100 | 每次 ping 失败 -20（下限 0），成功重置 100 |
+| `active` | INTEGER DEFAULT 0 | 是否在备选池（备选数上限 `maxActive`） |
+| `upstream_subscription` | TEXT NULL | 上游订阅 **id**（旧 URL 数据启动时按 url/id 匹配后归一为 id） |
+
+### 1.2 `proxy_subscriptions`（订阅表）
+
+| 列 | 类型/默认 | 说明 |
+| --- | --- | --- |
+| `url` | TEXT **PRIMARY KEY** | 订阅 URL（主键仍是 url；`id` 为后补列） |
+| `id` | TEXT | 生成 UUID，或导入时指定；端点 `upstream_subscription` 指向它 |
+| `fail_count` | INTEGER DEFAULT 0 | 连续刷新失败次数，成功清零 |
+| `last_refresh_at` | INTEGER DEFAULT 0 | 最近一次刷新尝试时间（成功/失败都更新） |
+| `last_error` | TEXT NULL | 最近失败的真实错误信息 |
+| `status` | TEXT DEFAULT `'active'` | `active` / `failing` / `removed` |
+| `removed_at` | INTEGER NULL | 自动移除时间（移除后该行即从内存与表清表重写中消失，见 §2.3） |
+
+### 1.3 `proxy_settings`（键值设置）
+
+`key TEXT PK, value TEXT`（均为字符串，数字由代码 `Number()` 还原）。启动时逐键恢复到池，写盘键共 11 个：`enabled`、`max_parallel`、`max_active`、`refresh_interval_ms`、`auto_refresh`、`ping_interval_ms`、`max_proxy_retries`、`ping_degraded_threshold`、`ping_unhealthy_threshold`、`ping_remove_threshold`、`subscription_fail_remove_threshold`（`proxy-routes.ts` `saveProxy`）。
+
+### 1.4 持久化方式
+
+- 内存 `endpoints / subscriptions / settings` 为运行时状态；所有变更经 `saveProxy()` **全量写穿**：清三表后按当前内存整表重写（无增量更新）。
+- 启动恢复顺序：先读 `proxy_settings`（逐键，缺失走池默认值）→ 端点 → 订阅（回填全部元数据）→ 端点上游按 url/id 归一为订阅 id → 按 `maxActive` 裁剪激活池。两张空表时一次性迁移旧 `data/proxy.json`（端点、订阅、enabled）并立即 `saveProxy()`。
+
+## 2. 详细：订阅管理
+
+### 2.1 导入
+
+| API | 行为 |
+| --- | --- |
+| `POST /proxy/import-url` `{url}` | 路由层 `fetchSubscription` 拉取（30s 超时）→ `addSubscription(url)` → 解析 YAML 导入；失败返回 `{error}` |
+| `POST /proxy/import` `{yaml, subscriptionUrl?}` | 本地 YAML 文本导入；带 `subscriptionUrl` 时先登记订阅，端点上游指向其 id |
+
+导入解析（`importYaml`）：按 `(host, port, protocol)` 去重——已存在端点**保留全部状态**（healthy/latency/pingFailCount/priority/active 等不重置），仅当其 `upstreamSubscription` 为空时回填本次上游；新端点初始 `healthy=true, latency=-1, priority=100, active=false, pingFailCount=0`（即导入即进全池、不自动进备选，备选由 §3 健康检查补齐）。无 `server`/`port` 的条目跳过；不需要 Clash 客户端，程序直接解析订阅返回的 YAML 并直连代理服务器。
+
+### 2.2 刷新语义（双查找）
+
+- 单订阅：前端传 `{id, url}`（`web/src/pages/proxy.ts` 刷新按钮带 `data-id`/`data-url`）；后端取 `url` 字段调 `refreshSubscription(url)`，池内先按 url 查找、找不到再按 id 查找（`findSub ?? findSubById`），以查到的订阅真实 URL 拉取（前端传 id 也能命中）。查不到订阅时按传入值直接拉取并登记为新订阅。
+- 成功：导入端点（去重保留状态同 §2.1），订阅 `failCount=0、lastError=null、status='active'`、`lastRefreshAt` 更新。
+- 失败：`failCount++`、`lastError` 记真实错误、`status='failing'`、`lastRefreshAt` 更新；`refresh-subscription` 成功后若订阅仍带 `lastError`，接口返回 `{error: lastError}` 给前端提示（如「HTTP 404」）。
+- 全部刷新：`POST /proxy/refresh` 无 `url` 时 `refreshAll` 逐个刷新并在末尾跑一次健康检查；`refreshInProgress` 守卫防重叠（重叠直接返回 0）。刷新后统一 `saveProxy()` 并对自动移除的订阅写审计（`subscription_auto_removed`）与日志。
+
+### 2.3 删除与自动移除
+
+- 手动删除 `POST /proxy/remove-subscription` `{url, removeEndpoints?}`（前端传 `{id, url}` 同值）：按 url 或 id 定位并移除订阅行；其端点 `upstreamSubscription` 置 `null` **保留端点**（默认）。`removeEndpoints=true` 时连同受影响端点一并删除。写审计 `subscription_removed`，返回受影响端点数。
+- 自动移除：刷新失败使 `failCount ≥ subscriptionFailRemove`（默认 **5**，见 §5） → 立即移除该订阅行（端点同上置空、不删端点），路由层在刷新/定时刷新后检出被移除 URL，写审计 `subscription_auto_removed` 并记日志（含移除前元数据快照）。
+- 订阅计数：`GET /proxy` 的 `sortSubs` 按端点 `upstreamSubscription === id || === url` 双口径派生 `endpointCount`（兼容旧数据）。
+
+### 2.4 定时自动刷新
+
+两个独立定时器（`proxy-routes.ts`，`setTimeout` 自重臂）：
+
+- 订阅刷新：`enabled && autoRefresh` 才执行 `refreshAll`；间隔 `refreshIntervalMs`（池当前值，被待应用快照延迟到下次 run，见 §5）。`autoRefresh` 与代理启用开关、刷新间隔是三个独立控件（UI 上均不随编辑态禁用）。
+- Ping：`enabled` 才执行 `healthCheck`；间隔 `pingIntervalMs`（同上待应用语义）。两路均完成后 `saveProxy()` 落盘。
+
+## 3. 详细：Ping 健康与降级移除
+
+触发：手动 `POST /proxy/health`、定时 ping 循环、每次全量刷新末尾（`refreshAll`）。单次 ping 为 `fetch(http://host:port)`，超时 **5s**（注意：HTTP GET 可达性只是近似信号，可达失败不必然代表代理不可用）。
+
+### 3.1 阈值与失败处理（默认值已核对代码，旧文档 3/5/7/3 已过期）
+
+池默认阈值对象（`createProxyPool`，启动恢复各键缺失回退同值）：`pingDegraded=3`、`pingUnhealthy=6`、`pingRemove=9`、`subscriptionFailRemove=5`。
+
+| 事件 | 处理 |
+| --- | --- |
+| ping 失败 | `pingFailCount++`（同步 `failCount`）、`priority=max(0, priority-20)`、`latency=-1`、更新 `lastCheck` |
+| `pingFailCount ≥ pingDegraded`（3） | 移出备选池（`active=false`） |
+| `pingFailCount ≥ pingUnhealthy`（6） | 标记不健康（`healthy=false`） |
+| `pingFailCount ≥ pingRemove`（9） | 执行兜底 ping（10s 超时，见 §3.2） |
+| ping 成功（任意阶段） | **全量重置**：`healthy=true、pingFailCount=0、failCount=0、priority=100、latency=实测ms、lastSuccessAt/lastCheck=now`（备选补齐时另置 `active=true`）。翻译请求成功不重置 ping 统计 |
+
+端点状态文案（`epStatus`，`web/src/utils.ts`）：`healthy && priority ≥ 60` → 健康；`priority > 0` → 降级；否则 → 失效（UI 另以 ✓/✗ 显示 `healthy`）。
+
+### 3.2 兜底 ping 与移除
+
+达 remove 阈值的端点立即再 ping 一次（10s）：成功 → 同上全量重置并 `active=true`；失败 → 从全池删除该端点，记入 `removedEndpoints`，路由侧写审计 `endpoint_removed_ping_failed` 与 daemon.log。端点删除无恢复探测/半开，删除即消失（需重新导入）。
+
+### 3.3 备选池补齐与裁剪
+
+`healthCheck` 流程：先把 `active` 裁剪至 `maxActive` → 并行 ping 全部备选 → 备选不足时循环补齐：从非 active 且本轮未测端点中按 `latency 升序（-1 视作 99999）、priority 降序、pingFailCount 升序`取前 `need` 个 ping，成功者激活并重置（失败按 §3.1 继续计量，达阈值同样兜底移除）→ 最终再按 keep 集（`healthy` 优先、`latency` 升序取前 `maxActive`）裁剪。
+
+排序：全池与备选池统一 `healthy 降序、priority 降序、latency 升序`（未测/失败 latency 视作 99999）。
+
+## 4. 详细：与调度集成
+
+- **先选代理、后选节点**（`run-translation.ts` 认领）：每批认领时先 `proxyPool.pick()`（启用时），整批共用这一个代理（注入为 `TranslateRequest.proxy {host, port, protocol}`，适配器不支持时忽略该字段）；再按优先级 `pickNode` 选翻译节点（带重译避坑节点）。无可用代理时回退直连（`batchProxyArg=null`）。
+- `pick()` 规则（`proxy-pool.ts`）：禁用返回 `undefined`；候选顺序为 `healthy && active` → `healthy`（任意）→ 空返回 `undefined`；候选按 latency 升序后 round-robin 轮取。也可单独 `POST /proxy/pick` 试取。
+- **失败只换翻译节点、不换代理**（现行代码注释与实现一致：`fixedProxyArg` 全程不变）。旧文档「node_error 换代理重试 `maxProxyRetries` 次」已无代码对应：`maxProxyRetries` 仅余设置项与一处声明变量，不参与调度循环——不要按旧述理解。全部节点失败后统一冷却：`rate_limited` 按（代理+节点）组合冷却 60s 不冷却节点本身；`quota_exhausted` 节点冷却 12h；其余节点进默认失败冷却。
+- **备选不足封顶**：认领前比较 `activeCount()` 与全局条数（`entryConcurrency`），启用代理且备选数更小则以备选数为在飞批次数上限，并发 `concurrency-capped` 广播 + warn 日志提示。与 `entryConcurrency` 的全局口径细则见节点文档，此处只点接口关系。
+- 审计：仅订阅移除、订阅自动移除、端点兜底移除写审计；无 per-request 代理使用审计。代理仅用于翻译请求，不代理管理 API；日志不打印代理凭证（端点无 username/password 字段，凭据不支持、不加密存储问题不存在于现行模型）。
+
+## 5. 详细：配置项
+
+来源分三层：`config/default.json` 只有总开关 `proxyEnabled:false`（经 `env.PROXY_ENABLED` 注入建池）；其余默认值为池常量（`createProxyPool` + 启动恢复回退同值），`proxy_settings` 持久化覆盖于其上。下表代码核对于 `proxy-pool.ts` 默认对象、`proxy-routes.ts` 恢复回退与 `POST /proxy/settings` 校验范围。
+
+| 设置键 | `proxy_settings` 键 | 默认值 | 校验/生效 |
+| --- | --- | --- | --- |
+| `enabled` | `enabled` | `false`（env/`proxyEnabled`） | `POST /proxy/enabled` **立即生效**并落盘 |
+| `maxParallel` | `max_parallel` | 5 | 待应用（见下）；路由校验 ≥1，池 setter 下限 1 |
+| `maxActive` | `max_active` | 10 | 待应用；≥1；应用时触发备选池按 healthy+latency 裁剪；`setActive` 激活达上限拒绝 |
+| `refreshIntervalMs` | `refresh_interval_ms` | 86400000（24h） | 待应用；校验 60000–86400000 |
+| `autoRefresh` | `auto_refresh` | false | 待应用；定时刷新总闸（且需 `enabled`） |
+| `pingIntervalMs` | `ping_interval_ms` | 600000（10min） | 待应用；校验 ≥10000（池 setter 下限同） |
+| `maxProxyRetries` | `max_proxy_retries` | 3 | 待应用；校验 ≥0；现行调度未消费（见 §4） |
+| `thresholds.pingDegraded` | `ping_degraded_threshold` | 3 | 待应用；路由不做范围校验，`Number()` 直赋 |
+| `thresholds.pingUnhealthy` | `ping_unhealthy_threshold` | 6 | 同上 |
+| `thresholds.pingRemove` | `ping_remove_threshold` | 9 | 同上 |
+| `thresholds.subscriptionFailRemove` | `subscription_fail_remove_threshold` | 5 | 同上；达阈值自动移除订阅（§2.3） |
+
+**待应用快照语义**（核心约定）：`POST /proxy/settings`、`POST /proxy/max-parallel`、`POST /proxy/max-active` 保存时只写入内存快照 `pendingProxySettings` 并以**有效值（快照优先）**落盘，返回 `applied:false`；池的当前运行值不变。下次翻译 run 开始时 `applyProxySettingsSnapshot()` 才统一把快照赋给池（含重设 `maxActive` 触发裁剪）、清空快照并 `saveProxy()`。`GET /proxy/settings` 返回有效值并带 `pending` 标志；`GET /proxy` 除 `autoRefresh` 取有效值外，其余字段为池现行值。定时 ping/refresh 路径的 `saveProxy()` 写有效值，防止没保存的池现值把待应用草稿冲回。
+
+## 6. 详细：UI（代理页）
+
+页面 `web/src/pages/proxy.ts`（`loadProxy` 渲染，模板骨架在 web 壳文件），数据来自 `GET /proxy`（`enabled/maxParallel/maxActive/refreshIntervalMs/autoRefresh/pingIntervalMs/thresholds/endpoints/subscriptions/subscriptionUrls`，端点已按 §3.3 排序、订阅已派生计数）。
+
+- **状态汇总**：一行状态文本「全池 N · 备选(激活) M（· 已启用）· 订阅 S」；代理启用开关（`proxyToggle`）独立常驻可操作。
+- **订阅表**（分页）：URL、端点计数、激活计数（前端派生）、失败次数、上次刷新时间、状态；行操作「刷新」（发 `{id, url}` 到 `refresh-subscription`，失败 toast 显示后端真实错误）、「删除」（确认文案明示「代理将保留，仅置为无上游」，发 `remove-subscription` 并提示受影响端点数）。
+- **备选池表**（`active=true` 过滤）与**全池表**（全部端点）两张同构表（各自分页）：列 ID、host、port、协议、状态（`epStatus` 文案 + ✓/✗）、延迟（-1 显示 `-`）、优先级、Ping 失败次数、上游订阅；操作「激活/停用」（`set-active`，备选满时后端返回错误并 toast）、「删除」（`delete-endpoint`）。
+- **编辑保存模型**：设置区默认只读，点击编辑进入编辑态（`state.proxyEditing` 控制 `proxyMaxActive/proxyMaxProxyRetries/proxyPingIntervalMs` 与四阈值输入框禁用与否），「保存」统一提交 `POST /proxy/settings`（写入待应用快照，见 §5——页面保存成功不代表池已切换，下次 run 才生效）；取消恢复原值。例外：`proxyToggle`、`proxyAutoRefresh`、刷新间隔（分钟）三个控件独立常驻、单独保存（自动刷新有单独保存路径），不随编辑态禁用。
+
+## 附录：与旧文档的关系
+
+| 旧文档 | 与本文关系 |
+| --- | --- |
+| [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) 代理段 | §3.1–3.3 数据模型、§4 全池持久化、§5 订阅管理、§6 Ping、§9.1–9.2 API、§10.1 代理页 UI、§13 配置代理项被本文取代；23 的翻译失败分类/重试切换正文仍在其域，本文 §4 只摘要代理接口 |
+| [24-ui-proxy-artifacts-v2.md](24-ui-proxy-artifacts-v2.md) F7/F8 与 §5.6/§6.5 代理 UI 段 | 被本文 §6 取代（编辑保存与页面分区以代码为准） |

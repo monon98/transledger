@@ -154,6 +154,12 @@ export function clearLedgerRetranslate(db: DatabaseSync, taskId: string, idx: nu
   cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
 }
 
+/** 列出自动保留原文（kept_original/keep_original）的词条，供保留术语删除后定向重置。 */
+export function listKeptOriginalEntries(db: DatabaseSync, taskId?: string): Array<{ task_id: unknown; idx: unknown; source?: unknown }> {
+  if (taskId) return cachedAll<{ task_id: unknown; idx: unknown; source?: unknown }>(db, "SELECT task_id, idx, source FROM ledger WHERE state='kept_original' AND state_reason='keep_original' AND task_id=?", taskId);
+  return cachedAll<{ task_id: unknown; idx: unknown; source?: unknown }>(db, "SELECT task_id, idx, source FROM ledger WHERE state='kept_original' AND state_reason='keep_original'");
+}
+
 /** 复核释放：把条目结算为 no_translation（target=源文 trim），并删除其队列行（幂等）。 */
 export function settleNoTranslationEntry(db: DatabaseSync, taskId: string, idx: number, reason: string): void {
   cachedPrepare(db, 'UPDATE ledger SET state=?, state_reason=?, target=TRIM(source) WHERE task_id=? AND idx=?').run('no_translation', reason, taskId, idx);

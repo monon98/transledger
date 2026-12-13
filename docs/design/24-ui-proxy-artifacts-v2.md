@@ -26,9 +26,7 @@
 ## 2. 功能需求
 
 ### F1 · 翻译节点管理按优先级排序
-- `GET /nodes` 默认按 `priority DESC, id ASC` 返回；前端节点列表、节点选择器、任务调度候选展示均按该顺序。
-- 节点 `priority` 可编辑；保存后列表即时重排。
-- 验收：节点列表首项为 priority 最高节点；禁用节点仍按 priority 排序但置灰。
+本条已统一收敛到 [33-node-management.md](33-node-management.md) §3/§6（节点按 `priority DESC, id ASC` 排序、`priority` 可编辑，禁用节点与页面字段口径以 33 号 §6 现行实现为准）。
 
 ### F2 · 重译词条管理仅展示具有两个版本的词条
 - 重译管理页 (`#/retranslate`) 只展示 `entry_versions` 计数 >= 2 的 idx；不再展示仅 `retranslate=1` 但无历史版本的词条。
@@ -168,7 +166,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 ## 5. API 变更方案
 
 ### 5.1 节点
-- `GET /nodes`：按 priority 排序；支持 `?sort=priority`（默认）。
+节点 API（`GET /nodes` 排序、`POST /nodes/:id` 更新字段）见 [33-node-management.md](33-node-management.md) §6。
 
 ### 5.2 任务
 - `POST /tasks`：body 新增 `name?`；未提供时默认 `{fileName}-{serializedTime}`。
@@ -202,7 +200,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 ## 6. 前端变更
 
 ### 6.1 节点管理页
-- 列表按 priority 排序；priority 列可编辑。
+节点管理页排序、字段展示与可编辑口径见 [33-node-management.md](33-node-management.md) §6。
 
 ### 6.2 术语/检查/重译管理
 - 任务选择器过滤 `pending_delete` 与已删除任务。

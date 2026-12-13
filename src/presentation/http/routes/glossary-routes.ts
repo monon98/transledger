@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto';
 import { Scheduler } from '../../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../../application/scheduler/types.js';
 import { getGlossaryKindTarget, upsertGlossary, updateGlossaryTargetByTerm, updateGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
-import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike, listKeptOriginalEntries } from '../../../infrastructure/storage/repositories/ledger.js';
+import { containsKeepTerm } from '../../../application/term/term-service.js';
 import { insertQueuePending, updateQueuePendingPreferred } from '../../../infrastructure/storage/repositories/queue.js';
 import { listAllTaskIds, setTaskStatusFrom } from '../../../infrastructure/storage/repositories/tasks.js';
 import { listEnabledNodeIds, listNodeSchedulerRows } from '../../../infrastructure/storage/repositories/nodes.js';
@@ -202,8 +203,28 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const taskId = String(req.query?.taskId ?? req.body?.taskId ?? '');
     const retranslateAffected = req.query?.retranslateAffected === '1' || req.body?.retranslateAffected === true;
     try {
+      const existingKind = getGlossaryKindTarget(storage.db, term, taskId)?.kind;
       if (taskId) deleteGlossaryByTermTask(storage.db, term, taskId);
       else deleteGlossaryByTermGlobal(storage.db, term);
+      if (existingKind === 'keep') {
+        // 保留原文术语被删除：因该术语被自动保留的词条重置为需重译并入队（译文不修改，target 仍为原文）；
+        // 手动 manual_keep 不动；全局删除时仍保有同名任务级 keep 术语的任务不重置
+        let resetKept = 0;
+        try {
+          const keptRows = listKeptOriginalEntries(storage.db, taskId || undefined);
+          for (const r of keptRows) {
+            const tid = String(r.task_id ?? '');
+            if (!taskId && getGlossaryKindTarget(storage.db, term, tid)?.kind === 'keep') continue;
+            if (!containsKeepTerm(String(r.source ?? ''), term)) continue;
+            if (markLedgerRetranslate(storage.db, tid, Number(r.idx), 'glossary') > 0) {
+              try { insertQueuePending(storage.db, { taskId: tid, idx: Number(r.idx), sourceHash: createHash('sha256').update(String(r.source ?? '')).digest('hex'), preferredNode: null, priority: 1 }); } catch {}
+              resetKept++;
+            }
+          }
+          if (resetKept > 0) log.info({ term, resetKept, taskId: taskId || 'all' }, 'keep term deleted: reset kept entries to needs_retranslate');
+        } catch (e) { log.warn({ term, error: errMsg(e) }, 'keep term delete reset failed'); }
+        return { ok: true, resetKept };
+      }
       if (retranslateAffected) {
         // 异步标记受影响词条：SQL 侧 LIKE 过滤 + 分片让出事件循环，避免大 ledger 全表同步扫描阻塞删除响应（此前删除卡顿主因）
         void (async () => {

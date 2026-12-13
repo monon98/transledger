@@ -88,12 +88,12 @@ describe('isPascalCaseCommand', () => {
 });
 
 describe('isNotetagLineText', () => {
-  const included = ['<item rarity: 2>', '<Replace Guard: 853>', '<Instant Cast>', '<Twohanded>', '\\#<Twohanded>', '<Item 180 Buy Price: 5>'];
+  const included = ['<item rarity: 2>', '<Replace Guard: 853>', '<Instant Cast>', '<Twohanded>', '\\#<Twohanded>', '<Item 180 Buy Price: 5>', '<Column 1 Variables: 2>\\#<Column 2 Variables: 166>\\#<mainbust: "Ruksana3_1">', '<oppai: 1 : 16 : -26 : 18 : -32 : 1>\\#<Column 1 Variables: 10>', '<Replace Guard: 853>\\#<oppai: 1 : 16 : -26 : 18 : -32 : 1>'];
   it.each(included)('includes %j', (t) => {
     expect(isNotetagLineText(t)).toBe(true);
   });
 
-  const excluded = ['<b>Bold text</b>', '<Hello> world', 'Hello <b>there</b>', '<Long sentence with many many words in it and more words here yes indeed>', ''];
+  const excluded = ['<b>Bold text</b>', '<Hello> world', 'Hello <b>there</b>', '<Long sentence with many many words in it and more words here yes indeed>', '<greeting>Hello there friend</greeting>\\#<next>', ''];
   it.each(excluded)('excludes %j', (t) => {
     expect(isNotetagLineText(t)).toBe(false);
   });

@@ -573,6 +573,30 @@ describe('async task import (POST /tasks)', () => {
     expect(marked).toBe(2);
   });
 
+  it('deleting a keep term resets auto-kept entries to needs_retranslate without changing targets', async () => {
+    const id = `imp-del-keep-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [0, 1, 2, 3].map((i) => ({ idx: i, source: `ZephyrKeepDel entry ${i}` }));
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('ZephyrKeepDel','keep',NULL,'',0,1,?,'zephyrkeepdel')").run(Date.now());
+    db.prepare("UPDATE ledger SET state='kept_original', state_reason='keep_original', target=source WHERE task_id=? AND idx IN (0,1)").run(id);
+    db.prepare("UPDATE ledger SET state='kept_original', state_reason='manual_keep', target=source WHERE task_id=? AND idx=2").run(id);
+    db.prepare("UPDATE ledger SET state='translated', target='泽斐尔条目' WHERE task_id=? AND idx=3").run(id);
+    const delHandler = handlers.get('DELETE /glossary/:term');
+    const res = await delHandler({ params: { term: 'ZephyrKeepDel' }, query: {}, body: {} }, fakeReply());
+    expect(res.ok).toBe(true);
+    expect(res.resetKept).toBe(2);
+    const rows = db.prepare("SELECT idx,state,state_reason,target FROM ledger WHERE task_id=? ORDER BY idx").all(id);
+    expect(rows[0]).toMatchObject({ state: 'needs_retranslate', state_reason: 'glossary', target: 'ZephyrKeepDel entry 0' });
+    expect(rows[1]).toMatchObject({ state: 'needs_retranslate', state_reason: 'glossary', target: 'ZephyrKeepDel entry 1' });
+    expect(rows[2]).toMatchObject({ state: 'kept_original', state_reason: 'manual_keep' });
+    expect(rows[3]).toMatchObject({ state: 'translated', target: '泽斐尔条目' });
+    const q = db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='pending' AND idx IN (0,1)").get(id).c;
+    expect(q).toBe(2);
+  });
+
   it('glossary pagination slices pages and batch-delete removes low-count candidates only', async () => {
     const id = `imp-gloss-page-${Date.now()}`;
     trackFile(id);

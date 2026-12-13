@@ -1,0 +1,152 @@
+# 翻译过滤与质量门禁（统一文档）
+
+> 本文是过滤与门禁的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§6 详细）按代码事实逐层展开。
+> 状态定义与转移表的完整定义在 [34-entry-state-management.md](34-entry-state-management.md) §1–§2，本文 §3 只做结算摘要。
+> 旧文档中关于门禁的历史段落（如已废弃的 `retranslate_reason` 列）已删除或改指针，不再维护；判据以本文与代码为准。
+> 维护约定（2026-12-13）：过滤与门禁主题全局只维护本文一份；旧文档相关章节已删除并以指针回链本文，后续新增规则只补本文对应层。
+
+## 0. 概览：一页看懂过滤链
+
+```mermaid
+flowchart TD
+    A[导入文件/压缩包] --> B{增量复用命中?<br/>同 source_hash 基任务已译}
+    B -- 是 --> C1[继承译文与状态<br/>channel=reused]
+    B -- 否 --> C2{自带译文?}
+    C2 -- 是 --> C3[落 translated<br/>不判跳过]
+    C2 -- 否 --> D{命中跳过规则?<br/>8 类谓词, 见 §1}
+    D -- 是 --> C4[no_translation<br/>target=原文, 不入队]
+    D -- 否 --> E[untranslated 入队]
+    E --> F{运行复用?<br/>同 hash 已有已译兄弟}
+    F -- 是 --> G[合成候选走门禁]
+    F -- 否 --> H[发送节点翻译]
+    H --> G
+    G --> I{术语门禁 + QA 门禁<br/>见 §2}
+    I -- 过 --> J[translated / retranslated]
+    I -- 未过 --> K{特殊逃生门<br/>见 §3}
+    K -- 保留原文判定命中 --> L[kept_original]
+    K -- 译文==原文且无可译形态 --> L
+    K -- 否 --> M[gate_failed<br/>error=失败检查名]
+    J --> N[导出按导入形状回填]
+    L --> N
+    C4 --> N
+```
+
+| 层 | 回答的问题 | 判定代码 | 详细节 |
+| --- | --- | --- | --- |
+| 导入复用 | 基任务有没有现成译文？ | `task-import-service.ts`（hash 匹配，存量基任务格式通配） | §5 |
+| 跳过分类 | 这条根本不用译吗？ | `src/domain/text/rules.ts` + `special.ts` | §1 |
+| 运行复用 | 本任务内同原文译过吗？ | `run-translation.ts` 批次分区 | §5 |
+| QA/术语门禁 | 候选译文能采纳吗？ | `src/application/quality/qa-gate.ts`、`src/application/term/term-service.ts` | §2 |
+| 结算状态机 | 落哪个状态？ | `src/infrastructure/storage/ledger.ts` `resolveEntryState` | §3（权威表见 26 §3） |
+| 保留原文链路 | 何时保留原文、删术语后怎么办？ | keep 判定 / 删除联动 / 全量校验释放 | §4 |
+| 全量校验 | 存量误判怎么纠正？ | `POST /ledger/validate-all` | §4.3 |
+
+关键计数口径：进度分母为总词条；`no_translation`/`kept_original`/`gate_failed` 的 target 都是原文，导出时带出原文，但恢复路径不同（见 26 §2）。
+
+## 1. 详细：导入跳过规则
+
+注册表 `TEXT_RULES`（`rules.ts`），按序命中第一条生效；`state_reason` 取命中规则的 `skipReason`。仅作用于**无自带译文且未被增量复用命中**的条目（`task-import-service.ts` 结算分流）。
+
+| # | 规则 id | reason | 命中条件（摘要） |
+| --- | --- | --- | --- |
+| 1 | `numeric` | numeric | 纯数字/千分位/百分比/数字日期/数字元组（全角数字先归一） |
+| 2 | `pure-code` | code | function/return/if/for 语句形；赋值且单词 ≤6；`{}`/`;` 组合且单词少的行 |
+| 3 | `call-expression` | code | `$对象.方法(参数)` 单行调用（调用前无空格，参数内无正文词） |
+| 4 | `control-sequence` | code | `\N[..]`/`\C[..]` 等控制码开头行，剥离转义与方括号后无 ≥3 字母词 |
+| 5 | `dollar-ref` | code | 纯变量链 `$gameVariables.value` 或纯 $ 表达式（剥离变量链后只剩数字/运算符） |
+| 6 | `id-token` | id | 字母+数字后缀的资源编号、含数字蛇形键名、≥2 下划线的纯小写键名、长字母数字交错串 |
+| 7 | `pascal-command` | command | 大驼峰指令名：无空白、长度 ≥4、≥2 大写 + ≥1 小写（如 `ShowMessage`） |
+| 8 | `notetag-line` | command | 单个 `<...>` 整行（参数为数字/短词、无句末标点、词 ≤6），或多标签以 `\#` 串联的复合链（段内词 ≤4） |
+
+打标（不跳过）：`in-game-name` —— IN-GAME 前缀词条打标，格式内语义保留译文前缀。
+
+设计要点：
+- 谓词只看原文文本（+ txt 的 inGame 上下文），不查术语表；正文提及 `$` 变量、带空格的短语、单个大写普通词（如 Hello）刻意不命中，避免误伤真文本。
+- 这些规则的历史背景与逐类正反例见 `tests/unit/text/special.test.ts`、`rules.test.ts`。
+
+## 2. 详细：QA 与术语门禁
+
+候选译文逐条判定，判定顺序：发送前保护恢复（标签占位符还原、`#` 换行还原）→ 术语门禁 → 结构/语义检查。
+
+### 2.1 结构检查（`structureChecks`）
+
+| 检查 | 判据 |
+| --- | --- |
+| `non-empty-target` | 译文 trim 后非空 |
+| `placeholder-count` | `{...}` 占位符计数源=译（精确计数） |
+| `length-ratio` | CJK 归一长度比 ∈ (0.15, 8)；CJK 字符按字计、拉丁部分按词计 |
+| `special-char-runs` | 特殊字符运行 multiset 精确相等（全角标点先归一为半角；`[[` ≠ `[[[`） |
+| `tag-sequence` | HTML/Twine 标签序列按序全等（标签名小写化，宏为 `<<name`） |
+| `&/underscore-words` | `&`/`_` 开头单词计数源=译 |
+
+### 2.2 语义检查（`semanticChecks`）
+
+| 检查 | 判据 |
+| --- | --- |
+| `translated` | 译文非空且 ≠原文；除非源文被 keep/fixed 术语全覆盖（全覆盖才允许原文即译文） |
+| `no-untranslated-<marker>` | 不含未翻译标记（当前调用方传空列表，未启用） |
+| `contains-fixed-<term>` | 源文命中的 fixed 术语，其固定译文子串必须全部出现在译文 |
+
+### 2.3 术语门禁（`checkTermGate`）
+
+- 仅 `keep` / `fixed` 参与，`candidate` 不参与；
+- keep：源文命中（词边界匹配，含空格/符号/CJK 退子串）的保留词必须原样出现在译文；
+- fixed：源文命中的固定术语、译文必须包含其固定译文（translation 为空跳过；与同名 keep 冲突时让位 keep）；
+- 长术语优先：长术语命中时，其子串短术语不单独判（防重复计罚）。
+
+## 3. 详细：结算状态机（摘要）
+
+权威转移表在 [34 号 §2](34-entry-state-management.md)；`resolveEntryState`（`ledger.ts`）按以下优先级单次结算：
+
+```mermaid
+stateDiagram-v2
+    [*] --> untranslated
+    untranslated --> translated: 门禁全过（首次）
+    translated --> needs_retranslate: 标记/门禁未过/术语删除联动
+    needs_retranslate --> retranslated: 重译采纳
+    needs_retranslate --> kept_original: 保留原文判定/无可译形态
+    untranslated --> gate_failed: 门禁未过且重试耗尽
+    gate_failed --> needs_retranslate: 全量校验释放/手动置重译
+    untranslated --> no_translation: 导入跳过分类
+    no_translation --> untranslated: 全量校验重判不再命中
+    needs_retranslate --> no_translation: 全量校验重分类命中跳过
+    gate_failed --> no_translation: 全量校验重分类命中跳过
+    translated --> gate_failed: 全量校验复检未过
+```
+
+结算优先级（同条目一次尝试多信号并存时）：运输失败回队 > 保留原文自动判定 > 译文等于原文且无可译形态（`isUntranslatableShape`：小写占比 <0.45 / 词重复 ≥3 / 全标识符词元）→ `kept_original` > 结构耗尽 `gate_failed/structure` > 术语/QA 未过 `gate_failed/gate`（error 记录失败检查名）> 成功采纳 > 节点失败 `failed`。
+
+版本留痕：仅采纳态写新版本行且与最新版不同才入册；保留原文只取消选中不删行，无历史时旧译文先留痕为未选中版本。
+
+## 4. 详细：保留原文链路
+
+### 4.1 自动判定（`keepOriginalHit`）
+
+节点成功但术语门禁未过、源文命中 keep 词（词边界匹配）、且历次版本与本次候选译文都不含该词 → 原文行保留、术语不译。首次翻译同样判定（不限重译）。reason=`keep_original`（自动）。
+
+### 4.2 手动保留与二分源
+
+手动「不翻译/保持原文」、批量保留、手动译文等于原文 → `kept_original` 且 reason=`manual_keep`，与自动来源可查区分；手动保留不被任何自动逻辑释放。
+
+### 4.3 删除联动与全量校验释放
+
+- **删 keep 术语**（`DELETE /glossary/:term`）：因该术语被自动保留的词条（`keep_original` 且源文命中该词）重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级 keep 术语的任务除外。
+- **全量校验**（`POST /ledger/validate-all`）：自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`gate_failed` 与 manual 标记行现命中跳过规则 → 转 `no_translation` 结算；gate_failed 其余统一释放重译；`no_translation` 重判不命中 → 转待译入队；同时对 translated/retranslated 重过术语+QA 门禁。计数分开返回（`releasedKept/releasedGate/releasedNoTranslation/releasedToNoTranslation`）。
+
+## 5. 详细：复用（增量 + 运行）
+
+| 时机 | 规则 |
+| --- | --- |
+| 导入增量复用 | `source_hash` 精确命中基任务已译行 → 继承译文与状态（channel=`reused`），不入队；基任务格式未知（无清单存量任务）时通配放行 |
+| 运行同源复用 | 本任务内同 `source_hash` 已有已译兄弟行时，待译条目合成候选直接结算（channel=`reused`，node 记兄弟节点），仍过同一门禁；本次运行译出者经缓存供养后续批次；兄弟行只读不改写 |
+
+复用只认译文存在且非空、目标 ≠ 源文原文的行；已分歧的历史译文不自动对齐。
+
+## 6. 附录：与旧文档的关系
+
+| 旧文档 | 与本文关系 |
+| --- | --- |
+| [34-entry-state-management.md](34-entry-state-management.md) | 状态定义与完整转移表以其 §1–§2 为权威，本文 §3 是摘要 |
+| [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) | 失败分类正文保留，判据细节以本文 §2 与代码为准 |
+| [05-special-text.md](05-special-text.md) | 跳过谓词的历史设计，新增谓词（调用式/控制码/notetag 链）只在代码与本文 §1 |
+| [29-zip-import-export.md](29-zip-import-export.md) | 扩展名门禁与 ZIP 保形细节 |

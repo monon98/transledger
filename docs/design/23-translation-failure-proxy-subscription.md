@@ -117,7 +117,7 @@ ALTER TABLE proxy_subscriptions ADD COLUMN removed_at INTEGER;
 
 ### 3.5 节点（nodes 表）
 
-复用现有 `failure_count`、`circuit`、`cooldown_until`。新增可选 `last_failure_type TEXT`（迁移）用于审计/UI，非必须。
+节点表字段、失败计数与 `last_failure_type`、冷却列口径见 [33-node-management.md](33-node-management.md) §1.1，选节点与冷却分流见 33 号 §3。
 
 ---
 
@@ -252,21 +252,11 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 ## 7.4 自动需重译条件改进（v2）
 
-- 术语门禁仅 fixed/keep 参与；candidate 不参与。
-- whole-word 匹配（CJK 安全边界），避免子串误判；长术语优先于其子术语（最长匹配）。
-- fixed 仅在 `translation != term` 且未被 keep 覆盖时生效。
-- QA 门禁长度比例按 CJK 归一化长度计算，阈值 `0.15 ~ 8`。
-- 候选术语提取对重复 token 序列（同一词重复 ≥3）、重复短语、超长短语（>6 词）进行过滤/折叠；去重基于规范化 key；含停用词短语提高阈值。
-- 自动标记仅首次翻译（`isRetranslation === false`）；重译轮次不自动标记。
-- 门禁失败记录 `retranslate_reason`（`term`/`qa`/`term+qa`/`none`）到 ledger。
+门禁判据、失败记录口径与结算状态统一见 [30-filtering-and-gates.md](30-filtering-and-gates.md)（§1–§3）；本节旧表述删除，不再维护。本文其余章节（失败分类/代理/调度）不受影响。
 
 ## 8. 重译节点选择
 
-- 数据来源：`ledger.node_id`（上次翻译节点）或 `entry_versions` 最新 `node_id`。
-- 重译场景识别：`ledger.retranslate=1` 或存在 `entry_versions` 历史版本。
-- 调度：`pickNode(item, failedSources, avoidNodeId)`，其中 `avoidNodeId = 上次 node_id`；若所有其他节点不可用，才允许复用上次节点。
-- `Scheduler.pickNode` 签名变更：`pickNode(item, failedSources = new Set(), avoidNodeId?: string)`。
-- 队列可存储 `avoid_node`（迁移新增列）并在 claimBatch 中读取；run loop 也从 ledger 兜底读取。
+重译避开上次节点的数据来源、`avoidNodeId` 传法与兜底复用规则见 [33-node-management.md](33-node-management.md) §3.2。
 
 ---
 
@@ -331,9 +321,7 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 ## 11. 调度与节点
 
-- `Scheduler.pickNode(item, failedSources, avoidNodeId?)`。
-- `recordFailure`/`recordSuccess` 保持；节点冷却逻辑保持。
-- 节点失败类型可记录到 `nodes.last_failure_type`（可选）。
+调度器选节点、失败换节点与冷却已统一收敛到 [33-node-management.md](33-node-management.md) §3；节点失败类型落库口径见 33 号 §1.1/§3.3。失败分类本身仍以本文 §7 为准。
 
 ---
 
@@ -382,7 +370,7 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 1. **后端**：storage 迁移 → proxy-pool 数据模型/持久化 → 订阅管理/刷新/删除 → ping 降级 → 失败分类器 → 调度 avoidNodeId → run loop 重试/切换 → API。
 2. **前端**：代理页订阅表/全池排序/设置面板 → 失败类型展示。
-3. **文档**：更新 12-api、16-scheduler、18-proxy-pool、11-web-ui。
+3. **文档**：更新 12-api、33-node-management、32-proxy-pool、11-web-ui。
 4. **测试**：单元（分类器、ping 降级、刷新去重、避免节点）+ 集成（持久化、删除订阅）。
 5. **评审/集成**：构建 + E2E。
 
