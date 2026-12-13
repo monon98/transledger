@@ -1,4 +1,4 @@
-# 33 · 翻译节点管理
+﻿# 33 · 翻译节点管理
 
 > 本文是翻译节点管理的**单一权威入口**：上半部分（§0 概览）一页看懂认领—选节点—发送—冷却链路；下半部分（§1–§6 详细）按代码事实逐层展开。
 > 翻译失败分类的定义仍在 [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) §7 与代码 `src/application/translation/failure-classifier.ts`，本文只指针引用、不重复定义。
