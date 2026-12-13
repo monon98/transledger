@@ -3,8 +3,8 @@
 # node:sqlite (DatabaseSync) requires Node >=22.5; the previous node:20 base could not start the daemon.
 FROM node:22.21.1-alpine AS build
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@12.11.2 --activate
-COPY package.json pnpm-lock.yaml ./
+RUN npm install -g pnpm@12.11.2
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
@@ -12,8 +12,8 @@ RUN pnpm build
 FROM node:22.21.1-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production PORT=62163
-RUN corepack enable && corepack prepare pnpm@12.11.2 --activate
-COPY package.json pnpm-lock.yaml ./
+RUN npm install -g pnpm@12.11.2
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/dist-web ./dist-web
