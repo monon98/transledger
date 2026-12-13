@@ -1,12 +1,15 @@
-version: "3.9"
 services:
   transledger:
     build: .
     ports:
       - "62163:62163"
     volumes:
-      - ./data:/app/data
+      # Named volume (Linux fs) — SQLite WAL does not work on the Windows bind mount (disk I/O error at startup).
+      - transledger-data:/app/data
     environment:
       - PORT=62163
       - PROXY_ENABLED=false
     restart: unless-stopped
+
+volumes:
+  transledger-data:
