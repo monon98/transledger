@@ -10,7 +10,11 @@ import { buildServer } from '../../presentation/http/server-app.js';
 
 export { buildServer } from '../../presentation/http/server-app.js';
 
-const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop()!);
+// 入口判定须兼容 PM2：PM2 子进程的 argv[1] 是其 ProcessContainer 脚本而非本文件，
+// 按 basename 比较会误判为非主模块而静默退出（PM2 随后无限重启）。PM2 子进程带 pm_id 环境变量，
+// 故额外认 pm_id；vitest 等导入场景 argv[1] 指向测试运行器且无 pm_id，仍正确判为非入口。
+const argvBase = process.argv[1]?.replace(/\\/g, '/').split('/').pop() ?? '';
+const isMain = (argvBase !== '' && import.meta.url.endsWith(argvBase)) || process.env.pm_id !== undefined;
 if (isMain) {
   const port = env.PORT;
   buildServer(env.DB_PATH).then(app => {
