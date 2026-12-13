@@ -185,13 +185,81 @@ export function isIdTokenText(text: string): boolean {
  * @param text 原始文本。
  * @returns 处理结果，可跳过者会被标记 skipped（生产分流请用 rules.ts 注册表）。
  */
+/**
+ * 判断是否为 notetag 整行（RPG Maker 类单行标签，参数非正文，无需翻译）。
+ * 命中：可选转义前缀 + 单个 `<...>` 整行，标签内为短词/数字/冒号参数（≤6 个字母词、无句末标点），如 `<item rarity: 2>`、`<Replace Guard: 853>`、`<Instant Cast>`。
+ * 整行含正文的 HTML（如 `<b>Bold</b>`）不命中。
+ */
+export function isNotetagLineText(text: string): boolean {
+  const t = text.trim().replace(/^\\[#]?/, '');
+  if (!/^<[^<>]+>$/.test(t)) return false;
+  const inner = t.slice(1, -1).trim();
+  if (!inner || inner.length > 80) return false;
+  if (/[.!?。！？]/.test(inner)) return false;
+  const words = inner.match(/[A-Za-z]+/g) ?? [];
+  return words.length <= 6;
+}
+
+/**
+ * 判断是否为控制码开头行（RPG Maker 转义序列 \N[x]、\V[x]、\C[x]、\G、\{ 等开头，
+ * 且剥离全部转义与方括号参数后无正常句词），如 `\N[1]...`。`\N[1]Hello` 这类含正文的开头不命中。
+ */
+export function isControlSequenceLineText(text: string): boolean {
+  const t = text.trim();
+  if (!/^\\/.test(t)) return false;
+  const stripped = t.replace(/\\./g, '').replace(/\[[^\]]*\]/g, '');
+  return !/[A-Za-z]{3,}/.test(stripped);
+}
+
+/**
+ * 判断是否为单行函数调用式代码（`$对象.方法(参数)`，无空格整行），如 `$gameTemp.reserveCommonEvent(702)`。
+ * 调用括号前不允许空白（`Hello (world)` 类散文不命中），参数串不含 ≥3 字母的正文词（true/false/null 除外）。
+ */
+export function isCallExpressionCodeText(text: string): boolean {
+  const t = text.trim();
+  if (!/^\$?[A-Za-z_][A-Za-z0-9_.$\[\]]*\([^()]*\)[;\s]*$/.test(t)) return false;
+  const inner = t.slice(t.indexOf('(') + 1, t.lastIndexOf(')')).replace(/"[^"]*"|'[^']*'/g, '');
+  const words = (inner.match(/[A-Za-z]{3,}/g) ?? []).filter((w) => w !== 'true' && w !== 'false' && w !== 'null');
+  return words.length === 0;
+}
+
+/**
+ * 判断是否为「无可译形态」文本（译文等于原文时可豁免 translated 拒收、结算保留原文）：
+ * 剥离标签/宏/控制码后——字母为空（纯符号/数字串）、小写字母占比 <0.45（全大写拟声、驼峰专名）、
+ * 存在重复 ≥3 次的词（Test!Test!…）、或全部词元均为标识符形态（含下划线/数字/≥2 大写）。
+ * 正常英文句子（小写占比约 0.8、词元基本不重复）不命中。
+ */
+export function isUntranslatableShape(text: string): boolean {
+  const stripped = String(text ?? '')
+    .replace(/<<[^>]*>>/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\\./g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ');
+  const alpha = stripped.match(/[A-Za-z]/g) ?? [];
+  if (alpha.length === 0) return true;
+  const lower = stripped.match(/[a-z]/g) ?? [];
+  if (lower.length / alpha.length < 0.45) return true;
+  const tokens = stripped.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+  const seen = new Map<string, number>();
+  for (const tok of tokens) {
+    const n = (seen.get(tok) ?? 0) + 1;
+    if (n >= 3) return true;
+    seen.set(tok, n);
+  }
+  const origTokens = stripped.match(/[A-Za-z0-9_']+/g) ?? [];
+  if (origTokens.length > 0 && origTokens.every((tok) => /_/.test(tok) || /\d/.test(tok) || (tok.match(/[A-Z]/g) ?? []).length >= 2)) return true;
+  return false;
+}
+
 export function processSpecialText(text: string): SpecialTextResult {
   const normalized = normalizeText(text);
   if (normalized.length === 0) return { normalized, skipped: true, reason: 'empty' };
   if (isPureCodeText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isVariableRefText(normalized)) return { normalized, skipped: true, reason: 'code' };
+  if (isCallExpressionCodeText(normalized) || isControlSequenceLineText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isNoTranslationText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
   if (isIdTokenText(normalized)) return { normalized, skipped: true, reason: 'id' };
   if (isPascalCaseCommand(normalized)) return { normalized, skipped: true, reason: 'command' };
+  if (isNotetagLineText(normalized)) return { normalized, skipped: true, reason: 'command' };
   return { normalized, skipped: false };
 }

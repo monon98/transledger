@@ -29,6 +29,7 @@ import { appendLedger, resolveEntryState, type EntryState } from '../../infrastr
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
 import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags } from './send-text.js';
+import { isUntranslatableShape } from '../../domain/text/special.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
 
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
@@ -132,7 +133,23 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
-        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[] }[]) => {
+        // 运行复用缓存：本次运行内已译同 hash 条目的译文供后续批次直接复用（只读兄弟行，不改写兄弟）
+        const siblingReuseCache = new Map<string, { target: string; nodeId: string }>();
+        const lookupSiblingReuse = (sourceHash: string, selfIdx: number): { target: string; nodeId: string } | null => {
+          if (!sourceHash) return null;
+          const cached = siblingReuseCache.get(sourceHash);
+          if (cached) return cached;
+          try {
+            const row = LedgerRowSchema.partial().nullable().parse(storage.db.prepare("SELECT target, node_id FROM ledger WHERE task_id=? AND source_hash=? AND idx<>? AND state IN ('translated','retranslated') AND target IS NOT NULL AND TRIM(target)<>'' ORDER BY idx DESC LIMIT 1").get(id, sourceHash, selfIdx));
+            if (row?.target) {
+              const hit = { target: String(row.target), nodeId: row.node_id ? String(row.node_id) : '' };
+              siblingReuseCache.set(sourceHash, hit);
+              return hit;
+            }
+          } catch {}
+          return null;
+        };
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[] }[], reuse?: ReadonlyMap<number, { target: string; nodeId: string }>) => {
           if (batch.length === 0) return;
           const first = batchFirst(batch);
           const firstText = first.sourceText ?? first.text;
@@ -186,7 +203,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const fixedProxyArg = first.proxyArg ?? undefined;
             const fixedUsedProxy = first.usedProxy ?? null;
             let finalFailureType: string | null = null;
-            while (true) {
+            const reuseAll = !!reuse && reuse.size === batch.length;
+            if (reuseAll) {
+              results = batch.map((_, ri) => ({ ok: true, text: reuse!.get(ri)!.target }));
+              entrySuccess = true;
+            }
+            while (!reuseAll) {
               const node = schedNodes.find(n => n.id === nodeId);
               const adapter: TranslationNode = adapterMap.get(nodeId) ?? new GoogleFreeNode();
               const supportsBatch = !!node?.batch && batch.length > 1;
@@ -294,14 +316,16 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const b = batch[i];
             if (!b) continue;
             const rr = results[i] ?? { ok: false, text: '', error: 'no result' };
+            const reuseHit = reuse?.get(i);
+            const itemNodeId = reuseHit?.nodeId || nodeId;
             // 原文（保留 \#）用于 ledger source 与全部门禁；b.text 是发送后文本，仅供适配器
             const sourceText = b.sourceText ?? b.text;
 
             // §4.3 收方还原：原条目含 \# 时，把结果中的真实换行转回 \#（须在 QA/术语门禁前）
-            if (rr.ok && rr.text && b.protectedTags && b.protectedTags.length > 0) {
+            if (!reuseHit && rr.ok && rr.text && b.protectedTags && b.protectedTags.length > 0) {
               rr.text = restoreTags(rr.text, b.protectedTags);
             }
-            if (rr.ok && rr.text && b.hadHashEscape) {
+            if (!reuseHit && rr.ok && rr.text && b.hadHashEscape) {
               rr.text = restoreHashEscape(rr.text);
             }
             // 先读取结算前状态与现行译文：needs_retranslate/retranslated 且保留旧译文时本次同构成重译，
@@ -339,12 +363,14 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             let qaStructureFailed = false;
             let qaStructureExhausted = false;
             let qaSemanticFailed = false;
+            let gateFailNames: string[] = [];
             try {
               const { semanticChecks } = await import('../../application/quality/qa-gate.js');
               const structureResults = structureChecks(sourceText, rr.text ?? '');
               const semanticResults = semanticChecks(sourceText, rr.text ?? '', [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa });
               qaStructureFailed = structureResults.some(c => !c.passed);
               qaSemanticFailed = semanticResults.some(c => !c.passed);
+              gateFailNames = [...structureResults, ...semanticResults].filter(c => !c.passed).map(c => c.name);
               // t8c 耗尽判定逐条：本条在最终节点仍结构失败、且批内换节点循环已耗尽（去除旧 entrySuccess 批级污染）
               qaStructureExhausted = qaStructureFailed && nodeLoopExhausted && (entryStructureFailedNodes.get(i)?.has(nodeId) ?? false);
             } catch {}
@@ -380,6 +406,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               keepOriginalHit,
               failureType: rr.ok ? undefined : (finalFailureType ?? undefined),
               transportFailed: !rr.ok,
+              identicalUntranslatable: rr.ok && typeof rr.text === 'string' && rr.text === sourceText && isUntranslatableShape(sourceText),
             });
             if (resolved.requeue) {
               // t8b：批量/节点运输错误整条回 pending，下一轮换节点/代理重试（不写 failed/gate_failed）
@@ -403,7 +430,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             }
             
             // 写入 ledger
-            appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: sourceText, target: targetToSave, channel: 'free', nodeId, attempts: 1, error: rr.ok ? (rr.error ?? '') : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) }, undefined, sourceText)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, state: resolved.state, stateReason: resolved.stateReason });
+            appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: sourceText, target: targetToSave, channel: reuseHit ? 'reused' : 'free', nodeId: itemNodeId, attempts: 1, error: rr.ok ? (resolved.state === 'gate_failed' ? gateFailNames.join(',') : (rr.error ?? '')) : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) }, undefined, sourceText)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, state: resolved.state, stateReason: resolved.stateReason });
             
             // t13 F2/t8g：仅采纳态（translated/retranslated）写版本行，且与最新版本 target 相同不重复入册
             if (rr.ok && (rr.text ?? '').trim().length > 0 && (resolved.state === 'translated' || resolved.state === 'retranslated')) {
@@ -413,11 +440,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   // 无任何版本行但重译前保留旧译文（priorTarget）：先把旧译文留痕为 v1，再插入新版本，
                   // 否则重译完成后版本列表只剩新译文 1 条，看不到重译前版本。
                   if (priorTarget && priorTarget !== String(rr.text ?? '') && priorTarget !== sourceText) {
-                    storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, priorTarget, nodeId, 0, Date.now() - 1000);
+                    storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, priorTarget, itemNodeId, 0, Date.now() - 1000);
                   }
-                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now());
+                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', itemNodeId, 0, Date.now());
                 } else if (String(latestVer.target ?? '') !== String(rr.text ?? '')) {
-                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now());
+                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', itemNodeId, 0, Date.now());
                 }
               } catch {}
             }
@@ -428,7 +455,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
                 const latestVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
                 if (!latestVer && priorTarget && priorTarget !== sourceText) {
-                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, priorTarget, nodeId, 0, Date.now() - 1000);
+                storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, priorTarget, itemNodeId, 0, Date.now() - 1000);
                 }
               } catch {}
             }
@@ -439,6 +466,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             } else {
               // 终态：删除队列行
               try { deleteQueueEntry(storage.db, id, b.idx); } catch {}
+            }
+
+            // 运行复用缓存：本次结算成功的译文供后续批次同 hash 条目复用
+            if (rr.ok && (resolved.state === 'translated' || resolved.state === 'retranslated') && b.sourceHash && typeof rr.text === 'string' && rr.text.trim()) {
+              siblingReuseCache.set(b.sourceHash, { target: rr.text, nodeId: itemNodeId });
             }
             
             // 版本自动采纳：retranslated 时自动选中新版本
@@ -533,6 +565,22 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           return batch;
         };
 
+        type BatchItems = Parameters<typeof processOne>[0];
+        function partitionReuse(items: BatchItems) {
+          const send: BatchItems = [];
+          const reuseItems: BatchItems = [];
+          const reuse = new Map<number, { target: string; nodeId: string }>();
+          for (const b of items) {
+            const src = b.sourceText ?? b.text;
+            const hit = lookupSiblingReuse(b.sourceHash, b.idx);
+            if (hit && hit.target.trim() && hit.target !== src) {
+              reuse.set(reuseItems.length, hit);
+              reuseItems.push(b);
+            } else send.push(b);
+          }
+          return { send, reuseItems, reuse };
+        }
+
         const workers = Array.from({ length: effectiveConcurrency }, async () => {
           while (true) {
             const stopReq = taskStopFlags.get(id);
@@ -543,7 +591,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               break;
             }
             const nid = String(batchFirst(batch).preferredNode ?? '');
-            try { await processOne(batch); }
+            try {
+              const part = partitionReuse(batch);
+              if (part.send.length > 0) await processOne(part.send);
+              if (part.reuseItems.length > 0) await processOne(part.reuseItems, part.reuse);
+            }
             catch (e) { log.error({ taskId: id, error: String(e) }, 'batch failed'); }
             finally {
               inFlightBatches = Math.max(0, inFlightBatches - 1);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText } from '../../../src/domain/text/special.js';
+import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape } from '../../../src/domain/text/special.js';
 
 describe('special text', () => {
   it('normalizes NFC and removes zero-width', () => {
@@ -84,6 +84,58 @@ describe('isPascalCaseCommand', () => {
   const excluded = ['Hello', 'OK', 'USE_ITEM', 'hello', 'Ab1', 'Show Message', 'A1b'];
   it.each(excluded)('excludes %j', (t) => {
     expect(isPascalCaseCommand(t)).toBe(false);
+  });
+});
+
+describe('isNotetagLineText', () => {
+  const included = ['<item rarity: 2>', '<Replace Guard: 853>', '<Instant Cast>', '<Twohanded>', '\\#<Twohanded>', '<Item 180 Buy Price: 5>'];
+  it.each(included)('includes %j', (t) => {
+    expect(isNotetagLineText(t)).toBe(true);
+  });
+
+  const excluded = ['<b>Bold text</b>', '<Hello> world', 'Hello <b>there</b>', '<Long sentence with many many words in it and more words here yes indeed>', ''];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isNotetagLineText(t)).toBe(false);
+  });
+});
+
+describe('isControlSequenceLineText', () => {
+  const included = ['\\N[1]...', '\\C[2]', '\\V[5].', '\\{', '\\\\'];
+  it.each(included)('includes %j', (t) => {
+    expect(isControlSequenceLineText(t)).toBe(true);
+  });
+
+  const excluded = ['\\N[1]Hello', '\\C[2]Party time', 'Hello\\N[1]', ''];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isControlSequenceLineText(t)).toBe(false);
+  });
+});
+
+describe('isCallExpressionCodeText', () => {
+  const included = ['$gameTemp.reserveCommonEvent(702)', '$gameSwitches.setValue(310,false)', '$gameScreen.erasePicture(40)', 'showMessage()'];
+  it.each(included)('includes %j', (t) => {
+    expect(isCallExpressionCodeText(t)).toBe(true);
+  });
+
+  const excluded = ['Hello (world)', 'Hello World', 'Run to the store (open late)', ''];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isCallExpressionCodeText(t)).toBe(false);
+  });
+});
+
+describe('isUntranslatableShape', () => {
+  const included = ['GGGGGRRRAAAAHHH!!!', 'Test!Test!Test!Test!', 'SmartPath -1 Auto_Cancel', '12345', '!!!'];
+  it.each(included)('includes %j', (t) => {
+    expect(isUntranslatableShape(t)).toBe(true);
+  });
+
+  const excluded = [
+    'Hello World',
+    'You see her crying tears of joy as she reaches her third victory in a row tonight',
+    'The store doubles as the official campus bookstore and a daily goods shop',
+  ];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isUntranslatableShape(t)).toBe(false);
   });
 });
 

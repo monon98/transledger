@@ -11,7 +11,7 @@
  *
  * 单项谓词实现见 special.ts，本文件只做组合与顺序（顺序即优先级：numeric > code > dollar-ref > id > command）。
  */
-import { isIdTokenText, isNoTranslationText, isPascalCaseCommand, isPureCodeText, isVariableRefText } from './special.js';
+import { isCallExpressionCodeText, isControlSequenceLineText, isIdTokenText, isNoTranslationText, isNotetagLineText, isPascalCaseCommand, isPureCodeText, isVariableRefText } from './special.js';
 
 /** 规则作用域：generic 通用 / rvpacker 格式专属。 */
 export type RuleScope = 'generic' | 'rvpacker';
@@ -40,9 +40,12 @@ export interface TextRule {
 export const TEXT_RULES: readonly TextRule[] = [
   { id: 'numeric', scope: 'generic', disposition: 'skip', skipReason: 'numeric', matches: (t) => isNoTranslationText(t) },
   { id: 'pure-code', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isPureCodeText(t) },
+  { id: 'call-expression', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isCallExpressionCodeText(t) },
+  { id: 'control-sequence', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isControlSequenceLineText(t) },
   { id: 'dollar-ref', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isVariableRefText(t) },
   { id: 'id-token', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isIdTokenText(t) },
   { id: 'pascal-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isPascalCaseCommand(t) },
+  { id: 'notetag-line', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isNotetagLineText(t) },
   { id: 'in-game-name', scope: 'rvpacker', disposition: 'tag', matches: (_t, ctx) => ctx.inGame === true },
 ];
 

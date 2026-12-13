@@ -74,8 +74,8 @@ describe('isSkippableText', () => {
 
 describe('TEXT_RULES registry', () => {
   it('has generic skips and one rvpacker tag in priority order', () => {
-    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'dollar-ref', 'id-token', 'pascal-command', 'in-game-name']);
-    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(5);
+    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'call-expression', 'control-sequence', 'dollar-ref', 'id-token', 'pascal-command', 'notetag-line', 'in-game-name']);
+    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(8);
     expect(TEXT_RULES.filter((r) => r.scope === 'rvpacker')).toHaveLength(1);
   });
 });

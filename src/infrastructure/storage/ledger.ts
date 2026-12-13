@@ -68,6 +68,8 @@ export function resolveEntryState(
     failureType?: string | undefined;
     /** 整批/节点运输错误（t8b）：不结算，调用方回队列 pending 换节点重试。 */
     transportFailed?: boolean | undefined;
+    /** 译文等于原文且源文为无可译形态（拟声/重复串/标识符短语）：结算保留原文，不走门禁失败重试。 */
+    identicalUntranslatable?: boolean | undefined;
   }
 ): { state: EntryState; stateReason?: string; requeue?: boolean } {
   const priorState = prior ?? 'untranslated';
@@ -79,6 +81,11 @@ export function resolveEntryState(
 
   // 1. 保留原文自动判定命中（keep 术语版本核对保留，适用时才命中）
   if (outcome.keepOriginalHit) {
+    return { state: 'kept_original', stateReason: 'keep_original' };
+  }
+
+  // 1.5 译文等于原文且无可译形态：译者原样返回是正确行为，结算保留原文（避免重试耗尽落 gate_failed）
+  if (outcome.ok && outcome.identicalUntranslatable) {
     return { state: 'kept_original', stateReason: 'keep_original' };
   }
 

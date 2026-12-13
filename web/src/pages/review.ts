@@ -75,7 +75,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
         if (res && res.error) { showToast('全量校验失败：' + res.error, 'error'); }
         else {
           const br = (res && res.byReason) || {};
-          showToast('校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）；复核释放保留原文 ' + ((res && res.releasedKept) ?? 0) + ' 条、门禁未过 ' + ((res && res.releasedGate) ?? 0) + ' 条、无需翻译 ' + ((res && res.releasedNoTranslation) ?? 0) + ' 条', 'ok');
+          showToast('校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）；复核释放保留原文 ' + ((res && res.releasedKept) ?? 0) + ' 条、门禁未过 ' + ((res && res.releasedGate) ?? 0) + ' 条、无需翻译 ' + ((res && res.releasedNoTranslation) ?? 0) + ' 条' + ((res && res.releasedToNoTranslation) ? '、转无需翻译 ' + res.releasedToNoTranslation + ' 条' : ''), 'ok');
         }
       } catch { showToast('全量校验失败', 'error'); }
       ctx.loadReview(); ctx.loadRetranslate();

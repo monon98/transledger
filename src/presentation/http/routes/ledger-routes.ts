@@ -5,7 +5,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, settleNoTranslationEntry, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry, insertQueuePending } from '../../../infrastructure/storage/repositories/queue.js';
 import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
@@ -78,6 +78,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       const rows = listLedgerEntriesByTask(db, taskId);
       let checked = 0; let passed = 0; let skipped = 0;
       let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
+      let releasedToNoTranslation = 0;
       const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
       const byReason = { term: 0, qa: 0, term_qa: 0 };
       for (const row of rows) {
@@ -95,7 +96,10 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         }
         // 复核释放二：gate_failed 统一置需重译（reason=revalidate），由重译运行重新过门禁；不再永久卡终态
         if (state === 'gate_failed') {
-          if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedGate++;
+          const clsG = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          if (clsG.skipReason) {
+            try { settleNoTranslationEntry(db, taskId, idx, clsG.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+          } else if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedGate++;
           else skipped++;
           continue;
         }
@@ -107,6 +111,14 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
             insertQueuePending(db, { taskId, idx, sourceHash: String(row.source_hash ?? ''), preferredNode: null, priority: 0 });
             releasedNoTranslation++;
           } catch { skipped++; }
+          continue;
+        }
+        // 复核释放四：manual 标记的 needs_retranslate 若源文现命中跳过规则（notetag/控制码/调用代码等新规则）→ 转 no_translation 结算并删队列行
+        if (state === 'needs_retranslate' && String(row.state_reason ?? '') === 'manual') {
+          const clsM = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          if (clsM.skipReason) {
+            try { settleNoTranslationEntry(db, taskId, idx, clsM.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+          } else skipped++;
           continue;
         }
         if (state !== 'translated' && state !== 'retranslated') { skipped++; continue; }
@@ -123,7 +135,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
           else byReason.term_qa++;
         }
       }
-      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, skipped };
+      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, skipped };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 

@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { enqueueMany, claimNext, deleteQueueEntry } from '../../infrastructure/storage/queue.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
 import { isSkippableText } from '../../domain/text/rules.js';
+import { isUntranslatableShape } from '../../domain/text/special.js';
 
 /** 队列服务接口。 */
 export interface QueueService {
@@ -51,6 +52,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
         qaSemanticFailed: r.qaSemanticFailed,
         keepOriginalHit: r.keepOriginalHit,
         failureType: r.failureType,
+        identicalUntranslatable: !!(r.ok && typeof r.target === 'string' && r.source !== undefined && r.target === r.source && isUntranslatableShape(r.source)),
       });
       
       // 确定要保存的 target
