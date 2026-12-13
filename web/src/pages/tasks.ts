@@ -115,6 +115,7 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
             const rr = await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
             if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); ctx.scheduleLoadAll(); return; }
             if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); ctx.scheduleLoadAll(); return; }
+            state.notifyTaskId = String(id); state.notifyKind = '重试';
             showToast('已开始重译失败条目', 'ok');
           } catch (e) { showToast('操作失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
           ctx.scheduleLoadAll();
@@ -129,6 +130,7 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
                const rr = await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
                if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); ctx.scheduleLoadAll(); return; }
                if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); ctx.scheduleLoadAll(); return; }
+               state.notifyTaskId = String(id); state.notifyKind = '重译';
                showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
              } else {
                showToast((r && (r.message||r.error)) || '无标记词条', r && r.error ? 'error' : 'ok');
@@ -147,4 +149,3 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     });
   });
 }
-

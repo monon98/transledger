@@ -438,7 +438,7 @@ describe('async task import (POST /tasks)', () => {
     expect(terms).not.toContain('Appear');
   });
 
-  it('skips term analysis and inherits glossary when creating from a base task', async () => {
+  it('inherits glossary and supplements term analysis when creating from a base task', async () => {
     const baseId = `imp-base-${Date.now()}`;
     const id = `imp-from-base-${Date.now()}`;
     trackFile(baseId);
@@ -461,11 +461,12 @@ describe('async task import (POST /tasks)', () => {
     await ctx.whenImportSettled(id);
 
     const terms = db.prepare('SELECT term, target FROM glossary WHERE task_id=? ORDER BY term').all(id);
-    expect(terms.map((r: any) => r.term)).toEqual(['InheritedKeep', 'InheritedTerm']);
+    // 继承基任务术语行 + 对新文本补跑一轮提取：继承项必须在，补充候选可多不可少
+    expect(terms.map((r: any) => r.term)).toEqual(expect.arrayContaining(['InheritedKeep', 'InheritedTerm']));
     expect(terms.find((r: any) => r.term === 'InheritedTerm')?.target).toBe('继承术语');
     const ckpt = JSON.parse(db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id).data);
-    expect(ckpt.termSkipped).toBe(true);
-    expect(ckpt.terms).toBe(2);
+    expect(ckpt.termSkipped).toBe(false);
+    expect(ckpt.terms).toBeGreaterThanOrEqual(2);
     // 增量复用仍生效：相同 source_hash 的条目复用基任务译文
     const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
     expect(reused).toBe(3);

@@ -4,11 +4,11 @@ import type { Logger } from 'pino';
 import type { createTaskImportService } from '../../../application/task/task-import-service.js';
 import type { createRunTranslationService } from '../../../application/translation/run-translation.js';
 import { buildDefaultTaskName } from '../../../application/task/task-name.js';
-import { processZipBuffer, ZipImportError, type ZipFileRecord, type ZipManifest } from '../../../application/format/zip.js';
+import { processZipBuffer, ZipImportError, type ZipFileRecord, type ZipManifest, type ZipSkippedFileRecord } from '../../../application/format/zip.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join as pathJoin } from 'node:path';
 
-type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
 import { insertImportingTask, getTaskStatus } from '../../../infrastructure/storage/repositories/tasks.js';
 import { listLedgerSourcesByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { getCheckpointData } from '../../../infrastructure/storage/repositories/checkpoint.js';
@@ -36,7 +36,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
     importingTasks, runningTasks, runTaskImport, runTermExtraction, runTranslationService, broadcastImportProgress, setImportCheckpoint,
   } = ctx;
 
-    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' } } } } }, async (req, reply) => {
+    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, forceReanalyzeTerms: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' } } } } }, async (req, reply) => {
       const body = req.body as ImportBody | null;
       const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');
       // 默认任务名：原文件名（不含后缀）-YYMMDD.hhmmss；显式 name/taskName 优先（见下行）
@@ -61,9 +61,20 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
     });
 
     app.post('/tasks/import-zip', async (req, reply) => {
-      const file = await req.file().catch(() => null);
-      if (!file) return reply.code(400).send({ ok: false, error: 'missing file', message: '未收到 zip 文件' });
-      const buffer = await file.toBuffer().catch(() => null);
+      // 用 parts() 顺序无关地收集字段与文件：req.file() 只保证 file 之前的字段进 fields，
+      // 浏览器 FormData 先 append 文件时 baseTaskId 等字段会落在文件之后，必须遍历全部分片。
+      const fields = new Map<string, string>();
+      let buffer: Buffer | null = null;
+      let zipFilename = '';
+      for await (const part of req.parts()) {
+        if (part.type === 'file') {
+          const buf = await part.toBuffer().catch(() => null);
+          if (buffer === null) { buffer = buf; zipFilename = part.filename; }
+        } else {
+          fields.set(part.fieldname, typeof part.value === 'string' ? part.value : String(part.value ?? ''));
+        }
+      }
+      if (!zipFilename && buffer === null) return reply.code(400).send({ ok: false, error: 'missing file', message: '未收到 zip 文件' });
       if (!buffer) return reply.code(400).send({ ok: false, error: 'read-failed', message: '读取上传文件失败' });
       let result: ReturnType<typeof processZipBuffer>;
       try {
@@ -76,12 +87,10 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
         return reply.code(400).send({ ok: false, error: 'no-matching-files', message: '压缩包内没有可解析的 txt/json 词条文件', report: result.report });
       }
       const fieldVal = (key: string): string | undefined => {
-        const raw = file.fields?.[key];
-        const one = Array.isArray(raw) ? raw[0] : raw;
-        const v = one && 'value' in one ? one.value : undefined;
+        const v = fields.get(key);
         return typeof v === 'string' && v ? v : undefined;
       };
-      const zipBase = sanitizeName(String(file.filename ?? '').replace(/\.zip$/i, ''));
+      const zipBase = sanitizeName(String(zipFilename ?? '').replace(/\.zip$/i, ''));
       const defaultName = buildDefaultTaskName(zipBase);
       const name = sanitizeName(fieldVal('name') ?? fieldVal('taskName') ?? defaultName) || defaultName;
       const id = sanitizeName(fieldVal('id') ?? defaultName) || defaultName;
@@ -106,17 +115,31 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
         }
         if (f.skeleton !== undefined) {
           rec.skeletonFile = `f${i}.source.json`;
-          await writeFile(pathJoin(dir, rec.skeletonFile), JSON.stringify(f.skeleton));
+          // JSON 骨架为源文件原文（导出按模板回填保格式/键序），原样落盘不做 JSON.stringify；
+          // 旧形态的非字符串骨架仍序列化保存以兼容。
+          await writeFile(pathJoin(dir, rec.skeletonFile), typeof f.skeleton === 'string' ? f.skeleton : JSON.stringify(f.skeleton));
         }
         manifestFiles.push(rec);
       }
-      const manifest: ZipManifest = { format: 'zip', files: manifestFiles };
+      // 跳过文件原始字节扁平落盘（skipped<i>.bin），导出时按 manifest 中的原路径完整还原。
+      const skippedFiles: ZipSkippedFileRecord[] = [];
+      const skippedList = result.skipped ?? [];
+      for (let i = 0; i < skippedList.length; i++) {
+        const s = skippedList[i];
+        if (!s) continue;
+        const dataFile = `skipped${i}.bin`;
+        await writeFile(pathJoin(dir, dataFile), s.data);
+        skippedFiles.push({ name: s.name, reason: s.reason, dataFile });
+      }
+      const manifest: ZipManifest = { format: 'zip', files: manifestFiles, skippedFiles };
       await writeFile(pathJoin(dir, 'manifest.json'), JSON.stringify(manifest));
       importingTasks.add(id);
       const entries = result.files.flatMap((f) => f.entries);
       broadcastImportProgress(id, 'started', 0, entries.length);
       const skipTermAnalysis = fieldVal('skipTermAnalysis') === 'true';
-      setImmediate(() => { void runTaskImport(id, name, { entries, format: 'zip', skipTermAnalysis }); });
+      const baseTaskIdField = fieldVal('baseTaskId') ?? fieldVal('base_task_id');
+      const forceReanalyzeTermsField = fieldVal('forceReanalyzeTerms') === 'true';
+      setImmediate(() => { void runTaskImport(id, name, { entries, format: 'zip', skipTermAnalysis, ...(baseTaskIdField ? { baseTaskId: baseTaskIdField } : {}), ...(forceReanalyzeTermsField ? { forceReanalyzeTerms: true } : {}) }); });
       log.info({ taskId: id, name, entries: entries.length, files: manifestFiles.length }, 'zip task import accepted');
       return { id, name, importing: true, report: { files: result.report, totalEntries: result.totalEntries } };
     });

@@ -12,7 +12,7 @@ import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositori
 import { isTxtTemplate, renderTxt, renderTxtFromEntries } from '../../../application/format/txt.js';
 import { isZipManifest, renderZipFiles, buildZipBuffer, type ZipManifest, type ZipFileRecord } from '../../../application/format/zip.js';
 import { readFileSync } from 'node:fs';
-import { join as pathJoin } from 'node:path';
+import { join as pathJoin, basename as pathBasename } from 'node:path';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
@@ -114,9 +114,18 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const rendered = renderZipFiles(zipManifest, (rec: ZipFileRecord) => {
           const fn = rec.templateFile ?? rec.skeletonFile;
           if (!fn) throw new Error(`清单缺少数据文件：${rec.name}`);
-          return JSON.parse(readFileSync(pathJoin('data', 'tasks', id, fn), 'utf-8'));
+          const rawData = readFileSync(pathJoin('data', 'tasks', id, fn), 'utf-8');
+          // JSON 清单骨架为源文件原文（模板回填保格式/键序），以字符串交给渲染层；txt 模板仍为模板 JSON。
+          return (rec.kind === 'json-array' || rec.kind === 'json-map') ? rawData : JSON.parse(rawData);
         }, targets);
-        const buf = buildZipBuffer(rendered);
+        // 跳过文件按原路径、原始字节拼回导出包，保证整包完整还原。
+        const allRendered = [...rendered];
+        for (const skip of zipManifest.skippedFiles ?? []) {
+          if (!skip.dataFile) continue;
+          const data = readFileSync(pathJoin('data', 'tasks', id, pathBasename(skip.dataFile)));
+          allRendered.push({ name: skip.name, data });
+        }
+        const buf = buildZipBuffer(allRendered);
         try {
           const fsPromises = await import('node:fs/promises');
           await fsPromises.mkdir('data/output', { recursive: true });

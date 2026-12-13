@@ -54,3 +54,4 @@ tmp_run/
 # Generated node-verification reports (written by scripts/verify-nodes.ts + verification-report test)
 tests/results/
 tmp_*.py
+tmp_*.mjs

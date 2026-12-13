@@ -553,12 +553,15 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
       entries = entries.filter(e => e && e.source && String(e.source).trim().length > 0);
     }
     if (entries.length === 0) throw new Error('未解析到有效词条');
-    const effectiveSkipTerm = !!skipTerm || !!base || entries.every((e: Record<string, unknown>) => !!e.target);
+    // 基于基任务创建时后端先继承基任务术语再补跑一轮提取，前端不再因 base 强制跳过（显式勾选/全已译才跳过）
+    const effectiveSkipTerm = !!skipTerm || entries.every((e: Record<string, unknown>) => !!e.target);
+    // 基于基任务但带新模板时同步告知后端强制重分析（不继承基任务术语行、只重新分析）
+    const forceReanalyzeTerms = !!base && !!pendingRvpackerTemplate && !skipTerm;
     const name = buildDefaultTaskNameWeb(file ? file.name : String((payload && payload.fileName) || 'import'));
     const rvpackerTemplate = pendingRvpackerTemplate || (payload && payload.rvpackerTemplate) || null;
     const rvpackerFormat = pendingRvpackerTemplate ? 'txt' : (payload && payload.format);
     pendingRvpackerTemplate = null;
-    payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
+    payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, forceReanalyzeTerms, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
     if ((rvpackerFormat === 'txt' || rvpackerFormat === 'rvpacker-txt') && rvpackerTemplate) { payload.format = 'txt'; payload.rvpackerTemplate = rvpackerTemplate; }
     if (base) payload.baseTaskId = base;
     state.importJob.payload = payload;
@@ -598,23 +601,56 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
 }
 
 async function startZipImportFlow(file: File) {
+  if (state.importJob && !state.importJob.done && !state.importJob.failed) {
+    showToast('已有导入任务进行中，请等待完成', 'error');
+    return;
+  }
+  const skipTerm = !!(document.getElementById('customSkipTerm') as HTMLInputElement | null)?.checked;
+  const baseVal = (document.getElementById('newTaskBase') as HTMLSelectElement | null)?.value;
   setImportBusy(true);
-  setImportProgress({ title: '导入压缩包：' + file.name, stage: '上传压缩包', pct: 10, detail: '正在上传并解析 ' + formatBytes(file.size) + '…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
+  state.importJob = { taskId: null, fileName: file.name, payload: null, autoRun: false, skipTerm, zipReportHtml: '', done: false, failed: false, error: null };
+  let zipReportHtml = '';
   try {
+    setImportProgress({ title: '导入压缩包：' + file.name, stage: '上传压缩包', pct: 10, detail: '正在上传并解析 ' + formatBytes(file.size) + '…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
     const token = await ensureAuth();
     const fd = new FormData();
+    // 字段先于文件追加：部分 multipart 解析路径只收录文件之前的字段（后端已用 parts() 全量收集，这里保持顺序无关的双保险）
+    if (baseVal) fd.append('baseTaskId', baseVal);
+    if (skipTerm) fd.append('skipTermAnalysis', 'true');
     fd.append('file', file);
     const r = await fetch('/tasks/import-zip', { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: fd });
     const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok) throw new Error(String(body.message || body.error || (r.status + ' ' + r.statusText)));
     const report = (body.report ?? {}) as { files?: Array<{ name: string; status: string; reason?: string; entries?: number }>; totalEntries?: number };
-    const lines = (report.files ?? []).map((f) => `${f.status === 'imported' ? '✓' : '跳过'} ${f.name}${f.entries ? '（' + f.entries + ' 条）' : ''}${f.reason ? '：' + f.reason : ''}`);
-    setImportProgress({ stage: '已提交', pct: 100, done: true, detail: '任务 ' + String(body.id ?? '') + ' 已创建，共 ' + (report.totalEntries ?? 0) + ' 条。\n' + lines.join('\n') });
-    showToast('压缩包导入已提交：' + (report.totalEntries ?? 0) + ' 条词条', 'ok');
+    const taskId = body.id != null ? String(body.id) : '';
+    const reportFiles = report.files ?? [];
+    const importedFiles = reportFiles.filter((f) => f.status === 'imported');
+    const failedFiles = reportFiles.filter((f) => f.status !== 'imported');
+    // 失败/跳过文件用 status-failed 红色徽标标红（detail 为 textContent 不能着色，清单放 termStatus 的 innerHTML）
+    zipReportHtml = [
+      ...importedFiles.map((f) => '<span class="status-badge status-done">已导入</span> ' + esc(f.name) + (f.entries ? '（' + f.entries + ' 条）' : '')),
+      ...failedFiles.map((f) => '<span class="status-badge status-failed">跳过/失败</span> ' + esc(f.name) + '：' + esc(f.reason || f.status || '未导入')),
+    ].join('<br>');
+    // 先登记报告 HTML 再登记 taskId，避免 WS task-imported 先到时拿不到清单
+    if (state.importJob) { state.importJob.zipReportHtml = zipReportHtml; if (taskId) state.importJob.taskId = taskId; }
+    const summary = '任务 ' + taskId + ' 已创建，共 ' + (report.totalEntries ?? 0) + ' 条；导入 ' + importedFiles.length + ' 个文件，跳过/失败 ' + failedFiles.length + ' 个文件。';
+    setImportProgress({ stage: '后端导入', pct: 90, done: false, failed: false, detail: summary + ' 等待后端导入/术语分析完成…', termStatus: zipReportHtml ? '<span class="status-badge">压缩包清单</span><br>' + zipReportHtml : '' });
+    showToast('压缩包已提交：' + (report.totalEntries ?? 0) + ' 条词条，等待导入完成…', 'ok');
+    scheduleLoadAll();
+    if (taskId) await waitForImportCompletion(taskId, { timeoutMs: 30 * 60 * 1000 });
+    const wsToasted = !!(state.importJob && state.importJob.wsImported);
+    if (state.importJob) state.importJob.done = true;
+    setImportProgress({
+      stage: '导入完成', pct: 100, done: true, failed: false,
+      detail: summary + ' 后端导入完成，请确认术语后点击“开始翻译”。',
+      termStatus: '<span class="status-badge status-done">导入完成</span> ' + esc(failedFiles.length ? (String(failedFiles.length) + ' 个文件跳过/失败（红色标识见下方清单），跳过文件将在导出时按原路径完整还原。') : '全部文件已导入。') + (zipReportHtml ? '<br>' + zipReportHtml : ''),
+    });
+    if (!wsToasted) showToast('压缩包导入完成：任务 ' + taskId + (failedFiles.length ? '（' + failedFiles.length + ' 个文件跳过/失败）' : ''), 'ok');
     scheduleLoadAll();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    setImportProgress({ stage: '导入失败', pct: 100, failed: true, error: msg });
+    if (state.importJob) { state.importJob.failed = true; state.importJob.error = msg; }
+    setImportProgress({ stage: '导入失败', pct: 100, failed: true, done: false, error: msg, detail: '压缩包导入失败。', termStatus: zipReportHtml ? '<span class="status-badge status-failed">部分文件跳过/失败</span><br>' + zipReportHtml : termStatusHtml('error', false, true), showRetry: false });
     showToast('压缩包导入失败：' + msg, 'error');
   } finally {
     setImportBusy(false);
@@ -790,6 +826,24 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
               }
             }
             // 进度 tick 只刷新导入面板，不重建任务列表（避免导入中反复清空列表闪烁）；完成时由 task-imported 一次性刷新
+          } else if (msg.type === 'task-done') {
+            if (state.notifyTaskId && String(msg.id) === String(state.notifyTaskId)) {
+              const kindLabel = state.notifyKind === '重试' ? '重试' : '重译';
+              state.notifyTaskId = null; state.notifyKind = '';
+              showToast('任务 ' + String(msg.id ?? '') + ' ' + kindLabel + '完成，可在重译/复核页查看最新版本', 'ok');
+            } else {
+              showToast('任务 ' + String(msg.id ?? '') + ' 翻译完成', 'ok');
+            }
+            scheduleLoadAll();
+          } else if (msg.type === 'task-failed') {
+            if (state.notifyTaskId && String(msg.id) === String(state.notifyTaskId)) {
+              const kindLabel = state.notifyKind === '重试' ? '重试' : '重译';
+              state.notifyTaskId = null; state.notifyKind = '';
+              showToast('任务 ' + String(msg.id ?? '') + ' ' + kindLabel + '失败：' + String(msg.error ?? ''), 'error');
+            } else {
+              showToast('任务 ' + String(msg.id ?? '') + ' 翻译失败：' + String(msg.error ?? ''), 'error');
+            }
+            scheduleLoadAll();
           } else if (msg.type === 'task-imported') {
             if (state.importJob && !state.importJob.done && !state.importJob.wsImported && msg.id && String(msg.id) === String(state.importJob.taskId)) {
               // 仅更新可见状态；完成收尾/自动启动由 startImportFlow 统一处理，避免重复 toast/重复 run
@@ -802,11 +856,14 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
                 stage: '导入完成',
                 pct: 100,
                 detail: '后端导入完成（任务 ' + msg.id + '）。' + (state.importJob.autoRun ? ' 正在启动翻译…' : ' 请确认术语后点击“开始翻译”。'),
-                termStatus: '<span class="status-badge status-done">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : ''),
+                termStatus: '<span class="status-badge status-done">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : '') + (typeof state.importJob?.zipReportHtml === 'string' && state.importJob.zipReportHtml ? '<br>' + state.importJob.zipReportHtml : ''),
                 done: true,
                 failed: false,
                 showRetry: false,
               });
+              if (typeof state.importJob?.zipReportHtml === 'string' && state.importJob.zipReportHtml) {
+                showToast('压缩包导入完成：任务 ' + String(msg.id ?? ''), 'ok');
+              }
             }
             scheduleLoadAll();
           } else if (msg.type === 'task-import-error') {

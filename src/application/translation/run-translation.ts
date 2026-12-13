@@ -303,9 +303,17 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             if (rr.ok && rr.text && b.hadHashEscape) {
               rr.text = restoreHashEscape(rr.text);
             }
-            // 是否为重译（已有历史版本）
-            let isRetranslation = false;
-            try { const v = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, b.idx); if (v) isRetranslation = true; } catch {}
+            // 先读取结算前状态与现行译文：needs_retranslate/retranslated 且保留旧译文时本次同构成重译，
+            // 即使尚无 entry_versions 行（否则重译后只剩 1 个版本行，版本列表看不到旧译文）
+            let priorState: EntryState | undefined;
+            let priorTarget = '';
+            try {
+              const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT state, target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx));
+              if (lr?.state) priorState = lr.state as EntryState;
+              if (lr?.target) priorTarget = String(lr.target);
+            } catch {}
+            let isRetranslation = priorState === 'needs_retranslate' || priorState === 'retranslated';
+            if (!isRetranslation) { try { const v = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, b.idx); if (v) isRetranslation = true; } catch {} }
             let hasHistoryVersions = isRetranslation;
             
             // 术语门禁（含保留原文/固定译文）对重译结果同样生效：不通过则标记需重译
@@ -347,7 +355,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 const grow = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id));
                 const keepHit = grow.filter((g) => String(sourceText).includes(String(g.term ?? '')));
                 if (keepHit.length) {
-                  const prevTargets = EntryVersionRowSchema.partial().array().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx)).filter((v) => String(v.target ?? '') !== String(rr.text ?? '')).map((v) => String(v.target ?? ''));
+                  const versionRows = EntryVersionRowSchema.partial().array().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx));
+                  const prevTargets = [...versionRows, ...(priorTarget ? [{ target: priorTarget }] : [])].filter((v) => String(v.target ?? '') !== String(rr.text ?? '')).map((v) => String(v.target ?? ''));
                   const newText = String(rr.text ?? '');
                   const anyVersionHasKeep = keepHit.some((g) => prevTargets.some((t: string) => t.includes(String(g.term ?? ''))) || newText.includes(String(g.term ?? '')));
                   keepOriginalHit = keepHit.length > 0 && !anyVersionHasKeep;
@@ -355,12 +364,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               }
             } catch {}
             
-            // 读取当前 state 作为 prior
-            let priorState: EntryState | undefined;
-            try {
-              const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT state FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx));
-              if (lr?.state) priorState = lr.state as EntryState;
-            } catch {}
+            // priorState/priorTarget 已在上方结算前读取（重译判定与版本留痕共用）
             
             // 统一结算（逐条独立；transportFailed = 本条节点运输失败 -> t8b 回队列不结算）
             const resolved = resolveEntryState(priorState, {
@@ -403,7 +407,14 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             if (rr.ok && (rr.text ?? '').trim().length > 0 && (resolved.state === 'translated' || resolved.state === 'retranslated')) {
               try {
                 const latestVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
-                if (!latestVer || String(latestVer.target ?? '') !== String(rr.text ?? '')) {
+                if (!latestVer) {
+                  // 无任何版本行但重译前保留旧译文（priorTarget）：先把旧译文留痕为 v1，再插入新版本，
+                  // 否则重译完成后版本列表只剩新译文 1 条，看不到重译前版本。
+                  if (priorTarget && priorTarget !== String(rr.text ?? '') && priorTarget !== sourceText) {
+                    storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, priorTarget, nodeId, 0, Date.now() - 1000);
+                  }
+                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now());
+                } else if (String(latestVer.target ?? '') !== String(rr.text ?? '')) {
                   storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, rr.text ?? '', nodeId, 0, Date.now());
                 }
               } catch {}
@@ -424,7 +435,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 if (newVer) {
                   storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
                   storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(Number(newVer.id));
-                  storage.db.prepare('DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(id, b.idx, Number(newVer.id));
+                  // 保留历史版本：不删除其他版本，仅切换选中（重译后列表可见多版本）
                 }
               } catch {}
             }

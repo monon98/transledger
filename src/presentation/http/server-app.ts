@@ -22,9 +22,10 @@ const redactUrl = (url: unknown): string => String(url ?? '').replace(/([?&](?:t
 
 export async function buildServer(dbPath: string) {
   mkdirSync(dirname(dbPath), { recursive: true });
-  const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024, trustProxy: env.TRUST_PROXY });
+  // bodyLimit 略高于单 zip 100MB 上限，留 multipart 字段/边框开销余量（文件本体由 multipart fileSize 单独封顶）
+  const app = Fastify({ logger: false, bodyLimit: 110 * 1024 * 1024, trustProxy: env.TRUST_PROXY });
   await app.register(websocket);
-  await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
+  await app.register(multipart, { limits: { fileSize: 100 * 1024 * 1024, files: 1 } });
   const storage = createStorage(dbPath);
   const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch {} };
   log('daemon starting');

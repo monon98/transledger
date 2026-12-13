@@ -36,7 +36,7 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
           const rr = await api('/tasks/' + encodeURIComponent(String(tid)) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
           if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); }
           else if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); }
-          else showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
+          else { state.notifyTaskId = String(tid); state.notifyKind = '重译'; showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok'); }
         } else {
           showToast((r && (r.message || r.error)) || '无标记词条', r && r.error ? 'error' : 'ok');
         }
@@ -115,4 +115,3 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
     });
   });
 }
-

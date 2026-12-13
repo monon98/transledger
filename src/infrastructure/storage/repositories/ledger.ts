@@ -140,8 +140,8 @@ export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx
   return Number(info?.changes ?? 0);
 }
 
-export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown } | undefined {
-  return cachedGet<{ state?: unknown }>(db, 'SELECT state FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
+export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown; target?: unknown; channel?: unknown } | undefined {
+  return cachedGet<{ state?: unknown; target?: unknown; channel?: unknown }>(db, 'SELECT state, target, channel FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
 }
 
 export interface FailedLedgerRow { idx: number; source_hash?: unknown; target?: unknown }

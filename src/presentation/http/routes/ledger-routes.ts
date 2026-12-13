@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
-import { deleteEntryVersion, insertEntryVersion, hasEntryVersions } from '../../../infrastructure/storage/repositories/versions.js';
+import { deleteEntryVersion, insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import { ENTRY_STATES, GlossaryRowSchema } from '../../../domain/translation/api-schemas.js';
@@ -30,7 +30,6 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         const taskId = e?.taskId !== undefined ? String(e.taskId) : '';
         const idx = Number(e?.idx);
         if (!taskId || !Number.isFinite(idx)) continue;
-        try { deleteEntryVersion(db, taskId, idx); } catch {}
         affected += markLedgerRetranslate(db, taskId, idx);
       }
       return { ok: true, affected };
@@ -114,8 +113,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         return { ok: true, keepOriginal: true };
       }
       if (body?.retranslate) {
-        // 置为需重译：删除全部译文版本，仅置状态（不改译文本身）
-        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
+        // 置为需重译：保留历史版本（仅置状态，不改译文本身）
         markLedgerRetranslate(storage.db, taskId, Number(idx));
       } else {
         clearLedgerRetranslate(storage.db, taskId, Number(idx));
@@ -164,6 +162,8 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       const priorState = priorRow?.state != null ? String(priorRow.state) : '';
       const isRetranslation = priorState === 'needs_retranslate' || priorState === 'retranslated';
       const hasHistory = hasEntryVersions(storage.db, taskId, Number(idx));
+      const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
+      const priorIsRealTranslation = !!priorTarget && priorTarget !== text && priorTarget !== String(row.source ?? '');
 
       if (isOriginal) {
         applyLedgerTranslation(storage.db, taskId, Number(idx), String(row.source ?? ''), nodeId ?? 'manual', 'untranslatable', 'keep_original');
@@ -172,7 +172,12 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       } else {
         applyLedgerTranslation(storage.db, taskId, Number(idx), text, nodeId ?? 'manual', (isRetranslation || hasHistory) ? 'retranslated' : 'translated', null);
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
-        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
+        // 保留历史版本：仅取消旧选中，新版本插入时 selected=1
+        try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
+        // 无版本行但手工改译前已有真实旧译文：先把旧译文留痕为未选中历史版本，版本列表才能看到改译前后两版
+        if (!hasHistory && priorIsRealTranslation) {
+          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+        }
         // 写入新版本
         try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: text, nodeId: nodeId ?? 'manual', selected: 1, createdAt: Date.now() }); } catch {}
       }

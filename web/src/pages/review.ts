@@ -120,7 +120,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
         const rr = await api('/tasks/' + encodeURIComponent(String(tid)) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
         if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); }
         else if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); }
-        else showToast('已开始重译失败条目', 'ok');
+        else { state.notifyTaskId = String(tid); state.notifyKind = '重试'; showToast('已开始重译失败条目', 'ok'); }
       } catch (e) { showToast('操作失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
       ctx.loadReview(); ctx.loadRetranslate();
     };
@@ -212,4 +212,3 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     });
   });
 }
-

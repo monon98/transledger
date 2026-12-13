@@ -13,6 +13,8 @@ interface AppState {
   loadAllRunning: boolean;
   loadAllQueued: boolean;
   importJob: Record<string, unknown> | null;
+  notifyTaskId: string | null;
+  notifyKind: string;
 }
 export const state: AppState = {
   routes: ['tasks', 'terms', 'review', 'retranslate', 'artifacts', 'nodes', 'proxy', 'logs', 'audit'],
@@ -28,6 +30,8 @@ export const state: AppState = {
   loadAllRunning: false,
   loadAllQueued: false,
   importJob: null,
+  notifyTaskId: null,
+  notifyKind: '',
 };
 
 export function pageSizeFor(key: string) {

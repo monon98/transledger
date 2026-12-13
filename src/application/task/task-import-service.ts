@@ -1,4 +1,4 @@
-import { mkdir as mkdirAsync, writeFile as writeFileAsync } from 'node:fs/promises';
+import { mkdir as mkdirAsync, readFile as readFileAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import type { ClassifiedText, EntryTextContext } from '../../domain/text/rules.js';
 import type { CandidateTerm } from '../term/candidate-extractor.js';
 import type { IncrementalEntry } from '../incremental/matcher.js';
@@ -14,7 +14,7 @@ type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normali
 type IncrementalOldRow = { source_hash?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
 type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
 type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?: unknown };
-type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
 
 export interface TaskImportServiceDeps {
   storage: Storage;
@@ -172,13 +172,19 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       const entries = rawEntries.filter((e): e is RawEntry & { source: string } => typeof e?.source === 'string' && e.source.trim().length > 0);
       total = entries.length;
       // 归一化工作列表 + 一次性算好 hash（旧代码在增量/已译/待译三处重复算 hash）
-      const work: Array<{ idx: number; source: string; sourceHash: string; target?: string }> = [];
+      const work: Array<{ idx: number; source: string; sourceHash: string; target?: string; kind?: string }> = [];
       for (let i = 0; i < entries.length; i += IMPORT_BATCH) {
         throwIfImportAborted(id);
         for (let j = i; j < Math.min(i + IMPORT_BATCH, entries.length); j++) {
           const e = entries[j];
           if (!e) continue;
-          work.push({ idx: (e.idx ?? j) as number, source: e.source, sourceHash: hashOfEntry(e), ...(typeof e.target === 'string' && e.target ? { target: e.target } : {}) });
+          const rawKind = (e as { kind?: unknown }).kind;
+          const tplSep = (body?.rvpackerTemplate as { separator?: unknown } | undefined)?.separator;
+          const entryKind = typeof rawKind === 'string' ? rawKind
+            : body?.format === 'zip' ? undefined
+            : body?.format === 'txt' || body?.format === 'rvpacker-txt' ? (tplSep === '|||' ? 'txt-pipe' : tplSep === '\t' ? 'txt-tab' : 'txt-sep')
+            : 'json-array';
+          work.push({ idx: (e.idx ?? j) as number, source: e.source, sourceHash: hashOfEntry(e), ...(entryKind !== undefined ? { kind: entryKind } : {}), ...(typeof e.target === 'string' && e.target ? { target: e.target } : {}) });
         }
         await yieldToLoop();
       }
@@ -188,19 +194,42 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       //  ① 客户端显式 skipTermAnalysis=true（「已翻译文本场景」勾选）；
       //  ② 全部词条已含 target（已翻译文本导入，无待译源文本可分析）；
       //  ③ 无词条。跳过时不做提取、也不做全局术语派生；termSkipped 写入 checkpoint 并随 task-imported 广播。
+      // 基于基任务创建且未强制重分析时：先继承基任务术语行，再对本次文本补跑一轮提取
+      //（新文本可能带来基任务没有的术语）；显式跳过/全部已译时只继承不提取。
       // 术语阶段独立 try/catch：提取/入库失败只记录并广播 task-term-error，不拖垮整个导入（翻译仍可进行）；
       // 导入中止信号（删除任务）必须向上穿透，不能被吞。
       const baseTaskIdEarly = body?.baseTaskId ?? body?.base_task_id;
       const hasBaseTask = !!baseTaskIdEarly && String(baseTaskIdEarly) !== id && taskExists(String(baseTaskIdEarly));
-      const skipTerm = body?.skipTermAnalysis === true || hasBaseTask || work.every((e) => !!e.target);
-      const termSkipped = skipTerm || work.length === 0;
+      // 基于基任务但显式要求重新分析术语（如带新模板转换格式）时，不继承基任务术语行、只重新分析
+      const forceReanalyzeTerms = body?.forceReanalyzeTerms === true || body?.forceReanalyzeTerms === 'true';
+      const explicitSkipTerm = body?.skipTermAnalysis === true;
+      const allTarget = work.length > 0 && work.every((e) => !!e.target);
+      const inheritTerms = hasBaseTask && !forceReanalyzeTerms;
+      const supplementTerms = inheritTerms && !explicitSkipTerm && !allTarget && work.length > 0;
+      const runExtraction = work.length > 0 && !explicitSkipTerm && !allTarget;
+      const termSkipped = !runExtraction;
       if (termSkipped) {
-        const reason = hasBaseTask ? 'base-task' : (body?.skipTermAnalysis === true ? 'explicit' : (work.length === 0 ? 'empty' : 'all-target'));
+        const reason = explicitSkipTerm ? 'explicit' : (work.length === 0 ? 'empty' : 'all-target');
         log.info({ taskId: id, reason, baseTaskId: hasBaseTask ? String(baseTaskIdEarly) : undefined }, 'term extraction skipped');
+      } else if (supplementTerms) {
+        log.info({ taskId: id, baseTaskId: String(baseTaskIdEarly) }, 'base-task glossary inheritance with term supplement extraction');
       }
       let termCount = 0;
       let termError: string | null = null;
-      if (!termSkipped) {
+      const countGlossaryForTask = (): number => rowCount((importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c);
+      if (inheritTerms) {
+        // 基于已有翻译任务创建：先继承基任务的术语行（含其全局派生行），再按下方决定是否补跑提取
+        try {
+          importDb.prepare(
+            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
+             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key FROM glossary WHERE task_id=?`,
+          ).run(id, Date.now(), String(baseTaskIdEarly));
+          termCount = countGlossaryForTask();
+        } catch (e) {
+          log.warn({ taskId: id, error: errMsg(e) }, 'failed to inherit glossary from base task');
+        }
+      }
+      if (runExtraction) {
         broadcastImportProgress(id, 'terms', 0, total);
         try {
           const { termCount: extractedCount, derivedCount } = await runTermExtraction(
@@ -209,24 +238,14 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
             (doneCount, tot) => broadcastImportProgress(id, 'terms', doneCount, tot),
             () => { throwIfImportAborted(id); return false; },
           );
-          termCount = extractedCount;
+          // 继承+补充时按任务实际术语行总数汇报（与已继承行重复的候选不会重复入行）
+          termCount = inheritTerms ? countGlossaryForTask() : extractedCount;
           broadcast({ type: 'task-term-done', id, terms: termCount, derived: derivedCount });
         } catch (e) {
           if (e === IMPORT_ABORTED) throw e;
           termError = errMsg(e);
           log.error({ taskId: id, error: termError }, 'term extraction failed; continuing import without generated terms');
           broadcast({ type: 'task-term-error', id, error: termError });
-        }
-      } else if (hasBaseTask) {
-        // 基于已有翻译任务创建：跳过术语分析（与基任务共用术语），直接继承基任务的术语行（含其全局派生行）
-        try {
-          importDb.prepare(
-            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
-             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key FROM glossary WHERE task_id=?`,
-          ).run(id, Date.now(), String(baseTaskIdEarly));
-          termCount = (rowCount((importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c));
-        } catch (e) {
-          log.warn({ taskId: id, error: errMsg(e) }, 'failed to inherit glossary from base task');
         }
       }
 
@@ -235,6 +254,25 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       const reuseOldByHash = new Map<string, IncrementalOldRow>();
       let pendingWork = work;
       const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
+      const entryKindByIdx = new Map(work.map((e) => [e.idx, e.kind]));
+      const baseKinds = new Set<string>();
+      // baseTaskId 来自请求体，直接拼路径有穿越风险：仅允许安全字符集（任务 id 形态）且不含 ".." 时才读基任务清单
+      const baseIdStr = baseTaskId !== undefined && baseTaskId !== null ? String(baseTaskId) : '';
+      if (baseIdStr && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(baseIdStr) && !baseIdStr.includes('..')) {
+        try {
+          const man: { files?: Array<{ kind?: unknown }> } = JSON.parse(await readFileAsync(`data/tasks/${baseIdStr}/manifest.json`, 'utf-8'));
+          for (const f of man.files ?? []) if (typeof f.kind === 'string') baseKinds.add(f.kind);
+        } catch {}
+        if (baseKinds.size === 0) {
+          try {
+            const tpl: { separator?: unknown; format?: unknown } = JSON.parse(await readFileAsync(`data/tasks/${baseIdStr}.rvpacker.json`, 'utf-8'));
+            if (tpl.format === 'txt' || tpl.format === 'rvpacker-txt') baseKinds.add(tpl.separator === '|||' ? 'txt-pipe' : tpl.separator === '\t' ? 'txt-tab' : 'txt-sep');
+          } catch {}
+        }
+        if (baseKinds.size === 0) { baseKinds.add('json-array'); baseKinds.add('json-map'); }
+      }
+      // 相同格式才继承：json-array/json-map 互认；其余须精确同 kind。不同格式统一不保留继承译文（走待译）。
+      const kindsMatch = (k?: string): boolean => !!k && (baseKinds.has(k) || (k.startsWith('json-') && (baseKinds.has('json-array') || baseKinds.has('json-map'))));
       if (baseTaskId && work.length) {
         try {
           const oldRows = importDb.prepare('SELECT idx, source_hash, target, state, state_reason, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as IncrementalOldRow[];
@@ -244,6 +282,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           const oldByHash = reuseOldByHash;
           for (const r of oldRows) { const h = String(r.source_hash ?? ''); if (!oldByHash.has(h)) oldByHash.set(h, r); }
           reusedRows = res.reused.map((r) => { const o = oldByHash.get(r.sourceHash); const rawPrior = o?.state != null ? String(o.state) : 'translated'; const priorState = (rawPrior === 'failed' || rawPrior === 'untranslated') ? 'untranslated' : rawPrior; const priorReason = priorState === 'untranslated' ? null : (o?.state_reason != null ? String(o.state_reason) : null); return { idx: r.idx, sourceHash: r.sourceHash, ...(priorState === 'untranslated' ? {} : (r.target ? { target: String(r.target) } : {})), state: priorState, ...(priorReason != null ? { stateReason: priorReason } : {}), nodeId: o?.node_id != null ? String(o.node_id) : null, attempts: Number(o?.attempts ?? 0), durationMs: Number(o?.duration_ms ?? 0), ...(o?.idx != null ? { baseIdx: Number(o.idx) } : {}) }; });
+          reusedRows = reusedRows.filter((r) => kindsMatch(entryKindByIdx.get(r.idx)));
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
         } catch (e) {
@@ -324,6 +363,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
             for (const e of pendingEntries) {
               const o = reuseOldByHash.get(e.sourceHash);
               if (!o || o.target == null || String(o.target) === '') continue;
+              if (!kindsMatch(entryKindByIdx.get(e.idx))) continue;
               const os = o.state != null ? String(o.state) : '';
               if (os !== 'failed' && os !== 'untranslated') continue;
               orphanStmt.run(id, e.idx, String(o.target), o.node_id != null ? String(o.node_id) : null, 0, now);
