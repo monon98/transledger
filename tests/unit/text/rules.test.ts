@@ -9,6 +9,25 @@ describe('classifyEntryText generic skips', () => {
 
   it('skips pure code as code', () => {
     expect(classifyEntryText('const x = 1;').skipReason).toBe('code');
+    expect(classifyEntryText('Add-Type -TypeDefinition @').skipReason).toBe('code');
+    expect(classifyEntryText('box,48,48,0,0').skipReason).toBe('code');
+  });
+
+  it('skips numeric tuples as numeric', () => {
+    expect(classifyEntryText('65,145,65,0.75').skipReason).toBe('numeric');
+    expect(classifyEntryText('2, 2').skipReason).toBe('numeric');
+  });
+
+  it('skips variable refs as code', () => {
+    expect(classifyEntryText('$gameVariables.value').skipReason).toBe('code');
+    expect(classifyEntryText('248 || $gameMap.mapId').skipReason).toBe('code');
+  });
+
+  it('skips id tokens as id', () => {
+    expect(classifyEntryText('EV001').skipReason).toBe('id');
+    expect(classifyEntryText('fog4').skipReason).toBe('id');
+    expect(classifyEntryText('welcome_to_adorevia').skipReason).toBe('id');
+    expect(classifyEntryText('2e2e3761362c612h313530262568252868').skipReason).toBe('id');
   });
 
   it('skips PascalCase command as command', () => {
@@ -17,6 +36,10 @@ describe('classifyEntryText generic skips', () => {
 
   it('does not skip normal text', () => {
     expect(classifyEntryText('Hello world, this is a sentence.')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('Oakshire')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('Add')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('use_item')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('MOUSE ICON 48')).toEqual({ skipReason: null, tags: [] });
   });
 
   it('generic rules also apply under rvpacker context', () => {
@@ -51,8 +74,8 @@ describe('isSkippableText', () => {
 
 describe('TEXT_RULES registry', () => {
   it('has generic skips and one rvpacker tag in priority order', () => {
-    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'pascal-command', 'in-game-name']);
-    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(3);
+    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'dollar-ref', 'id-token', 'pascal-command', 'in-game-name']);
+    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(5);
     expect(TEXT_RULES.filter((r) => r.scope === 'rvpacker')).toHaveLength(1);
   });
 });

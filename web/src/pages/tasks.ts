@@ -35,11 +35,13 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     const importing = t.status === 'importing';
     const sc = (t.stateCounts && typeof t.stateCounts === 'object') ? t.stateCounts as Record<string, unknown> : {};
     const noTr = Number(sc.no_translation ?? 0) || 0;
+    const gateFailed = Number(sc.gate_failed ?? 0) || 0;
     const rtDone = Number(sc.retranslated ?? 0) || 0;
     const rtTotal = rtDone + (Number(sc.needs_retranslate ?? 0) || 0);
     const rtTodo = Math.max(0, rtTotal - rtDone);
     const progressText = (t.progress || '-')
-      + (noTr > 0 ? ` <span class="status-badge status-no_translation" title="纯数字/编号等无需翻译条目">无需翻译 ${noTr}</span>` : '')
+      + (noTr > 0 ? ` <span class="status-badge status-no_translation" title="纯数字/纯代码/命令词等规则跳过条目">无需翻译 ${noTr}</span>` : '')
+      + (gateFailed > 0 ? ` <span class="status-badge status-gate_failed" title="门禁未过、已回落原文的条目，可在检查翻译管理处置">门禁未过 ${gateFailed}</span>` : '')
       + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
       + (rtTotal > 0 ? ` <span class="status-badge status-needs_retranslate" title="需重译 ${rtTodo}，已重译 ${rtDone}/${rtTotal}">重译 ${rtDone}/${rtTotal}</span>` : '')
       + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数（并行 ${esc(t.inFlight)}/${esc(t.cap)}）与各节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '节点：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');

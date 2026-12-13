@@ -7,6 +7,9 @@
 | 正常文本 | 默认 | 直接翻译 |
 | 占位符丰富 | 正则 `{x}`/`%s`/`%d`/`\n`/HTML | 遮罩 → 翻译 → 还原；校验占位符完整 |
 | 代码片段 | 含 `var`/`;`/`{}` 等 | kind=code，可跳过或专用节点 |
+| 变量引用 | `$gameXxx.value`、`248 \|\| $gameMap.mapId` 等纯 $ 表达式 | 跳过（reason=code） |
+| ID token | `EV001`、`fog4`、`item_001` 等编号标识 | 跳过（reason=id） |
+| 数字元组 | `65,145,65,0.75`、`2, 2` 等坐标串 | 跳过（reason=numeric） |
 | 短词条 (<30 字符) | 长度 | 多次翻译确认（顺序多次翻译 + 结果比对/确认），不并行 |
 | 长文本 | 长度 | 分句/分段，respect maxChars |
 | 成人/敏感 | 关键词分类器 | 路由到 adult-capable 节点 |
@@ -35,6 +38,18 @@
 
 - 翻译后比对占位符集合；缺失/多余 → QA 失败 → 自动修复或重翻。
 - **遮罩严格校验**：Keep-English token（`XNAME{n}X`）必须完整往返；位置式修复禁止；标记不匹配 → QA 失败 → 重翻。
+
+## 跳过翻译的文本规则（注册表）
+
+规则集中在 `src/domain/text/rules.ts` 注册表，单项谓词在 `src/domain/text/special.ts`，顺序即优先级。命中 skip 规则的条目导入时落 `ledger.state='no_translation'`（`state_reason` 取规则原因）；存量 pending 条目在队列领取时同样被过滤（`src/application/queue/queue-service.ts`），不会发往翻译节点（状态不变，重新导入才落终态）。
+
+| 规则 id | reason | 谓词 | 命中口径（保守） |
+|---|---|---|---|
+| `numeric` | numeric | `isNoTranslationText` | 纯整数/小数/千分位/百分比/编号串/日期/数字元组（多段逗号数字组，含坐标串形态）；含字母、货币符号前缀不命中 |
+| `pure-code` | code | `isPureCodeText` | 围栏块、代码关键字+代码标点、控制语句、箭头、短赋值式、cmdlet 形式（大写 Verb-Noun+`-参数`，如 `Add-Type -TypeDefinition @`）、命令参数串（单词+逗号数字参数列，如 `box,48,48,0,0`）等；正常句不命中 |
+| `dollar-ref` | code | `isVariableRefText` | 纯 `$ident(.ident/[index])*` 变量链，或仅由 $链+数字+比较/逻辑运算符组成的表达式；正文提及 $ 变量不命中 |
+| `id-token` | id | `isIdTokenText` | 无空白整串：字母+≥2位数字（EV001）、小写词+1位数字（fog4）、数字+字母（1080p）、带数字蛇形（item_001）、无数字小写蛇形键名（≥2 下划线，`welcome_to_adorevia`；单下划线如 `use_item` 不命中）、长字母数字交错 token（≥16 位且字母数字切换 ≥2 次）；专名/普通词/R2D2 类短交错名、全大写词组+数字的显示标签（`MOUSE ICON 48`，同形 `LEVEL 5` 应译）不命中 |
+| `pascal-command` | command | `isPascalCaseCommand` | 无空白大驼峰指令（GoTo、PlaySE）；普通单词 Hello 不命中 |
 
 ## 限制与约束
 - 编码检测仅 UTF-8 + NFC；不支持 GBK/Shift-JIS/BOM 解码。

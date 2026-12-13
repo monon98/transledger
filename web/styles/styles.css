@@ -26,7 +26,8 @@ body { font-family: system-ui, sans-serif; margin: 0; background: #f5f7fa; color
 .progress-bar.done{background:#16a34a;}
 .status-badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;background:#e5e7eb;color:#374151;white-space:nowrap;}
 .status-no_translation{background:#fef3c7;color:#92400e;}
-.status-untranslatable{background:#fee2e2;color:#7f1d1d;}
+.status-gate_failed{background:#fee2e2;color:#7f1d1d;}
+.status-kept_original{background:#e0e7ff;color:#3730a3;}
 .status-failed{background:#fee2e2;color:#991b1b;}
 .status-translated,.status-done{background:#dcfce7;color:#166534;}
 .status-needs_retranslate{background:#ffedd5;color:#9a3412;}

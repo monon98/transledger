@@ -1,5 +1,7 @@
 # 13 · 测试用例设计
 
+> 现行结构（2026-12-13）：全量 37 个测试文件、386 条用例（`pnpm test`，含覆盖率门槛）。目录：`tests/unit/`（domain 纯逻辑：text 规则、resolve-entry-state、send-text 等）、`tests/integration/http/`（Fastify 路由集成：task-import、zip-import、ledger-validate、smoke-routes 等）、`tests/integration/storage/`（迁移/backfill）、`tests/integration/translation/`（结构耗尽等翻译结算）。`pnpm lint` 含 eslint + 三套 tsc（main/test/web）。下文为早期测试设计稿，类名（PipelineOrchestrator 等）为规划态，以现行代码与测试目录为准。
+
 ## 单元测试（Domain）
 
 - `classifyEntry`：短/长/代码/占位符/术语/数字分类正确。
@@ -37,7 +39,7 @@
 
 
 ## 限制与约束
-- 无 E2E/API 测试目录与用例；节点验证为手工报告（`tests/results/verification-*.md`）。
+- 无独立 E2E 测试目录；API/集成测试在 `tests/integration/`（见文首现行结构）；节点验证为手工报告（`tests/results/verification-*.md`）。
 - `promoteTerm`/跨任务提升未实现，对应测试不适用。
 
 - SQLite 写入吞吐（批大小 vs fsync）。

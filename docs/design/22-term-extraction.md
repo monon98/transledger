@@ -6,12 +6,24 @@
 
 ## 触发条件
 
-术语抽取在 `POST /tasks` 创建任务时触发，满足以下条件：
+术语抽取在任务导入（`POST /tasks`、`POST /tasks/import-zip`）时触发，满足以下条件：
 
-- `skipTermAnalysis !== true`
-- 并非所有条目都已含译文（`!entries.every(e => e.target)`）
+- 本次工作集非空（`work.length > 0`）
+- `skipTermAnalysis !== true`（显式跳过）
+- 并非所有条目都已含译文（`!work.every(e => e.target)`，全部已译时提取无意义）
 
-若任一条件不满足，跳过术语抽取。
+若任一条件不满足，跳过术语抽取（`termSkipped=true`，checkpoint 记录 reason：explicit/empty/all-target）。
+
+### 基任务继承与补充（增量场景）
+
+基于已有任务创建（`baseTaskId`）时分两步走，见 `src/application/task/task-import-service.ts`：
+
+1. **继承**：`hasBaseTask && !forceReanalyzeTerms` 时，先 `INSERT OR IGNORE` 复制基任务术语行（含全局派生行）到新任务。
+2. **补充提取**：继承基础上且未显式跳过、非全部已译时，再对本次文本补跑一轮术语抽取（新文本可能带来基任务没有的术语），`termCount` 按任务实际术语行总数汇报。
+
+`forceReanalyzeTerms=true`（或字符串 `'true'`）时**不继承、只重新分析**——前端在带 rvpacker 模板继承创建时自动发送该标志（模板格式转换后旧术语可能不再适用）。显式跳过/全部已译时只继承不提取。
+
+术语阶段独立 try/catch：提取或继承失败只记录并广播 `task-term-error`，不拖垮整个导入；导入中止信号（任务被删）向上穿透。
 
 ## 完整流程
 
@@ -120,7 +132,8 @@ flowchart TB
 
 - `entries: { idx, source, target? }[]` — 待翻译条目列表
 - `skipTermAnalysis: boolean` — 是否跳过术语分析
-- `baseTaskId?: string` — 基础任务 ID（增量场景）
+- `baseTaskId?: string` — 基础任务 ID（增量场景；触发术语继承）
+- `forceReanalyzeTerms?: boolean | string` — 强制重分析术语不继承基任务术语行（`true`/`'true'` 生效）
 
 ### 处理步骤
 
@@ -128,7 +141,11 @@ flowchart TB
 
 ```typescript
 const entries = rawEntries.filter(e => e.source?.trim().length > 0);
-const skipTerm = body?.skipTermAnalysis === true || entries.every(e => !!e?.target);
+const hasBaseTask = !!body?.baseTaskId && taskExists(String(body.baseTaskId));
+const forceReanalyzeTerms = body?.forceReanalyzeTerms === true || body?.forceReanalyzeTerms === 'true';
+const inheritTerms = hasBaseTask && !forceReanalyzeTerms;
+const runExtraction = work.length > 0 && body?.skipTermAnalysis !== true && !work.every(e => !!e.target);
+// inheritTerms 时先复制基任务术语行；runExtraction 时再补跑提取（继承+补充），termCount 按实际行数汇报
 ```
 
 #### Step 2: 候选提取 (`extractCandidateTerms`)

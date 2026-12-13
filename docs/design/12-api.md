@@ -10,8 +10,9 @@
 
 ## 任务
 - `GET /tasks`：任务列表（支持 `?excludePendingDelete=true`）
-- `POST /tasks`：创建任务（body: profile, entries, skipTermAnalysis, name?, fileName? 等；name 未提供时默认 `{fileName}-{serializedTime}`）
-- `GET /tasks/:id/export`：导出任务
+- `POST /tasks`：创建任务（body: profile, entries, skipTermAnalysis, baseTaskId?, forceReanalyzeTerms?, name?, fileName? 等；name 未提供时默认 `{fileName}-{serializedTime}`。`baseTaskId` 触发术语继承+补充/翻译复用；`forceReanalyzeTerms=true` 时不继承术语只重新分析）
+- `POST /tasks/import-zip`：zip 一层导入（multipart：file + profile/name/skipTermAnalysis/baseTaskId/forceReanalyzeTerms 字段，字段与文件顺序无关；单 zip ≤100MB、单文件 ≤50MB，见 [29](29-zip-import-export.md)）
+- `GET /tasks/:id/export`：导出任务（`?format=zip` 按原压缩包结构导出；`?format=txt`/`?format=json` 等单文件导出）
 - `GET /tasks/:id/progress`：进度
 - `POST /tasks/:id/run`：运行任务
 - `POST /tasks/:id/pause|resume|cancel`：状态控制

@@ -68,14 +68,14 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     validateBtn.disabled = !tid;
     validateBtn.onclick = async () => {
       if (!tid) return;
-      if (!confirm('将对当前任务全部已翻译条目跑一遍全量校验（未过术语/质量门禁的置为需重译）？')) return;
+      if (!confirm('将对当前任务全部已翻译条目跑一遍全量校验（未过术语/质量门禁的置为需重译）；同时复核释放误保留原文/门禁未过/误跳过条目？')) return;
       validateBtn.disabled = true;
       try {
         const res = await api('/ledger/validate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid }) });
         if (res && res.error) { showToast('全量校验失败：' + res.error, 'error'); }
         else {
           const br = (res && res.byReason) || {};
-          showToast('校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）', 'ok');
+          showToast('校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）；复核释放保留原文 ' + ((res && res.releasedKept) ?? 0) + ' 条、门禁未过 ' + ((res && res.releasedGate) ?? 0) + ' 条、无需翻译 ' + ((res && res.releasedNoTranslation) ?? 0) + ' 条', 'ok');
         }
       } catch { showToast('全量校验失败', 'error'); }
       ctx.loadReview(); ctx.loadRetranslate();
@@ -129,7 +129,9 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     const tr = document.createElement('tr');
     const st = reviewStatusOf(r);
     const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
-    const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : reviewStatusZh(st);
+    const nrReasonMap: Record<string, string> = { manual: '手动标记', qa: '校验未过', term: '术语不符', 'term+qa': '术语+校验' };
+    const nrReason = st === 'needs_retranslate' ? (nrReasonMap[String(r.state_reason || '')] || '') : '';
+    const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : nrReason ? `${reviewStatusZh(st)}（${nrReason}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translation' && st !== 'untranslated';
     tr.innerHTML = `<td>${esc(r.idx)}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.source || '-')}</td><td style="max-width:200px;white-space:pre-wrap;">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
       <td>
@@ -144,10 +146,10 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
   pager('reviewPager', filtered.length, pg, (p: number) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
   const summary = document.getElementById('reviewSummary')!;
   if (summary) {
-    const counts: Record<string, number> = { untranslated:0, translated:0, needs_retranslate:0, retranslated:0, no_translation:0, untranslatable:0, failed:0 };
+    const counts: Record<string, number> = { untranslated:0, translated:0, needs_retranslate:0, retranslated:0, no_translation:0, kept_original:0, gate_failed:0, failed:0 };
     (Array.isArray(rows) ? rows : []).forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
     const parts = [
-      ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','已重译'],['untranslatable','不可翻译'],['failed','翻译失败']
+      ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','已重译'],['kept_original','保留原文'],['gate_failed','门禁未过'],['failed','翻译失败']
     ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
     const shown = parts.filter(p => p.n > 0 || p.k === 'no_translation');
     summary.textContent = `共 ${(Array.isArray(rows)?rows.length:0)} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');

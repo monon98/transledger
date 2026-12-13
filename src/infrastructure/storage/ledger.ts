@@ -47,9 +47,9 @@ export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
  */
 /**
  * 延迟决策记录（t8c/g）：结构失败先在批内换节点重试（全部节点耗尽才
- * untranslatable/structure），不首败即终态——不同节点结构保真度差异大；
+ * gate_failed/structure），不首败即终态——不同节点结构保真度差异大；
  * 混合批中单条结构失败（同节点其余条目通过）不为它重译整批，按 t8d 门禁
- * 失败直接 untranslatable/gate，靠手动重译（mark needs_retranslate 且避开
+ * 失败直接 gate_failed/gate，靠手动重译（mark needs_retranslate 且避开
  * 上次节点）恢复。entry_versions 无 source_hash 列，按
  * (task,idx,source_hash) 的版本级去重需 v3 迁移，暂缓——现行采纳时只保留
  * 最新版本（run-translation 采纳逻辑）兜底，译文与最新版本相同则不重复入册。
@@ -72,25 +72,25 @@ export function resolveEntryState(
 ): { state: EntryState; stateReason?: string; requeue?: boolean } {
   const priorState = prior ?? 'untranslated';
 
-  // 0. 批量运输/节点错误：不写 failed/untranslatable，整条回队列等待换节点/代理重试
+  // 0. 批量运输/节点错误：不写 failed/gate_failed，整条回队列等待换节点/代理重试
   if (outcome.transportFailed) {
     return { state: priorState, requeue: true };
   }
 
   // 1. 保留原文自动判定命中（keep 术语版本核对保留，适用时才命中）
   if (outcome.keepOriginalHit) {
-    return { state: 'untranslatable', stateReason: 'keep_original' };
+    return { state: 'kept_original', stateReason: 'keep_original' };
   }
 
   // 2. 结构检查未过且全部节点耗尽（批内已逐节点重试过）
   if (outcome.ok && outcome.qaStructureFailed && outcome.qaStructureExhausted) {
-    return { state: 'untranslatable', stateReason: 'structure' };
+    return { state: 'gate_failed', stateReason: 'structure' };
   }
 
   // 3. 节点 ok 但术语/QA 门禁未过（含空译文必失败、混合批中单条结构失败）：
-  //    结算 untranslatable（target=源文由调用方写入），支持手动重译恢复
+  //    结算 gate_failed（target=源文由调用方写入），支持手动重译恢复
   if (outcome.ok && (!outcome.termGateOk || outcome.qaSemanticFailed || outcome.qaStructureFailed)) {
-    return { state: 'untranslatable', stateReason: 'gate' };
+    return { state: 'gate_failed', stateReason: 'gate' };
   }
 
   // 4. 成功且可采纳（重译采纳 -> retranslated 标记）

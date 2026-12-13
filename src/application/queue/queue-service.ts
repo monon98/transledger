@@ -62,18 +62,33 @@ export function createQueueService(db: DatabaseSync): QueueService {
       // 处理特殊状态的 target
       if (resolved.state === 'no_translation') {
         targetToSave = r.source?.trim() ?? '';
-      } else if (resolved.state === 'untranslatable') {
+      } else if (resolved.state === 'kept_original' || resolved.state === 'gate_failed') {
         targetToSave = r.source ?? '';
       } else if (resolved.state === 'failed') {
         // failed 保留旧 target（如有），不导出
       }
       
+      // 写入 ledger 前捕获旧译文（保留原文留痕用）
+      let priorKeptTarget = '';
+      try { const oldRow = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (oldRow?.target && String(oldRow.target) !== String(r.source ?? '')) priorKeptTarget = String(oldRow.target); } catch {}
+
       // 写入 ledger
       appendLedger(db, {
         taskId, idx: c.idx, sourceHash: c.sourceHash, source: r.source, target: targetToSave,
         channel: r.channel, nodeId: r.nodeId, attempts: r.attempts,
         error: r.error, durationMs: r.durationMs, state: resolved.state, stateReason: resolved.stateReason,
       });
+
+      // 保留原文版本留痕：不删版本行，仅取消选中；无版本行但有真实旧译文时留痕为未选中版本
+      if (resolved.state === 'kept_original') {
+        try {
+          db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(taskId, c.idx);
+          const latestVer = db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(taskId, c.idx) as { target?: string } | undefined;
+          if (!latestVer && priorKeptTarget) {
+            db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(taskId, c.idx, priorKeptTarget, r.nodeId ? String(r.nodeId) : 'manual', 0, Date.now() - 1000);
+          }
+        } catch {}
+      }
       
       // 根据新 state 处理队列行
       if (resolved.state === 'untranslated' || resolved.state === 'needs_retranslate') {

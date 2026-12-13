@@ -37,7 +37,8 @@ function statusZh(s: unknown) {
     needs_retranslate: '需重译',
     retranslated: '已重译',
     no_translation: '无需翻译',
-    untranslatable: '不可翻译',
+    kept_original: '保留原文',
+    gate_failed: '门禁未过',
   };
   return (m as Record<string, string>)[String(s)] || s;
 }
@@ -68,12 +69,12 @@ function failureTypeZh(err: unknown) {
 
 /**
  * 审校页显示状态直读 ledger.state（后端唯一状态来源，前端不再推导）。
- * state 枚举: untranslated | translated | needs_retranslate | retranslated | no_translation | untranslatable | failed
+ * state 枚举: untranslated | translated | needs_retranslate | retranslated | no_translation | kept_original | gate_failed | failed
  * 缺失/非法 state 按未翻译兜底展示（迁移后不应发生）。
  */
 function reviewStatusOf(r: Record<string, unknown>) {
   const state = String(r.state || '').toLowerCase();
-  const valid = ['untranslated', 'translated', 'needs_retranslate', 'retranslated', 'no_translation', 'untranslatable', 'failed'];
+  const valid = ['untranslated', 'translated', 'needs_retranslate', 'retranslated', 'no_translation', 'kept_original', 'gate_failed', 'failed'];
   return valid.includes(state) ? state : 'untranslated';
 }
 
@@ -85,7 +86,8 @@ function reviewStatusZh(status: unknown) {
     failed: '翻译失败',
     translated: '翻译完成',
     no_translation: '无需翻译',
-    untranslatable: '不可翻译',
+    kept_original: '保留原文',
+    gate_failed: '门禁未过',
   };
   return (m as Record<string, string>)[String(status)] || status;
 }

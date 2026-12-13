@@ -45,6 +45,7 @@ IncrementalMatcher
 
 ### 限制
 - 增量匹配仅 hash，不支持 ID/模糊匹配。
+- 格式校验（kind）：复用候选还须通过格式 kind 匹配（防 JSON 结构译文误用到 txt 等异格式同文条目）；但基任务格式**未知时通配放行**——存量任务没有 `manifest.json`（无格式记录）时 `baseKinds` 为空，source_hash 精确命中已证明同一原文，不得默认仅放行 json 类（历史上该默认导致 txt 基任务复用命中被全过滤）。通配放行时导入日志记 `base task format unknown, allowing hash-exact reuse`。
 - `changed` 不保留旧目标引用（旧文档描述有误）。
 - 增量预览端点 `incremental/preview` **未实现**；当前无对应路由。
 

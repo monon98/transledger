@@ -68,7 +68,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const map: Record<string, string> = {};
       for (const r of rows) {
         if (!r.source || !r.target || r.state === 'untranslated' || r.state === 'failed') continue;
-        // no_translation 和 untranslatable 也导出（target=原文）
+        // no_translation、kept_original、gate_failed 也导出（target=原文）
         map[String(r.source)] = String(r.target);
       }
       return map;

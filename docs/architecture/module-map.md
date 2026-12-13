@@ -9,7 +9,7 @@
 |---|---|---|---|
 | HTTP 装配 | `src/presentation/http/server-app.ts` | `buildServer`：Fastify 实例、插件、路由注册、WS 挂载 | [design/12-api.md](../design/12-api.md) |
 | 任务路由 | `src/presentation/http/routes/tasks-routes.ts` | 任务 CRUD、进度、版本、重译、暂停/继续/取消（模板循环） | [design/12-api.md](../design/12-api.md)、[product/07-incremental-tasks.md](../product/07-incremental-tasks.md) |
-| 任务导入路由 | `src/presentation/http/routes/task-import-routes.ts` | 文件导入、术语抽取触发 | [design/22-term-extraction.md](../design/22-term-extraction.md) |
+| 任务导入路由 | `src/presentation/http/routes/task-import-routes.ts` | 文件导入、zip 一层导入、术语抽取触发 | [design/22-term-extraction.md](../design/22-term-extraction.md)、[design/29-zip-import-export.md](../design/29-zip-import-export.md) |
 | 术语路由 | `src/presentation/http/routes/glossary-routes.ts` | 术语表查询/删除、受影响条目重译（经 factory 取节点） | [design/08-glossary.md](../design/08-glossary.md) |
 | 账本路由 | `src/presentation/http/routes/ledger-routes.ts` | 条目查询、候选翻译（经 factory 取节点子集） | [design/12-api.md](../design/12-api.md) |
 | 节点路由 | `src/presentation/http/routes/nodes-routes.ts` | 节点列表与管理（04 号设计） | [design/04-node-management.md](../design/04-node-management.md) |

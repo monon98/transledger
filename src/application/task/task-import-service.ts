@@ -269,10 +269,11 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
             if (tpl.format === 'txt' || tpl.format === 'rvpacker-txt') baseKinds.add(tpl.separator === '|||' ? 'txt-pipe' : tpl.separator === '\t' ? 'txt-tab' : 'txt-sep');
           } catch {}
         }
-        if (baseKinds.size === 0) { baseKinds.add('json-array'); baseKinds.add('json-map'); }
       }
       // 相同格式才继承：json-array/json-map 互认；其余须精确同 kind。不同格式统一不保留继承译文（走待译）。
-      const kindsMatch = (k?: string): boolean => !!k && (baseKinds.has(k) || (k.startsWith('json-') && (baseKinds.has('json-array') || baseKinds.has('json-map'))));
+      // 基任务格式未知（存量任务无 manifest 也无 rvpacker sidecar）时通配放行：增量匹配已按
+      // source_hash 精确命中，哈希相等即同一原文；旧行为「未知默认仅 json」会让 txt 基任务复用全灭。
+      const kindsMatch = (k?: string): boolean => baseKinds.size === 0 || (!!k && (baseKinds.has(k) || (k.startsWith('json-') && (baseKinds.has('json-array') || baseKinds.has('json-map')))));
       if (baseTaskId && work.length) {
         try {
           const oldRows = importDb.prepare('SELECT idx, source_hash, target, state, state_reason, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as IncrementalOldRow[];
@@ -283,6 +284,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           for (const r of oldRows) { const h = String(r.source_hash ?? ''); if (!oldByHash.has(h)) oldByHash.set(h, r); }
           reusedRows = res.reused.map((r) => { const o = oldByHash.get(r.sourceHash); const rawPrior = o?.state != null ? String(o.state) : 'translated'; const priorState = (rawPrior === 'failed' || rawPrior === 'untranslated') ? 'untranslated' : rawPrior; const priorReason = priorState === 'untranslated' ? null : (o?.state_reason != null ? String(o.state_reason) : null); return { idx: r.idx, sourceHash: r.sourceHash, ...(priorState === 'untranslated' ? {} : (r.target ? { target: String(r.target) } : {})), state: priorState, ...(priorReason != null ? { stateReason: priorReason } : {}), nodeId: o?.node_id != null ? String(o.node_id) : null, attempts: Number(o?.attempts ?? 0), durationMs: Number(o?.duration_ms ?? 0), ...(o?.idx != null ? { baseIdx: Number(o.idx) } : {}) }; });
           reusedRows = reusedRows.filter((r) => kindsMatch(entryKindByIdx.get(r.idx)));
+          if (baseKinds.size === 0 && reusedRows.length > 0) log.info({ taskId: id, baseTaskId: String(baseTaskId), reused: reusedRows.length }, 'base task format unknown, allowing hash-exact reuse');
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
         } catch (e) {

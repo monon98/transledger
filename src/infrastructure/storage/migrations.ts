@@ -201,6 +201,15 @@ export const MIGRATIONS: Migration[] = [
       try { db.exec(`DROP INDEX IF EXISTS idx_ledger_retranslate`); } catch {}
     },
   },
+  {
+    version: 3,
+    up: (db) => {
+      // v3 状态拆分：过载的 untranslatable 按 state_reason 拆为 kept_original（保留原文）与 gate_failed（门禁未过）
+      const run = (sql: string) => { try { db.exec(sql); } catch {} };
+      run("UPDATE ledger SET state='gate_failed' WHERE state='untranslatable' AND COALESCE(state_reason,'') <> 'keep_original'");
+      run("UPDATE ledger SET state='kept_original' WHERE state='untranslatable'");
+    },
+  },
 ];
 
 function tableExists(db: DatabaseSync, table: string): boolean {
@@ -390,7 +399,7 @@ export function backfillLedgerState(db: DatabaseSync, opts?: { dryRun?: boolean 
     let rule = 9;
     if (String(r.channel ?? '') === 'no-translation') {
       if (isNoTranslationText(String(r.source ?? ''))) { state = 'no_translation'; reason = 'numeric'; rule = 1; }
-      else { state = 'untranslatable'; reason = 'keep_original'; rule = 2; }
+      else { state = 'kept_original'; reason = 'keep_original'; rule = 2; }
     } else if (Number(r.retranslated ?? 0) === 1 && Number(r.retranslate ?? 0) === 0 && Number(r.ok ?? 0) === 1 && nonEmpty(target)) {
       state = 'retranslated'; rule = 3;
     } else if (Number(r.retranslate ?? 0) === 1 && Number(r.retranslated ?? 0) === 0) {
@@ -413,7 +422,7 @@ export function backfillLedgerState(db: DatabaseSync, opts?: { dryRun?: boolean 
     let finalChannel: unknown = r.channel ?? null;
     if (finalChannel === 'pending') { finalChannel = null; report.channelPendingCleared++; }
     let finalError: unknown = r.error ?? null;
-    if (state !== 'failed' && state !== 'untranslatable' && finalError != null) { finalError = null; report.errorCleared++; }
+    if (state !== 'failed' && state !== 'kept_original' && finalError != null) { finalError = null; report.errorCleared++; }
     planned.push({ taskId, idx, state, reason, target: toSql(finalTarget), channel: toSql(finalChannel), error: toSql(finalError) });
   }
 

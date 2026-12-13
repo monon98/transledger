@@ -5,13 +5,14 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
-import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
-import { deleteEntryVersion, insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
+import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { deleteQueueEntry, insertQueuePending } from '../../../infrastructure/storage/repositories/queue.js';
+import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import { ENTRY_STATES, GlossaryRowSchema } from '../../../domain/translation/api-schemas.js';
-import { checkTermGate, type TermEntry } from '../../../application/term/term-service.js';
+import { classifyEntryText } from '../../../domain/text/rules.js';
+import { checkTermGate, containsKeepTerm, type TermEntry } from '../../../application/term/term-service.js';
 import { structureChecks, semanticChecks } from '../../../application/quality/qa-gate.js';
 
 export interface LedgerRouteDeps {
@@ -48,9 +49,16 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         if (!taskId || !Number.isFinite(idx)) continue;
         const row = getLedgerSource(db, taskId, idx);
         if (!row) continue;
+        const priorRow = getLedgerState(db, taskId, idx);
+        const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
+        const hasHistory = hasEntryVersions(db, taskId, idx);
         keepOriginalLedgerEntry(db, taskId, idx);
         try { deleteQueueEntry(db, taskId, idx); } catch {}
-        try { deleteEntryVersion(db, taskId, idx); } catch {}
+        // 版本留痕：不再删版本行，仅取消选中；无版本行但有真实旧译文时留痕为未选中历史版本
+        try { clearSelectedByIdx(db, taskId, idx); } catch {}
+        if (!hasHistory && priorTarget && priorTarget !== String(row.source ?? '')) {
+          try { insertEntryVersion(db, { taskId, idx, target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+        }
         affected++;
       }
       return { ok: true, affected };
@@ -69,12 +77,39 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
       const rows = listLedgerEntriesByTask(db, taskId);
       let checked = 0; let passed = 0; let skipped = 0;
+      let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
+      const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
       const byReason = { term: 0, qa: 0, term_qa: 0 };
       for (const row of rows) {
         const idx = Number(row.idx);
         const state = String(row.state ?? '');
-        if ((state !== 'translated' && state !== 'retranslated') || !Number.isFinite(idx)) { skipped++; continue; }
+        if (!Number.isFinite(idx)) { skipped++; continue; }
         const source = String(row.source ?? '');
+        // 复核释放一：自动判定的 kept_original 源文不再命中当前 keep 术语 → 置需重译（reason=revalidate），
+        // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可手动置重译）
+        if (state === 'kept_original') {
+          if (String(row.state_reason ?? '') === 'manual_keep' || keepTerms.some((t) => containsKeepTerm(source, t))) { skipped++; continue; }
+          if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedKept++;
+          else skipped++;
+          continue;
+        }
+        // 复核释放二：gate_failed 统一置需重译（reason=revalidate），由重译运行重新过门禁；不再永久卡终态
+        if (state === 'gate_failed') {
+          if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedGate++;
+          else skipped++;
+          continue;
+        }
+        // 复核释放三：no_translation 按当前跳过规则重判，不再命中 → 转待译并入队；仍命中则保持跳过
+        if (state === 'no_translation') {
+          if (!source.trim() || classifyEntryText(source).skipReason !== null) { skipped++; continue; }
+          try {
+            resetLedgerTargetForRetry(db, taskId, idx);
+            insertQueuePending(db, { taskId, idx, sourceHash: String(row.source_hash ?? ''), preferredNode: null, priority: 0 });
+            releasedNoTranslation++;
+          } catch { skipped++; }
+          continue;
+        }
+        if (state !== 'translated' && state !== 'retranslated') { skipped++; continue; }
         if (!source.trim()) { skipped++; continue; }
         const target = String(row.target ?? '');
         checked++;
@@ -88,7 +123,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
           else byReason.term_qa++;
         }
       }
-      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, skipped };
+      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, skipped };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
@@ -104,12 +139,18 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown } | null;
     try {
       if (body?.keepOriginal) {
-        // 保持原文：target=原文、state=untranslatable、state_reason=keep_original，清重译标记并删除队列行（不再送翻译节点）
+        // 保持原文：target=原文、state=kept_original、state_reason=manual_keep（手动分源），删除队列行（不再送翻译节点）；版本行保留仅取消选中，无历史时留痕旧译文
         const row = getLedgerSource(storage.db, taskId, Number(idx));
         if (!row) return { error: 'entry not found' };
+        const priorRow = getLedgerState(storage.db, taskId, Number(idx));
+        const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
+        const hasHistory = hasEntryVersions(storage.db, taskId, Number(idx));
         keepOriginalLedgerEntry(storage.db, taskId, Number(idx));
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
-        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
+        try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
+        if (!hasHistory && priorTarget && priorTarget !== String(row.source ?? '')) {
+          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+        }
         return { ok: true, keepOriginal: true };
       }
       if (body?.retranslate) {
@@ -166,9 +207,13 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       const priorIsRealTranslation = !!priorTarget && priorTarget !== text && priorTarget !== String(row.source ?? '');
 
       if (isOriginal) {
-        applyLedgerTranslation(storage.db, taskId, Number(idx), String(row.source ?? ''), nodeId ?? 'manual', 'untranslatable', 'keep_original');
+        applyLedgerTranslation(storage.db, taskId, Number(idx), String(row.source ?? ''), nodeId ?? 'manual', 'kept_original', 'manual_keep');
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
-        try { deleteEntryVersion(storage.db, taskId, Number(idx)); } catch {}
+        // 版本留痕：保留历史版本仅取消选中；无版本行但有真实旧译文时先留痕为未选中版本（不再删版本行）
+        try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
+        if (!hasHistory && priorIsRealTranslation) {
+          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+        }
       } else {
         applyLedgerTranslation(storage.db, taskId, Number(idx), text, nodeId ?? 'manual', (isRetranslation || hasHistory) ? 'retranslated' : 'translated', null);
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}

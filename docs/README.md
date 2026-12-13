@@ -47,6 +47,10 @@
 - [23 · 翻译失败处理与代理池/订阅链接增强设计](design/23-translation-failure-proxy-subscription.md)
 - [24 · 翻译系统 v2：节点排序、产物管理、日志分批、代理池 UI 与自动重译条件改进](design/24-ui-proxy-artifacts-v2.md)
 - [25 UI placement status v3](design/25-ui-placement-status-v3.md)
+- [26 · 词条状态模型](design/26-entry-state-model.md)
+- [27 · 批分隔符与 hash 转义](design/27-batch-separator-and-hash-escape.md)
+- [28 · txt 格式层](design/28-txt-format-layer.md)
+- [29 · zip 导入与往返导出](design/29-zip-import-export.md)
 
 ### 实施层（`implementation/`）
 

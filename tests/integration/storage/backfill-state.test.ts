@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backfillLedgerState } from '../../../src/infrastructure/storage/migrations.js';
+import { backfillLedgerState, MIGRATIONS } from '../../../src/infrastructure/storage/migrations.js';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 
 /** 旧形状 fixture 库（v2 迁移后、回填前）：ledger 带旧列，state 全为默认 untranslated。 */
@@ -78,7 +78,7 @@ describe('backfillLedgerState (§5 fixture)', () => {
     expect(report.skipped).toBe(false);
     expect(report.ruleCounts).toEqual({ '1': 1, '2': 1, '3': 1, '4': 2, '5': 1, '6': 2, '7': 2, '8': 1, '9': 2 });
     expect(report.finalStates).toEqual({
-      no_translation: 1, untranslatable: 1, retranslated: 1,
+      no_translation: 1, kept_original: 1, retranslated: 1,
       needs_retranslate: 3, failed: 2, translated: 3, untranslated: 2,
     });
     expect(report.targetBackfilled).toBe(1);
@@ -91,7 +91,7 @@ describe('backfillLedgerState (§5 fixture)', () => {
 
     const byIdx = ledgerByIdx(db);
     expect(byIdx.get(1)).toMatchObject({ state: 'no_translation', state_reason: 'numeric' });
-    expect(byIdx.get(2)).toMatchObject({ state: 'untranslatable', state_reason: 'keep_original' });
+    expect(byIdx.get(2)).toMatchObject({ state: 'kept_original', state_reason: 'keep_original' });
     expect(byIdx.get(3)).toMatchObject({ state: 'retranslated', state_reason: null });
     expect(byIdx.get(4)).toMatchObject({ state: 'needs_retranslate', state_reason: 'glossary' });
     expect(byIdx.get(5)).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual' });
@@ -128,6 +128,30 @@ describe('backfillLedgerState (§5 fixture)', () => {
     expect(again.finalStates).toEqual(dry.finalStates);
     // 幂等语义：已回填行跳过、state 分布不变；第二跑仅规则9 行（untranslated）重算
     expect(again.ruleCounts).toEqual({ '9': 2 });
+    db.close();
+  });
+
+  it('v3 迁移按 state_reason 拆分 untranslatable 为 kept_original/gate_failed', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`CREATE TABLE ledger (task_id TEXT NOT NULL, idx INTEGER NOT NULL, source_hash TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'untranslated', state_reason TEXT, created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (task_id, idx))`);
+    const ins = db.prepare("INSERT INTO ledger (task_id, idx, state, state_reason) VALUES ('T', ?, 'untranslatable', ?)");
+    ins.run(0, 'keep_original');
+    ins.run(1, 'gate');
+    ins.run(2, 'structure');
+    ins.run(3, null);
+    const v3 = MIGRATIONS.find((m) => m.version === 3);
+    expect(v3).toBeTruthy();
+    v3?.up(db);
+    const rows = db.prepare("SELECT idx, state FROM ledger WHERE task_id='T' ORDER BY idx").all() as Array<{ idx: number; state: string }>;
+    expect(rows).toEqual([
+      { idx: 0, state: 'kept_original' },
+      { idx: 1, state: 'gate_failed' },
+      { idx: 2, state: 'gate_failed' },
+      { idx: 3, state: 'gate_failed' },
+    ]);
+    // 幂等：重复执行不报错、不变
+    v3?.up(db);
+    expect((db.prepare("SELECT COUNT(*) c FROM ledger WHERE state='untranslatable'").get() as { c: number }).c).toBe(0);
     db.close();
   });
 

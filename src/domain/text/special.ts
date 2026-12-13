@@ -31,6 +31,8 @@ export function normalizeText(text: string): string {
  *  - 控制语句 if(/for(/while(
  *  - 箭头函数/映射符号 =>
  *  - 赋值式 `ident = ...` 且词元数 ≤ 6
+ *  - cmdlet 形式（大写 Verb-Noun + 空格 + -参数）：Add-Type -TypeDefinition @
+ *  - 命令参数串（单个单词 + 逗号分隔的数字参数列）：box,48,48,0,0
  *  - 含花括号/分号、词元 ≤ 3、无 ≥3 个小写词、不以句终标点收尾的短串
  *
  * 不命中示例：含关键字的正常句（"return the sword" 无代码标点）、
@@ -47,6 +49,10 @@ export function isPureCodeText(text: string): boolean {
   if (/^(?:function|const|let|var|class|interface|import|export|return)\b/.test(t) && /[{}();=]/.test(t)) return true;
   if (/\b(?:if|for|while)\s*\(/.test(t)) return true;
   if (t.includes('=>')) return true;
+  // cmdlet 形式（PowerShell Verb-Noun + -参数）：Add-Type -TypeDefinition @
+  if (/^[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\s+-\w+/.test(t)) return true;
+  // 命令参数串（单词 + 逗号分隔数字参数）：box,48,48,0,0
+  if (/^[A-Za-z_][\w.]*\s*(?:,\s*[+-]?\d+(?:\.\d+)?)+$/.test(t)) return true;
   if (/\b[A-Za-z_][\w.]*\s*=[^=]/.test(t) && wordTokens.length <= 6) return true;
   if (/[{};]/.test(t) && wordTokens.length <= 3 && lowerWords.length < 3 && !/[.!?]\s*$/.test(t)) return true;
   return false;
@@ -92,14 +98,15 @@ export function normalizeNumericWidth(text: string): string {
  *  - 百分比：50%、12.5%、12.5 %、-1,234.5%
  *  - 纯数字编号串：1-2-3、001-02、1.2.3、1_000、1/2
  *  - 全数字日期：2024-01-15、12/31/2024（目标即原文，日期数字本身无需翻译）
+ *  - 数字元组：65,145,65,0.75、2, 2、0, 1, 2（多段逗号分隔的纯数字组，坐标/RGBA 等数据串；含不规范千分位形态 12,34）
  *
  * 不纳入（保持既有翻译路径）：
  *  - 任何含字母者：A1、ABC-123、1e5（科学计数法）、v1.2.3、No.5、第3章
  *  - 货币符号前缀：¥100、$5（金额表述可能需本地化）
  *  - 文字日期：2024年1月1日、Jan 1, 2024（含文字，需翻译/本地化）
- *  - 不规范千分位（12,34）、空格千分位（1 000）、尾随分隔符（1-）等畸形串
+ *  - 空格千分位（1 000）、尾随分隔符（1-）等畸形串
  */
-const NO_TRANSLATION_RE = /^(?:[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d*)?|\.\d+)\s*%?|\d+(?:[-/]\d+)+|\d+(?:\.\d+){2,}|\d+(?:_\d+)+)$/;
+const NO_TRANSLATION_RE = /^(?:[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d*)?|\.\d+)\s*%?|\d+(?:[-/]\d+)+|\d+(?:\.\d+){2,}|\d+(?:_\d+)+|[+-]?\d+(?:\.\d+)?(?:\s*,\s*[+-]?\d+(?:\.\d+)?)+)$/;
 
 /**
  * 判断文本是否为纯数字/编号（无需翻译）。
@@ -113,8 +120,68 @@ export function isNoTranslationText(text: string): boolean {
 }
 
 /**
- * 处理特殊文本：规范化并判定是否可跳过（空/纯代码/纯数字/大驼峰指令）。
- * 顺序即优先级：empty → code → no-translation → command。
+ * 判断文本是否为纯变量引用/表达式（无需翻译，原文即代码）。
+ *
+ * 命中：
+ *  - 纯变量链：$ident(.ident|[index])*，如 $gameVariables.value、$EV029
+ *  - 纯 $ 表达式：仅由 $变量链、数字、比较/逻辑运算符与括号组成且含运算符，
+ *    如 `248 || $gameMap.mapId`、`=== 0 || $gameSystem.playtime`；剥离变量链后
+ *    剩余串只许数字/运算符/括号/空白，混入任何字母即不命中（正文提及 $ 变量不跳过）。
+ * @param text 待判定文本。
+ * @returns 是否为纯变量引用/表达式。
+ */
+export function isVariableRefText(text: string): boolean {
+  const t = text.trim();
+  if (!t.includes('$')) return false;
+  if (/^\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\s[\]]+\])*$/.test(t)) return true;
+  const chain = /\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\s[\]]+\])*/g;
+  const stripped = t.replace(chain, '');
+  if (stripped === t) return false;
+  if (!/(?:===|!==|==|!=|>=|<=|&&|\|\||[<>!])/.test(t)) return false;
+  return /^[\s0-9.+\-*/%()!<>=&|]+$/.test(stripped);
+}
+
+/**
+ * 判断文本是否为纯 ID token（资源编号/标识符，无需翻译）。
+ *
+ * 命中（均为无空白整串）：
+ *  - 字母+2 位以上数字后缀：EV001、fog12、COVID19
+ *  - 小写词+1 位数字：fog4、item2
+ *  - 数字+2 位以上字母：1080p
+ *  - 带数字的蛇形标识：item_001、map_2
+ *  - 无数字小写蛇形键名（≥2 个下划线）：welcome_to_adorevia（单下划线词组如 use_item 不命中）
+ *  - 长字母数字交错 token（长度 ≥16、字母数字混合、字母-数字切换 ≥2 次）：编码/哈希串
+ *
+ * 不命中：纯单词/专名（Oakshire、Add）、含空格短语、R2D2/C3PO 类短交错名、全大写词组+数字的显示标签（MOUSE ICON 48）。
+ * @param text 待判定文本。
+ * @returns 是否为纯 ID token。
+ */
+export function isIdTokenText(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 3 || /\s/.test(t)) return false;
+  if (/^[A-Za-z]{1,6}\d{2,}$/.test(t)) return true;
+  if (/^[a-z]{2,}\d$/.test(t)) return true;
+  if (/^\d+[A-Za-z]+$/.test(t)) return true;
+  if (/^[A-Za-z][A-Za-z0-9_]*(_[A-Za-z0-9_]+)+$/.test(t) && /\d/.test(t)) return true;
+  // 无数字小写蛇形键名（≥2 个下划线，单下划线词组保留翻译路径）
+  if (/^[a-z][a-z0-9]*(_[a-z0-9]+){2,}$/.test(t)) return true;
+  // 长字母数字交错 token（编码/哈希串）
+  if (t.length >= 16 && /^[A-Za-z0-9]+$/.test(t) && /[A-Za-z]/.test(t) && /\d/.test(t)) {
+    let transitions = 0;
+    let prevDigit: boolean | null = null;
+    for (const ch of t) {
+      const digit = ch >= '0' && ch <= '9';
+      if (prevDigit !== null && digit !== prevDigit) transitions++;
+      prevDigit = digit;
+    }
+    if (transitions >= 2) return true;
+  }
+  return false;
+}
+
+/**
+ * 处理特殊文本：规范化并判定是否可跳过（空/纯代码/变量引用/纯数字/ID/大驼峰指令）。
+ * 顺序即优先级：empty → code → dollar-ref(code) → no-translation → id → command。
  * @param text 原始文本。
  * @returns 处理结果，可跳过者会被标记 skipped（生产分流请用 rules.ts 注册表）。
  */
@@ -122,7 +189,9 @@ export function processSpecialText(text: string): SpecialTextResult {
   const normalized = normalizeText(text);
   if (normalized.length === 0) return { normalized, skipped: true, reason: 'empty' };
   if (isPureCodeText(normalized)) return { normalized, skipped: true, reason: 'code' };
+  if (isVariableRefText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isNoTranslationText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
+  if (isIdTokenText(normalized)) return { normalized, skipped: true, reason: 'id' };
   if (isPascalCaseCommand(normalized)) return { normalized, skipped: true, reason: 'command' };
   return { normalized, skipped: false };
 }

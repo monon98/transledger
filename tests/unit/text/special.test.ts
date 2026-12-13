@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand } from '../../../src/domain/text/special.js';
+import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText } from '../../../src/domain/text/special.js';
 
 describe('special text', () => {
   it('normalizes NFC and removes zero-width', () => {
@@ -20,6 +20,7 @@ describe('isNoTranslationText patterns', () => {
     '50%', '12.5%', '12.5 %', '-1,234.5%', // 百分比
     '1-2-3', '001-02', '1.2.3', '1_000_000', '1/2', // 纯数字编号串
     '2024-01-15', '12/31/2024', // 全数字日期
+    '65,145,65,0.75', '28,107,174,0.5', '2, 2', '0, 1, 2', '12,34', '1,23,456', // 数字元组（含不规范千分位形态）
     ' 42 ', '４２', '１，２３４', // 首尾空白、全角数字/逗号
   ];
   it.each(included)('includes %j', (t) => {
@@ -30,7 +31,7 @@ describe('isNoTranslationText patterns', () => {
     'A1', 'ABC-123', '1e5', 'v1.2.3', 'No.5', '第3章', // 含字母
     '¥100', '$5', // 货币符号
     '2024年1月1日', 'Jan 1, 2024', // 文字日期
-    '12,34', '1,23,456', '1 000', // 不规范/空格千分位
+    '1 000', // 空格千分位
     '50% off', '3.5 stars', 'hello world', // 数字+文字的正常文本
     '1-', '.', '%', '+', '1..2', '', '   ', // 畸形/空
   ];
@@ -57,6 +58,7 @@ describe('isPureCodeText', () => {
     '```js\nconst x = 1;\n```', // 围栏代码块
     'const x = 1;', 'function foo() {}', 'return x;',
     'if (x > 0) { go(); }', 'x => y', 'player.x = 1;',
+    'Add-Type -TypeDefinition @', 'box,48,48,0,0',
   ];
   it.each(included)('includes %j', (t) => {
     expect(isPureCodeText(t)).toBe(true);
@@ -66,6 +68,7 @@ describe('isPureCodeText', () => {
     'return the sword', 'Please return the sword to me.',
     'return to me', '{name} says hello',
     'Hello world, this is a normal sentence.',
+    'Hello, world 42', 'Well-Known Facts',
   ];
   it.each(excluded)('excludes %j', (t) => {
     expect(isPureCodeText(t)).toBe(false);
@@ -84,11 +87,70 @@ describe('isPascalCaseCommand', () => {
   });
 });
 
+describe('isVariableRefText', () => {
+  const included = [
+    '$gameVariables.value', '$gameSwitches.value', '$gameParty.deadMembers', '$EV029', '$gameMap.mapId',
+    '248 || $gameMap.mapId', '=== 0 || $gameSystem.playtime', '4 || !$gameSwitches.value',
+  ];
+  it.each(included)('includes %j', (t) => {
+    expect(isVariableRefText(t)).toBe(true);
+  });
+
+  const excluded = [
+    '$5', 'Price is $5', 'Costs $abc & $def dollars', 'HP $x > 10',
+    'Hello world', 'Oakshire', '',
+  ];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isVariableRefText(t)).toBe(false);
+  });
+});
+
+describe('isIdTokenText', () => {
+  const included = [
+    'EV001', 'EV002', 'fog4', 'fog12', 'COVID19', '1080p', 'item_001', 'map_2',
+    'welcome_to_adorevia', '2e2e3761362c612h313530262568252868',
+  ];
+  it.each(included)('includes %j', (t) => {
+    expect(isIdTokenText(t)).toBe(true);
+  });
+
+  const excluded = [
+    'Oakshire', 'Add', 'Lie', 'R2D2', 'C3PO', 'Ab1', 'A1b', 'use_item',
+    'RS_Credits epilogue card', 'Hello', '42', '',
+    'abcdefghijklmnopqr12', 'abcdefghijklmnop', 'MOUSE ICON 48',
+  ];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isIdTokenText(t)).toBe(false);
+  });
+});
+
 describe('processSpecialText skip reasons', () => {
   it('skips pure code with reason code', () => {
     const r = processSpecialText('const x = 1;');
     expect(r.skipped).toBe(true);
     expect(r.reason).toBe('code');
+  });
+
+  it('skips cmdlet and arg-list with reason code', () => {
+    expect(processSpecialText('Add-Type -TypeDefinition @')).toMatchObject({ skipped: true, reason: 'code' });
+    expect(processSpecialText('box,48,48,0,0')).toMatchObject({ skipped: true, reason: 'code' });
+  });
+
+  it('skips snake keys and long tokens with reason id', () => {
+    expect(processSpecialText('welcome_to_adorevia')).toMatchObject({ skipped: true, reason: 'id' });
+    expect(processSpecialText('2e2e3761362c612h313530262568252868')).toMatchObject({ skipped: true, reason: 'id' });
+  });
+
+  it('skips variable refs with reason code', () => {
+    const r = processSpecialText('$gameVariables.value');
+    expect(r.skipped).toBe(true);
+    expect(r.reason).toBe('code');
+  });
+
+  it('skips id tokens with reason id', () => {
+    const r = processSpecialText('EV001');
+    expect(r.skipped).toBe(true);
+    expect(r.reason).toBe('id');
   });
 
   it('skips PascalCase command with reason command', () => {

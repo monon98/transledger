@@ -272,7 +272,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               failedAttempts.push({ nodeId, failureType: failureType ?? 'unknown', lastError });
               failedSources.add(nodeId);
               nodeSwitches++;
-              // t13 F1：换节点循环走完（达上限或无可用节点）即耗尽——结算时结构失败条目据此落 untranslatable/structure
+              // t13 F1：换节点循环走完（达上限或无可用节点）即耗尽——结算时结构失败条目据此落 gate_failed/structure
               if (nodeSwitches >= MAX_SWITCHES) { nodeLoopExhausted = true; break; }
               const next = sched.pickNode(item, failedSources, avoidNodeId ?? undefined, fixedUsedProxy);
               if (!next) { nodeLoopExhausted = true; break; }
@@ -348,17 +348,18 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               qaStructureExhausted = qaStructureFailed && nodeLoopExhausted && (entryStructureFailedNodes.get(i)?.has(nodeId) ?? false);
             } catch {}
             
-            // 保留原文自动判定（keep 术语、任一版本都不含保留词）
+            // 保留原文自动判定（keep 术语、任一版本都不含保留词；首次翻译同样判定，不再限定重译）
             let keepOriginalHit = false;
             try {
-              if (rr.ok && isRetranslation && !termGateOk) {
+              const { containsKeepTerm } = await import('../../application/term/term-service.js');
+              if (rr.ok && !termGateOk) {
                 const grow = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id));
-                const keepHit = grow.filter((g) => String(sourceText).includes(String(g.term ?? '')));
+                const keepHit = grow.filter((g) => containsKeepTerm(String(sourceText), String(g.term ?? '')));
                 if (keepHit.length) {
                   const versionRows = EntryVersionRowSchema.partial().array().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx));
                   const prevTargets = [...versionRows, ...(priorTarget ? [{ target: priorTarget }] : [])].filter((v) => String(v.target ?? '') !== String(rr.text ?? '')).map((v) => String(v.target ?? ''));
                   const newText = String(rr.text ?? '');
-                  const anyVersionHasKeep = keepHit.some((g) => prevTargets.some((t: string) => t.includes(String(g.term ?? ''))) || newText.includes(String(g.term ?? '')));
+                  const anyVersionHasKeep = keepHit.some((g) => prevTargets.some((t: string) => containsKeepTerm(t, String(g.term ?? ''))) || containsKeepTerm(newText, String(g.term ?? '')));
                   keepOriginalHit = keepHit.length > 0 && !anyVersionHasKeep;
                 }
               }
@@ -380,7 +381,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               transportFailed: !rr.ok,
             });
             if (resolved.requeue) {
-              // t8b：批量/节点运输错误整条回 pending，下一轮换节点/代理重试（不写 failed/untranslatable）
+              // t8b：批量/节点运输错误整条回 pending，下一轮换节点/代理重试（不写 failed/gate_failed）
               try { releaseQueueEntry(storage.db, id, b.idx); } catch {}
               continue;
             }
@@ -394,7 +395,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 处理特殊状态的 target
             if (resolved.state === 'no_translation') {
               targetToSave = sourceText.trim();
-            } else if (resolved.state === 'untranslatable') {
+            } else if (resolved.state === 'kept_original' || resolved.state === 'gate_failed') {
               targetToSave = sourceText;
             } else if (resolved.state === 'failed') {
               // failed 保留旧 target（如有），不导出
@@ -420,6 +421,17 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               } catch {}
             }
             
+            // 保留原文版本留痕：不再删版本行，仅取消选中；无版本行但重译前有真实旧译文时先留痕为未选中版本（与重译留痕一致）
+            if (resolved.state === 'kept_original') {
+              try {
+                storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
+                const latestVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
+                if (!latestVer && priorTarget && priorTarget !== sourceText) {
+                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, priorTarget, nodeId, 0, Date.now() - 1000);
+                }
+              } catch {}
+            }
+
             // 根据新 state 处理队列行
             if (resolved.state === 'untranslated' || resolved.state === 'needs_retranslate') {
               // 保留队列行（pending/claimed），继续处理

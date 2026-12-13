@@ -101,10 +101,10 @@ export function listRetranslateMarked(db: DatabaseSync, taskId: string): Retrans
   return cachedAll<RetranslateMarkedRow>(db, "SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND state='needs_retranslate'", taskId);
 }
 
-export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; state?: unknown }
+export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; source_hash?: unknown }
 
 export function listLedgerEntriesByTask(db: DatabaseSync, taskId: string): LedgerEntryScanRow[] {
-  return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, state FROM ledger WHERE task_id=?', taskId);
+  return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, state, state_reason, source_hash FROM ledger WHERE task_id=?', taskId);
 }
 
 export function listLedgerSourcesByTask(db: DatabaseSync, taskId: string): { source?: unknown }[] {
@@ -127,10 +127,10 @@ export function findLedgerBySourceLike(db: DatabaseSync, like: string, taskId: s
   return cachedAll<{ task_id: unknown; idx: unknown }>(db, "SELECT task_id, idx FROM ledger WHERE source LIKE ? ESCAPE '\\'", like);
 }
 
-export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number): number {
-  // 设计§3：仅 translated/retranslated/failed/untranslatable 可置重译；
+export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason = 'manual'): number {
+  // 设计§3：仅 translated/retranslated/failed/kept_original/gate_failed 可置重译；
   // no_translation 确定性拒绝、untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）
-  const info = cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate', state_reason='manual' WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','untranslatable')").run(taskId, idx);
+  const info = cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate', state_reason=? WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original','gate_failed')").run(stateReason, taskId, idx);
   return Number(info?.changes ?? 0);
 }
 
@@ -156,7 +156,8 @@ export function clearLedgerRetranslate(db: DatabaseSync, taskId: string, idx: nu
 
 export function keepOriginalLedgerEntry(db: DatabaseSync, taskId: string, idx: number): void {
   // no_translation 除外（幂等不变更）；channel 为纯溯源、不在此改写
-  cachedPrepare(db, "UPDATE ledger SET target=source, state='untranslatable', state_reason='keep_original', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
+  // 手动保留原文（reason=manual_keep，与自动判定 keep_original 分源；channel 纯溯源保持不变）
+  cachedPrepare(db, "UPDATE ledger SET target=source, state='kept_original', state_reason='manual_keep', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
 }
 
 export function applyLedgerTranslation(db: DatabaseSync, taskId: string, idx: number, target: string, channel: string, state: EntryState, stateReason?: string | null): void {

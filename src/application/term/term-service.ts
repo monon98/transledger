@@ -46,6 +46,20 @@ function containsTerm(text: string, term: string): boolean {
 }
 
 /**
+ * keep 术语包含判定：纯 ASCII 词条用词边界匹配（防短词子串误命中，如 keep 词 `Add` 命中 `Address`）；
+ * 含空格/符号/CJK 的词条退回子串包含。
+ */
+export function containsKeepTerm(text: string, term: string): boolean {
+  const t = String(term ?? '');
+  if (!t) return false;
+  if (/^[A-Za-z0-9_]+$/.test(t)) {
+    const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![A-Za-z0-9_])${esc}(?![A-Za-z0-9_])`).test(text);
+  }
+  return String(text ?? '').includes(t);
+}
+
+/**
  * 术语门禁：校验翻译保留 keep 术语与 fixed 译文。
  * - 仅 fixed/keep 参与；candidate 不参与。
  * - 原文精确匹配（词条不转义）；长术语优先于其子术语。

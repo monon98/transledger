@@ -62,8 +62,38 @@ describe('ledger validate-all + batch-keep-original', () => {
     const body = JSON.parse(res.payload);
     expect(body).toMatchObject({ ok: true, affected: 2 });
     const row1 = storage.db.prepare("SELECT target, state, state_reason FROM ledger WHERE task_id='T' AND idx=1").get() as { target: string; state: string; state_reason: string | null };
-    expect(row1).toMatchObject({ target: 'You have 10 mana', state: 'untranslatable', state_reason: 'keep_original' });
+    expect(row1).toMatchObject({ target: 'You have 10 mana', state: 'kept_original', state_reason: 'manual_keep' });
+    // 版本留痕：无历史版本时旧译文留痕为未选中版本（不再删版本行）
+    const vers1 = storage.db.prepare("SELECT target, selected FROM entry_versions WHERE task_id='T' AND idx=1").all() as Array<{ target: string; selected: number }>;
+    expect(vers1).toEqual([{ target: '你有10点魔力', selected: 0 }]);
     const row5 = storage.db.prepare("SELECT state FROM ledger WHERE task_id='T' AND idx=5").get() as { state: string };
     expect(row5.state).toBe('no_translation');
+  });
+
+  it('validate-all recheck releases mis-kept/gate_failed/mis-skipped entries', async () => {
+    const db = storage.db;
+    db.prepare("INSERT OR IGNORE INTO glossary (task_id, term, kind, target, created_at) VALUES ('', 'Zephyr', 'keep', 'Zephyr', ?)").run(Date.now());
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const now = Date.now();
+    ins.run('T2', 1, '', 'Hello World', 'Hello World', 'imported', 'kept_original', 'keep_original', now);
+    ins.run('T2', 2, '', 'Zephyr rises', 'Zephyr rises', 'imported', 'kept_original', 'keep_original', now);
+    ins.run('T2', 3, '', 'Hello World', 'Hello World', 'manual', 'kept_original', 'manual_keep', now);
+    ins.run('T2', 4, '', 'Bad {x} tag', 'Bad {x} tag', 'free', 'gate_failed', 'gate', now);
+    ins.run('T2', 5, '', 'Hello World', 'Hello World', 'imported', 'no_translation', 'numeric', now);
+    ins.run('T2', 6, '', '42', '42', 'imported', 'no_translation', 'numeric', now);
+    const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T2' } });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.payload);
+    expect(body).toMatchObject({ ok: true, total: 6, releasedKept: 1, releasedGate: 1, releasedNoTranslation: 1 });
+    const rows = db.prepare("SELECT idx, state, state_reason FROM ledger WHERE task_id='T2' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null }>;
+    const byIdx = new Map(rows.map((r) => [r.idx, r]));
+    expect(byIdx.get(1)).toMatchObject({ state: 'needs_retranslate', state_reason: 'revalidate' });
+    expect(byIdx.get(2)?.state).toBe('kept_original');
+    expect(byIdx.get(3)?.state).toBe('kept_original');
+    expect(byIdx.get(4)).toMatchObject({ state: 'needs_retranslate', state_reason: 'revalidate' });
+    expect(byIdx.get(5)?.state).toBe('untranslated');
+    expect(byIdx.get(6)?.state).toBe('no_translation');
+    const q5 = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T2' AND idx=5").get() as { c: number }).c);
+    expect(q5).toBe(1);
   });
 });

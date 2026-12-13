@@ -499,6 +499,30 @@ describe('async task import (POST /tasks)', () => {
     expect(q0?.avoid_node).toBe('bing');
   });
 
+  it('reuses translations from a legacy base task without manifest (unknown format wildcard)', async () => {
+    const baseId = `imp-legacy-base-${Date.now()}`;
+    const id = `imp-legacy-from-${Date.now()}`;
+    trackFile(baseId);
+    trackFile(id);
+    const db = storage.db as any;
+    const baseEntries = [0, 1, 2].map((i) => ({ idx: i, source: `legacy txt entry ${i} Orb`, target: `旧译 ${i}` }));
+    await callPost({ id: baseId, format: 'txt', entries: baseEntries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(baseId);
+    // 模拟存量基任务：删掉 data/tasks/<base> 目录（无 manifest.json 也无 .rvpacker.json sidecar）
+    rmSync(join(process.cwd(), 'data', 'tasks', baseId), { recursive: true, force: true });
+
+    const entries = [0, 1, 2, 3].map((i) => ({ idx: i, source: i < 3 ? `legacy txt entry ${i} Orb` : 'brand new entry Wisp' }));
+    await callPost({ id, format: 'txt', entries, baseTaskId: baseId, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+
+    // 基任务格式未知时通配放行：source_hash 精确命中的 3 条应复用带入（旧「默认仅 json」行为下 txt 复用全灭）
+    const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
+    expect(reused).toBe(3);
+    const row0 = db.prepare("SELECT target, state FROM ledger WHERE task_id=? AND idx=0").get(id);
+    expect(row0.target).toBe('旧译 0');
+    expect(row0.state).toBe('translated');
+  });
+
   it('async glossary delete marks affected entries in the background', { timeout: 20000 }, async () => {
     const id = `imp-del-async-${Date.now()}`;
     trackFile(id);
@@ -671,8 +695,8 @@ describe('async task import (POST /tasks)', () => {
     const row = db.prepare('SELECT source, target, channel, state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
     expect(row.target).toBe(row.source);
     expect(row.channel).not.toBe('no-translation');
-    expect(row.state).toBe('untranslatable');
-    expect(row.state_reason).toBe('keep_original');
+    expect(row.state).toBe('kept_original');
+    expect(row.state_reason).toBe('manual_keep');
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=? AND idx=0').get(id).c).toBe(0);
   });
 

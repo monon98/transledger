@@ -9,15 +9,15 @@
  *  - skip：命中即不入翻译队列，导入时落 ledger.state='no_translation'，state_reason 取 skipReason；
  *  - tag：仅打标记录（tags），不改变分流。
  *
- * 单项谓词实现见 special.ts，本文件只做组合与顺序（顺序即优先级：numeric > code > command）。
+ * 单项谓词实现见 special.ts，本文件只做组合与顺序（顺序即优先级：numeric > code > dollar-ref > id > command）。
  */
-import { isNoTranslationText, isPascalCaseCommand, isPureCodeText } from './special.js';
+import { isIdTokenText, isNoTranslationText, isPascalCaseCommand, isPureCodeText, isVariableRefText } from './special.js';
 
 /** 规则作用域：generic 通用 / rvpacker 格式专属。 */
 export type RuleScope = 'generic' | 'rvpacker';
 
 /** 跳过翻译的原因（同时用作 ledger.state_reason）。 */
-export type SkipReason = 'numeric' | 'code' | 'command';
+export type SkipReason = 'numeric' | 'code' | 'command' | 'id';
 
 /** 条目文本判定上下文。 */
 export interface EntryTextContext {
@@ -40,6 +40,8 @@ export interface TextRule {
 export const TEXT_RULES: readonly TextRule[] = [
   { id: 'numeric', scope: 'generic', disposition: 'skip', skipReason: 'numeric', matches: (t) => isNoTranslationText(t) },
   { id: 'pure-code', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isPureCodeText(t) },
+  { id: 'dollar-ref', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isVariableRefText(t) },
+  { id: 'id-token', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isIdTokenText(t) },
   { id: 'pascal-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isPascalCaseCommand(t) },
   { id: 'in-game-name', scope: 'rvpacker', disposition: 'tag', matches: (_t, ctx) => ctx.inGame === true },
 ];
