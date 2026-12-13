@@ -8,13 +8,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
+# Standalone prod-only install tree for the runtime stage (no pnpm/store needed at runtime).
+RUN pnpm deploy --prod /out
 
 FROM node:22.21.1-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production PORT=62163
-RUN npm install -g pnpm@12.11.2
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --frozen-lockfile --prod
+COPY --from=build /out/node_modules ./node_modules
+COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/dist-web ./dist-web
 COPY config ./config
