@@ -47,11 +47,22 @@ function renderRoute() {
   document.querySelectorAll('nav a').forEach((a) => {
     a.classList.toggle('active', a.dataset.route === r);
   });
+  const entered = lastRoute !== null && lastRoute !== r;
+  lastRoute = r;
+  if (entered) {
+    if (r === 'tasks') loadTasks();
+    else if (r === 'review') loadReview();
+    else if (r === 'glossary') loadGlossary();
+    else if (r === 'proxy') loadProxy();
+    else if (r === 'audit') loadAudit();
+    else if (r === 'nodes') loadNodes();
+  }
   if (r !== 'logs') { try { stopLogsRealtime(); } catch (_) {} }
   if (r === 'retranslate') loadRetranslate();
   if (r === 'artifacts') loadArtifacts();
   if (r === 'logs') loadLogs();
 }
+let lastRoute: string | null = null;
 
 window.addEventListener('hashchange', renderRoute);
 renderRoute();
@@ -215,6 +226,19 @@ document.getElementById('rtLoadBtn')!.addEventListener('click', () => { state.pa
 // add rtTaskSelect change handler
 document.getElementById('rtTaskSelect')!.addEventListener('change', () => { state.pageState.retranslate = 1; loadRetranslate(); });
 
+document.getElementById('tasksPauseAllBtn')?.addEventListener('click', async () => {
+  if (!confirm('确定暂停全部正在运行的任务？')) return;
+  try {
+    const r = await api('/tasks/pause-all', { method: 'POST' });
+    if (r && r.error) { showToast('暂停失败：' + (r.message || r.error), 'error'); return; }
+    showToast('已暂停 ' + ((r && r.affected) ?? 0) + ' 个任务', 'ok');
+  } catch (e) { showToast('暂停失败：' + (e instanceof Error ? e.message : String(e)), 'error'); }
+  loadTasks();
+});
+document.getElementById('auditRefreshBtn')?.addEventListener('click', () => { loadAudit(); });
+document.getElementById('tasksKeyword')?.addEventListener('input', () => { state.pageState.tasks = 1; state.forceTaskRender = true; loadTasks(); });
+document.getElementById('tasksStatusFilter')?.addEventListener('change', () => { state.pageState.tasks = 1; state.forceTaskRender = true; loadTasks(); });
+
 async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
@@ -282,7 +306,7 @@ document.getElementById('createTaskBtn')!.addEventListener('click', async () => 
     { idx: 23, source: 'Tab\there and newline\nembedded text.' },
     { idx: 24, source: 'Null-ish empty placeholder: N/A, n/a, none, null.' }
   ] }) }).catch(()=>null);
-  if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「运行」开始翻译', 'ok');
+  if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「开始翻译」', 'ok');
   scheduleLoadAll();
 });
 
@@ -361,6 +385,7 @@ function normalizeImportedEntries(raw: string) {
 // txt 三结构（<#> / |||）共用模板解析：模板随导入载荷带给守护进程落盘，
 // 导出 ?format=txt 按模板逐行渲染（raw 行原样、词条行填台账译文）。
 let pendingRvpackerTemplate: unknown = null;
+let pendingJsonSkeleton: { text: string; kind: string } | null = null;
 const TXT_IN_GAME_PREFIX = '<!>IN-GAME DISPLAYED NAME: ';
 // 词条资格（与守护进程 txt.ts 一致）：非注释、含分隔符、首段 trim 非空；IN-GAME 前缀行为例外。
 const hasTxtEntryLine = (raw: string, sep: string): boolean => {
@@ -388,6 +413,7 @@ const buildDefaultTaskNameWeb = (fileName: string): string => {
 };
 async function parseFileToEntries(file: File) {
   pendingRvpackerTemplate = null;
+  pendingJsonSkeleton = null;
   const name = extLower(file.name);
   setImportProgress({ title: '导入：' + file.name, stage: '读取文件', pct: 0, detail: '正在读取文件（' + formatBytes(file.size) + '）…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
   const text = await readFileAsText(file, (loaded: number, total: number) => {
@@ -415,6 +441,9 @@ async function parseFileToEntries(file: File) {
       setImportProgress({ stage: '解析文件', pct, detail: '正在解析条目：' + Math.min(i + chunk, normalized.length) + ' / ' + normalized.length });
       if (i + chunk < normalized.length) await nextTick();
     }
+    // 保形导出：记录原始 JSON 文本与形态，词条按可用条目顺序重排 idx（与模板回填计数一致）
+    entries.forEach((e: Record<string, unknown>, i: number) => { e.idx = i; });
+    pendingJsonSkeleton = { text: String(text || ''), kind: Array.isArray(obj) ? 'json-array' : 'json-map' };
   } else if (txtSeparator) {
     // txt（<#> 或 |||）: 原文<分隔符>译文; <!> 注释行/无分隔符行/首段空行仅保留在模板中、不入条目,
     // IN-GAME DISPLAYED NAME 行入条目并标记 inGame（前缀留在模板中）;
@@ -538,11 +567,10 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
     showToast('已有导入任务进行中，请等待完成', 'error');
     return;
   }
-  const skipTerm = document.getElementById('customSkipTerm')!.checked;
   const base = (document.getElementById('newTaskBase') as HTMLSelectElement).value;
   let payload: Record<string, unknown> | null = existingPayload;
   setImportBusy(true);
-  state.importJob = { taskId: null, fileName: file ? file.name : (payload && payload.fileName) || '', payload: null, autoRun: false, skipTerm, done: false, failed: false, error: null };
+  state.importJob = { taskId: null, fileName: file ? file.name : (payload && payload.fileName) || '', payload: null, autoRun: false, skipTerm: false, done: false, failed: false, error: null };
   try {
     let entries;
     if (payload && Array.isArray(payload.entries)) {
@@ -553,20 +581,23 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
       entries = entries.filter(e => e && e.source && String(e.source).trim().length > 0);
     }
     if (entries.length === 0) throw new Error('未解析到有效词条');
-    // 基于基任务创建时后端先继承基任务术语再补跑一轮提取，前端不再因 base 强制跳过（显式勾选/全已译才跳过）
-    const effectiveSkipTerm = !!skipTerm || entries.every((e: Record<string, unknown>) => !!e.target);
+    // 基于基任务创建时后端先继承基任务术语再补跑一轮提取；全部已带译文时导入后自动开始翻译（无待译条目时为无操作）
+    const allTarget = entries.every((e: Record<string, unknown>) => !!e.target);
     // 基于基任务但带新模板时同步告知后端强制重分析（不继承基任务术语行、只重新分析）
-    const forceReanalyzeTerms = !!base && !!pendingRvpackerTemplate && !skipTerm;
+    const forceReanalyzeTerms = !!base && !!pendingRvpackerTemplate;
     const name = buildDefaultTaskNameWeb(file ? file.name : String((payload && payload.fileName) || 'import'));
     const rvpackerTemplate = pendingRvpackerTemplate || (payload && payload.rvpackerTemplate) || null;
     const rvpackerFormat = pendingRvpackerTemplate ? 'txt' : (payload && payload.format);
     pendingRvpackerTemplate = null;
-    payload = { profile: 'default', entries, skipTermAnalysis: effectiveSkipTerm, forceReanalyzeTerms, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
+    const jsonSkeleton = pendingJsonSkeleton;
+    pendingJsonSkeleton = null;
+    payload = { profile: 'default', entries, skipTermAnalysis: false, forceReanalyzeTerms, fileName: (file ? file.name : (payload && payload.fileName) || 'import.json'), name };
     if ((rvpackerFormat === 'txt' || rvpackerFormat === 'rvpacker-txt') && rvpackerTemplate) { payload.format = 'txt'; payload.rvpackerTemplate = rvpackerTemplate; }
+    if (jsonSkeleton) { payload.jsonSkeleton = jsonSkeleton.text; payload.jsonKind = jsonSkeleton.kind; }
     if (base) payload.baseTaskId = base;
     state.importJob.payload = payload;
-    state.importJob.skipTerm = effectiveSkipTerm;
-    state.importJob.autoRun = effectiveSkipTerm && !base; // 跳过术语/全已译时导入后自动开始翻译；基于已有任务创建不自动开始，等用户手动点开始翻译
+    state.importJob.skipTerm = false;
+    state.importJob.autoRun = allTarget && !base; // 全部已译时导入后自动开始翻译；基于已有任务创建不自动开始，等用户手动点开始翻译
     setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交任务（' + entries.length + ' 条）…', termStatus: termStatusHtml('started', false, false) });
     const res = await submitImportPayload(payload);
     state.importJob.taskId = res.id;
@@ -576,7 +607,7 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
     // wait for backend import to finish (WS will also update panel)
     await waitForImportCompletion(res.id, { timeoutMs: 30 * 60 * 1000 });
     state.importJob.done = true;
-    setImportProgress({ stage: '导入完成', pct: 100, detail: '后端导入完成（任务 ' + res.id + '）。' + (state.importJob.autoRun ? ' 将自动启动翻译。' : ' 请确认术语后点击「开始翻译」。'), termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
+    setImportProgress({ stage: '导入完成', pct: 100, detail: '后端导入完成（任务 ' + res.id + '）。' + (state.importJob.autoRun ? ' 将自动启动翻译。' : ' 请在任务列表点击该任务的「开始翻译」。'), termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
     if (state.importJob.autoRun) {
       try {
         await runTaskAfterImport(res.id);
@@ -587,7 +618,7 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
         setImportProgress({ stage: '导入完成', pct: 100, detail: '导入完成，但自动启动翻译失败：' + (((e as { message?: string })?.message) || e) + '。可在任务列表手动点击“开始翻译”。', termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
       }
     } else {
-      showToast('任务 ' + res.id + ' 导入完成，可确认术语后开始翻译', 'ok');
+      showToast('任务 ' + res.id + ' 导入完成，可在任务列表点击「开始翻译」', 'ok');
     }
     await loadAll();
   } catch (e) {
@@ -605,10 +636,9 @@ async function startZipImportFlow(file: File) {
     showToast('已有导入任务进行中，请等待完成', 'error');
     return;
   }
-  const skipTerm = !!(document.getElementById('customSkipTerm') as HTMLInputElement | null)?.checked;
   const baseVal = (document.getElementById('newTaskBase') as HTMLSelectElement | null)?.value;
   setImportBusy(true);
-  state.importJob = { taskId: null, fileName: file.name, payload: null, autoRun: false, skipTerm, zipReportHtml: '', done: false, failed: false, error: null };
+  state.importJob = { taskId: null, fileName: file.name, payload: null, autoRun: false, skipTerm: false, zipReportHtml: '', done: false, failed: false, error: null };
   let zipReportHtml = '';
   try {
     setImportProgress({ title: '导入压缩包：' + file.name, stage: '上传压缩包', pct: 10, detail: '正在上传并解析 ' + formatBytes(file.size) + '…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
@@ -616,7 +646,6 @@ async function startZipImportFlow(file: File) {
     const fd = new FormData();
     // 字段先于文件追加：部分 multipart 解析路径只收录文件之前的字段（后端已用 parts() 全量收集，这里保持顺序无关的双保险）
     if (baseVal) fd.append('baseTaskId', baseVal);
-    if (skipTerm) fd.append('skipTermAnalysis', 'true');
     fd.append('file', file);
     const r = await fetch('/tasks/import-zip', { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: fd });
     const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -642,7 +671,7 @@ async function startZipImportFlow(file: File) {
     if (state.importJob) state.importJob.done = true;
     setImportProgress({
       stage: '导入完成', pct: 100, done: true, failed: false,
-      detail: summary + ' 后端导入完成，请确认术语后点击“开始翻译”。',
+      detail: summary + ' 后端导入完成，请在任务列表点击该任务的「开始翻译」。',
       termStatus: '<span class="status-badge status-done">导入完成</span> ' + esc(failedFiles.length ? (String(failedFiles.length) + ' 个文件跳过/失败（红色标识见下方清单），跳过文件将在导出时按原路径完整还原。') : '全部文件已导入。') + (zipReportHtml ? '<br>' + zipReportHtml : ''),
     });
     if (!wsToasted) showToast('压缩包导入完成：任务 ' + taskId + (failedFiles.length ? '（' + failedFiles.length + ' 个文件跳过/失败）' : ''), 'ok');
@@ -742,11 +771,17 @@ const _logDate = document.getElementById('logDate')!;
 if (_logDate) _logDate.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
 const _logSearch = document.getElementById('logSearch')!;
 if (_logSearch) {
-  _logSearch.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
-  _logSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.logs = 1; loadLogs(); } });
+  const savedSearch = localStorage.getItem('logSearch');
+  if (savedSearch) (_logSearch as HTMLInputElement).value = savedSearch;
+  _logSearch.addEventListener('change', () => { try { localStorage.setItem('logSearch', (_logSearch as HTMLInputElement).value); } catch (_) {} state.pageState.logs = 1; loadLogs(); });
+  _logSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') { try { localStorage.setItem('logSearch', (_logSearch as HTMLInputElement).value); } catch (_) {} state.pageState.logs = 1; loadLogs(); } });
 }
-const _logLevel = document.getElementById('logLevel')!;
-if (_logLevel) _logLevel.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
+const _logLevel = document.getElementById('logLevel') as HTMLSelectElement | null;
+if (_logLevel) {
+  const savedLevel = localStorage.getItem('logLevel');
+  if (savedLevel) _logLevel.value = savedLevel;
+  _logLevel.addEventListener('change', () => { try { localStorage.setItem('logLevel', _logLevel.value); } catch (_) {} state.pageState.logs = 1; loadLogs(); });
+}
 const _logRealtime = document.getElementById('logRealtime')!;
 if (_logRealtime) _logRealtime.addEventListener('change', () => {
   stopLogsRealtime();
@@ -855,7 +890,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
               setImportProgress({
                 stage: '导入完成',
                 pct: 100,
-                detail: '后端导入完成（任务 ' + msg.id + '）。' + (state.importJob.autoRun ? ' 正在启动翻译…' : ' 请确认术语后点击“开始翻译”。'),
+                detail: '后端导入完成（任务 ' + msg.id + '）。' + (state.importJob.autoRun ? ' 正在启动翻译…' : ' 请在任务列表点击该任务的「开始翻译」。'),
                 termStatus: '<span class="status-badge status-done">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : '') + (typeof state.importJob?.zipReportHtml === 'string' && state.importJob.zipReportHtml ? '<br>' + state.importJob.zipReportHtml : ''),
                 done: true,
                 failed: false,

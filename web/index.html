@@ -9,7 +9,7 @@
 <body>
 <nav>
   <span class="brand">翻译系统<small>TRANSLATE CONSOLE</small></span>
-  <a href="#/tasks" data-route="tasks">任务</a>
+  <a href="#/tasks" data-route="tasks">任务列表</a>
   <a href="#/terms" data-route="terms">术语管理</a>
   <a href="#/review" data-route="review">检查翻译管理</a>
   <a href="#/retranslate" data-route="retranslate">重译词条管理</a>
@@ -32,28 +32,44 @@
       <details class="help">
         <summary>任务操作说明</summary>
         <ul>
-          <li><b>暂停</b>：挂起正在运行的任务，保留进度与队列，可稍后恢复。</li>
-          <li><b>恢复</b>：继续已暂停的任务，从断点处继续翻译。</li>
-          <li><b>删除</b>：任务标记为待删除，5 分钟后后台自动清理数据；最终产物可在“最终产物管理”页下载/删除，不再自动导出弹窗。</li>
-          <li><b>开始翻译</b>：术语确认完成后手动启动翻译，仅可点击一次。</li>
+          <li><b>暂停全部任务</b>：挂起全部正在运行的任务，保留进度与队列；之后在检查翻译管理页点「开始翻译」继续。</li>
+          <li><b>删除</b>：任务标记为待删除，5 分钟后后台自动清理数据；删除任务时会自动生成一份最终产物保留在“最终产物管理”页，可下载或删除。</li>
+          <li><b>开始翻译</b>：启动翻译处理待译词条（导入进行中不可用）；可重复点击，已译部分自动跳过。</li>
           <li><b>术语管理</b>：跳转到术语管理，按该任务过滤。</li>
           <li><b>检查翻译管理</b>：打开审校页，对比原文/译文，可搜索、标记需重译、查看术语门禁违规。</li>
-          <li><b>进度列</b>：直接显示 已完成/总数。</li>
-          <li><b>Profile</b>：默认隐藏（内部字段），避免干扰。</li>
-          <li><b>下载</b>：将已翻译词条导出为 JSON 文件下载。</li>
+          <li><b>重译词条管理</b>：查看历史版本译文、前后对比，选择版本设为当前译文。</li>
+          <li><b>进度列</b>：显示 已完成/总数，后附无需翻译、门禁未过、重译进度等徽章。</li>
+          <li><b>下载产物</b>：按与导入相同的格式导出下载（JSON/TXT/ZIP），同时登记到最终产物管理页。</li>
         </ul>
+      </details>
+      <details class="help">
+          <summary>创建任务方式</summary>
+          1) 点击「导入并创建任务」，选择 JSON/TXT/ZIP 文件。TXT 一行一条，原文与已有译文按分隔符分开，没有分隔符的行不翻译、原样保留；JSON 支持数组或键值对象；ZIP 为 txt/json 压缩包（可多层目录，导出按原结构还原）。<br/>
+          <pre class="fmt-example">TXT 示例（分隔符 &lt;#&gt; 或 |||，译文可空；&lt;!&gt; 起始为注释行）：
+Hello World&lt;#&gt;你好世界
+Good Morning|||
+&lt;!&gt;IN-GAME DISPLAYED NAME: Sword&lt;#&gt;剑
+
+JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 对象；也可写成对象映射）：
+["Hello World", "Good Morning"]
+[{"source": "Hello World", "target": "你好世界"}, "Good Morning"]
+{"Hello World": "你好世界"}</pre>
+          2) 「基于任务」选择已有任务，可复用其已翻译词条，仅翻译增量部分。<br/>
+          3) 术语分析在导入时自动进行（本地快速提取）；「基于任务」时继承其术语并补充新词。<br/>
+          4) 导入大文件时请耐心等待，导入失败会弹出具体错误信息；成功后任务列表自动刷新。
       </details>
       <div class="row toolbar">
         <button id="createTaskBtn" class="btn-primary">创建示例任务</button>
         <button id="refreshBtn">刷新</button>
         <button id="tasksPauseAllBtn">暂停全部任务</button>
+        <label>搜索 <input type="text" id="tasksKeyword" placeholder="任务名或 ID"/></label>
+        <label>状态 <select id="tasksStatusFilter"><option value="">全部</option><option value="importing">导入中</option><option value="pending">待翻译</option><option value="running">翻译中</option><option value="paused">已暂停</option><option value="done">已完成</option><option value="failed">失败</option></select></label>
       </div>
       <!-- 待翻译输入框暂时移除，后续可做成在线一键翻译 -->
       <div class="row toolbar">
-        <label>导入文件 <input type="file" id="importFileInput" accept=".json,.txt,.zip" title="支持 ZIP（一层 txt/json 压缩包）、JSON 与 rvpacker TXT（原文&lt;#&gt;译文，&lt;!&gt; 注释行保留）"/></label>
+        <label>导入文件 <input type="file" id="importFileInput" accept=".json,.txt,.zip" title="支持 ZIP（txt/json 压缩包，多层目录与公共顶层文件夹，导出按原结构还原，跳过文件原样带回）、JSON 与 rvpacker TXT（原文&lt;#&gt;译文，&lt;!&gt; 注释行保留）"/></label>
         <button id="importFileBtn" class="btn-primary">导入并创建任务</button>
         <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>
-        <label><input type="checkbox" id="customSkipTerm"/> 跳过术语分析（已翻译文本场景）</label>
       </div>
       <div id="importPanel" class="import-panel" style="display:none;" aria-live="polite">
         <div class="row" style="gap:8px;align-items:center;">
@@ -70,15 +86,6 @@
           <button id="importDismissBtn" type="button">关闭</button>
         </div>
       </div>
-      <div class="row">
-        <p class="hint">
-          <b>创建任务方式：</b><br/>
-          1) 点击「导入并创建任务」，选择 JSON/TXT 文件：TXT 每行一条词条；JSON 支持数组或对象；已有译文可用 <code>源文 ||| 译文</code> 或 <code>源文\\t译文</code>。<br/>
-          2) 「基于任务」选择已有任务，可复用其已翻译词条，仅翻译增量部分。<br/>
-          3) 「跳过术语分析」勾选后，创建任务时不自动提取候选术语（适用于已翻译文本场景）。<br/>
-          4) 导入大文件时请耐心等待，导入失败会弹出具体错误信息；成功后任务列表自动刷新。
-        </p>
-      </div>
       <table><thead><tr><th>ID</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table>
       <div id="tasksPager"></div>
     </section>
@@ -87,14 +94,17 @@
     <section>
       <h2>翻译节点管理</h2>
       <div class="row toolbar"><label>全局并发数 <input type="text" inputmode="numeric" id="entryConcurrency" value="5" class="w60"/></label><button id="entryConcurrencySaveBtn">保存</button></div>
+      <p class="hint">全局并发数：所有任务同时执行的翻译批次数上限（全局共用，默认 5，无代理时同样生效）；启用代理时，实际并发还会受可用备选数限制，备选不足时以备选数为上限。单个节点一次处理多少条由下表「批量」决定。</p>
       <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>优先级</th><th>最大字符</th><th>批量</th><th>NSFW</th></tr></thead><tbody id="nodesBody"></tbody></table>
       <div id="nodesPager"></div>
     </section>
   </div>
   <div id="view-terms" class="view">
     <section>
-      <h2>术语管理（可标记是否需重新翻译）</h2>
-      <p class="hint">提取规则：从原文中抽取连续大写开头的短语（如 Machine Learning、New York），按出现频次过滤（默认至少 2 次）；默认类型为「候选术语」，可手动改为「保留原文」或「固定译文」。删除固定译文会自动标记受影响词条需重译。</p>
+      <h2>术语管理</h2>
+      <details class="help"><summary>术语管理说明</summary>
+      <p class="hint">本页管理术语（按任务范围或全局）：改为「保留原文」的词条译文须保留原文词，改为「固定译文」须使用指定译文，候选术语仅在门禁校验时提示。删除固定译文会自动标记受影响词条需重译；「标记需重译」按钮可把引用该术语的词条批量标记。导入时自动提取候选术语：连续大写开头的短语（如 Machine Learning、New York），按频次自适应过滤（多词短语门槛更低、单个词更高，含停用词的再提高）。</p>
+      </details>
       <div class="row toolbar">
         <label>范围 <select id="termScopeSelect"><option value="global">全局</option></select></label>
         <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
@@ -112,13 +122,16 @@
   </div>
   <div id="view-review" class="view">
     <section>
-      <h2>检查翻译管理（可标记需重新翻译）</h2>
+      <h2>检查翻译管理</h2>
+      <details class="help"><summary>检查翻译管理说明</summary>
+      <p class="hint">对比原文与当前译文，按状态筛选查看；可把条目标记为需重译/取消标记、保留原文，或手动填写译文；「全量校验」按术语门禁与结构/语义规则复查全部已译条目，并复核释放被误标的状态。</p>
+      </details>
       <div class="row toolbar">
         <label>任务 <select id="reviewTaskSelect"></select></label>
         <label>状态 <select id="reviewStatusFilter"><option value="all">全部</option><option value="untranslated">未翻译</option><option value="needs_retranslate">需重译</option><option value="retranslated">已重译</option><option value="failed">翻译失败</option><option value="translated">翻译完成</option><option value="kept_original">保留原文</option><option value="gate_failed">门禁未过</option><option value="no_translation">无需翻译</option></select></label>
         <input id="reviewKeyword" type="text" class="w200" placeholder="关键词搜索原文/译文"/>
         <button id="reviewLoadBtn">搜索</button>
-        <button id="reviewMarkPageBtn">本页全部置为重翻译</button>
+        <button id="reviewMarkPageBtn">本页全部置为需重译</button>
         <button id="reviewKeepPageBtn">本页全部保留原文</button>
         <button id="reviewValidateBtn">全量校验</button>
         <button id="reviewRunBtn" class="btn-primary">开始翻译</button>
@@ -132,8 +145,10 @@
   </div>
   <div id="view-retranslate" class="view">
     <section>
-      <h2>重译词条管理（前后对比与版本选择）</h2>
-      <p class="hint">重译时将优先使用与上次不同的节点；节点报错会换代理重试，拒绝翻译/无效结果会切换翻译商。</p>
+      <h2>重译词条管理</h2>
+      <details class="help"><summary>重译词条管理说明</summary>
+      <p class="hint">前后对比：同一词条的历次译文按版本排列，可展开对比首版与最新版；点「选择」把该版本设为当前译文，其他版本保留。重译时将优先使用与上次不同的节点；节点报错会换代理重试，拒绝翻译/无效结果会切换翻译商。</p>
+      </details>
       <div class="row toolbar">
         <label>任务 <select id="rtTaskSelect"></select></label>
         <button id="rtLoadBtn">加载</button>
@@ -152,7 +167,7 @@
           <li><b>下载</b>：点击产物行的“下载”获取文件（文件名使用产物名）。</li>
           <li><b>删除</b>：删除产物文件与记录。</li>
           <li><b>保留期</b>：默认 7 天，可配置；到期自动清理。</li>
-          <li><b>任务删除</b>：任务删除后不再自动导出，最终产物在本页管理。</li>
+          <li><b>任务删除</b>：删除任务时会自动生成一份最终产物在本页保留，可下载或删除。</li>
         </ul>
       </details>
       <div class="row toolbar">
@@ -166,18 +181,26 @@
   <div id="view-audit" class="view">
     <section>
       <h2>审计日志</h2>
+      <details class="help">
+        <summary>审计说明</summary>
+        <ul>
+          <li><b>记录什么</b>：代理节点被移除、订阅被自动移除（刷新失败超阈值）或手动删除订阅等系统与人工操作（时间、操作者、动作、结果与备注）。</li>
+          <li><b>与运行日志的区别</b>：本页是结构化审计事件（对代理池做了什么）；守护进程的文本运行日志见「日志实时追踪」。</li>
+          <li><b>刷新</b>：点「刷新」重新加载最新记录。</li>
+        </ul>
+      </details>
+      <div class="row toolbar"><button id="auditRefreshBtn">刷新</button></div>
       <pre id="auditLog"></pre>
     </section>
   </div>
   <div id="view-logs" class="view">
     <section>
-      <h2>日志 Tail</h2>
+      <h2>日志实时追踪</h2>
       <details class="help">
         <summary>日志操作说明</summary>
         <ul>
           <li><b>手动刷新</b>：点击“手动刷新”更新日志；勾选“实时日志”后自动刷新最新一页。</li>
           <li><b>日期筛选</b>：默认当天，可切换日期自动查询。</li>
-          <li><b>分页大小</b>：可选择 20/50/100。</li>
           <li><b>保留期</b>：默认 30 天，可在本页配置。</li>
         </ul>
       </details>
@@ -212,7 +235,7 @@
   <div id="view-proxy" class="view">
     <section>
       <h2>代理池（多 IP / Clash 订阅）</h2>
-      <div class="row">
+      <div class="row toolbar">
         <label><input type="checkbox" id="proxyToggle"/> 启用代理</label>
         <span id="proxyStatus" class="badge">-</span>
       </div>
@@ -260,13 +283,13 @@
         <button id="proxyHealthBtn">健康检查（备选池）</button>
         <span class="muted">说明：按备选池延迟检查；不足时从全池补充。</span>
       </div>
-      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="candBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="candBody"></tbody></table>
       <div id="candPager"></div>
       </details>
 
       <details open id="proxy-nav-full" class="panel-block">
         <summary><h3>全池（所有节点，按延迟排序）</h3></summary>
-      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>健康</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="fullBody"></tbody></table>
+      <table><thead><tr><th>ID</th><th>Host</th><th>Port</th><th>协议</th><th>状态</th><th>延迟(ms)</th><th>优先级</th><th>Ping失败</th><th>上游订阅</th><th>操作</th></tr></thead><tbody id="fullBody"></tbody></table>
       <div id="fullPager"></div>
       </details>
     </section>

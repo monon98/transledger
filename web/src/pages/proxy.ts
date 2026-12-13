@@ -43,7 +43,7 @@ export async function loadProxy(ctx: AppContext) {
   subsBody.querySelectorAll('.sub-refresh').forEach((b) => b.addEventListener('click', async () => {
     const key = b.dataset.id || b.dataset.url;
     try {
-      const r = await api('/proxy/refresh-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: key, url: key }) });
+      const r = await api('/proxy/refresh-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, url: b.dataset.url }) });
       if (r.error) throw new Error(r.error);
       showToast('订阅已刷新', 'ok');
       await ctx.loadProxy();
@@ -62,7 +62,7 @@ export async function loadProxy(ctx: AppContext) {
 
   const epRow = (e: Record<string, unknown>, showToggle: unknown) => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}</td><td>${esc(epStatus(e))}</td><td>${e.healthy ? '✓' : '✗'}</td><td>${esc((e.latency as number) >= 0 ? (e.latency as number) : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td class="cell-upstream">${esc(e.upstreamSubscription || '-')}</td>
+    tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}</td><td>${esc(epStatus(e))} ${e.healthy ? '✓' : '✗'}</td><td>${esc((e.latency as number) >= 0 ? (e.latency as number) : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td class="cell-upstream">${esc(e.upstreamSubscription || '-')}</td>
       <td>
         ${showToggle ? `<button class="act-btn" data-id="${esc(e.id)}" data-active="${esc(e.active)}">${e.active ? '停用' : '激活'}</button>` : ''}
         <button class="del-btn" data-id="${esc(e.id)}">删除</button>

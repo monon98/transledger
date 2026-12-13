@@ -53,8 +53,9 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
   entries.slice(start, start + rtPs).forEach((e: Record<string, unknown>) => {
     const tr = document.createElement('tr');
     const versionsHtml = (Array.isArray(e.versions) ? (e.versions as Record<string, unknown>[]) : []).map((v: Record<string, unknown>, i: number) => {
-      const label = esc(v.target || '-');
-      return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> ${label} <button class="small-btn" data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">${v.selected ? '已选' : '选择'}</button></div>`;
+      const full = String(v.target || '-');
+      const label = esc(full.length > 120 ? full.slice(0, 120) + '…' : full);
+      return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span> <button class="small-btn" data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">${v.selected ? '已选' : '选择'}</button></div>`;
     }).join('') || '<span class="empty-note">无历史版本</span>';
     // diff 对比：原文 vs 重译（第一个版本 vs 最新版本）
     const firstVer = (Array.isArray(e.versions) ? (e.versions as Record<string, unknown>[])[0] : undefined);
@@ -71,7 +72,7 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       <td>
         <button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">需重译</button>
         <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">保持原文</button>
-        <span class="note-faint" title="选择版本后自动替换当前译文并删除其他版本">选择即应用</span>
+        <span class="note-faint" title="选择后将该版本设为当前译文，其他版本保留">选择即应用</span>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -108,7 +109,7 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       try {
         const r = await api('/ledger/' + encodeURIComponent(String(t)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) });
         if (r && r.error) throw new Error(r.error);
-        showToast('已保持原文（无需翻译）', 'ok');
+        showToast('已保留原文（旧译文保留在历史版本中）', 'ok');
       } catch { showToast('保持原文失败', 'error'); }
       ctx.loadRetranslate(t);
       ctx.loadReview();

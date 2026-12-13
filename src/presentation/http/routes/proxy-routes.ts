@@ -363,7 +363,11 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     if (!url) return { error: 'url required' };
     try {
       const beforeUrls = new Set(proxyPool.subscriptionUrls);
+      const beforeSub = proxyPool.subscriptions.find((s) => s.url === url || s.id === url);
       const n = await proxyPool.refreshSubscription(url);
+      const afterSub = proxyPool.subscriptions.find((s) => s.url === url || s.id === url);
+      if (afterSub?.lastError) return { error: afterSub.lastError };
+      if (!beforeSub && !afterSub) return { error: 'subscription not found or refresh failed' };
       const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
       saveProxy();
       return { url, imported: n, removed: removed.length > 0, removedSubscriptions: removed, total: proxyPool.endpoints.length };

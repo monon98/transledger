@@ -10,7 +10,7 @@ import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/s
 import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositories/glossary.js';
 import { isTxtTemplate, renderTxt, renderTxtFromEntries } from '../../../application/format/txt.js';
-import { isZipManifest, renderZipFiles, buildZipBuffer, type ZipManifest, type ZipFileRecord } from '../../../application/format/zip.js';
+import { isZipManifest, renderZipFiles, buildZipBuffer, renderJsonSkeletonText, type ZipManifest, type ZipFileRecord } from '../../../application/format/zip.js';
 import { readFileSync } from 'node:fs';
 import { join as pathJoin, basename as pathBasename } from 'node:path';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
@@ -74,7 +74,20 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return map;
     };
 
+    // 普通 JSON 保形：清单 format=json 时按源骨架模板回填（与 ZIP 内 JSON 同一渲染）
+    const readJsonSkeleton = async (taskId: string): Promise<{ kind: 'json-array' | 'json-map'; text: string; name: string } | null> => {
+      try {
+        const fsP = await import('node:fs/promises');
+        const man = JSON.parse(await fsP.readFile(`data/tasks/${taskId}/manifest.json`, 'utf-8')) as { format?: unknown; files?: Array<{ kind?: unknown; skeletonFile?: unknown; name?: unknown }> };
+        const rec = man.format === 'json' && Array.isArray(man.files) ? man.files[0] : undefined;
+        if (!rec || (rec.kind !== 'json-array' && rec.kind !== 'json-map') || typeof rec.skeletonFile !== 'string') return null;
+        const text = await fsP.readFile(pathJoin('data', 'tasks', taskId, pathBasename(rec.skeletonFile)), 'utf-8');
+        return { kind: rec.kind, text, name: typeof rec.name === 'string' && rec.name ? rec.name : `${taskId}.json` };
+      } catch { return null; }
+    };
+
     app.get('/tasks/:id/export', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { format: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+
       const id = sanitizeName(req.params?.id);
       const rows = listLedgerExportRows(storage.db, id);
       // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target
@@ -171,6 +184,30 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         } catch {}
         reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
         return reply.type('text/plain; charset=utf-8').send(text);
+      }
+      const shaped = (!effectiveFormat || effectiveFormat === 'json') ? await readJsonSkeleton(id) : null;
+      if (shaped) {
+        const stargets = new Map<number, string>();
+        for (const r of rows) {
+          if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
+          stargets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''))));
+        }
+        const stext = renderJsonSkeletonText(shaped.kind, shaped.text, stargets);
+        try {
+          const fsPromises = await import('node:fs/promises');
+          await fsPromises.mkdir('data/output', { recursive: true });
+          await fsPromises.writeFile(`data/output/${id}.json`, stext);
+          try {
+            const stat = await fsPromises.stat(`data/output/${id}.json`);
+            const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
+            const now = Date.now();
+            const taskRow = getTaskNameRow(storage.db, id);
+            upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+          } catch {}
+        } catch {}
+        reply.header('Content-Type', 'application/json');
+        reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
+        return reply.send(stext);
       }
       const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? '')) })));
       try {
@@ -399,11 +436,24 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         } catch {}
         return fallback;
       };
-      const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
+      const exportedRows = rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed');
+      const shapedDel = await readJsonSkeleton(id);
+      let exportedText: string;
+      let exportedCount: number;
+      if (shapedDel) {
+        const dt = new Map<number, string>();
+        for (const r of exportedRows) dt.set(Number(r.idx ?? 0), String(resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? ''))));
+        exportedText = renderJsonSkeletonText(shapedDel.kind, shapedDel.text, dt);
+        exportedCount = exportedRows.length;
+      } else {
+        const exported = buildExportMap(exportedRows.map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
+        exportedText = JSON.stringify(exported, null, 2);
+        exportedCount = Object.keys(exported).length;
+      }
       try {
         const fsPromises = await import('node:fs/promises');
         await fsPromises.mkdir('data/output', { recursive: true });
-        await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+        await fsPromises.writeFile(`data/output/${id}.json`, exportedText);
         // 登记产物记录，便于产物管理页下载/删除与保留期清理
         try {
           const stat = await fsPromises.stat(`data/output/${id}.json`);
@@ -417,7 +467,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const deleteAfter = Date.now() + 5 * 60 * 1000;
       markTaskPendingDelete(storage.db, id, deleteAfter, Date.now());
       broadcast({ type: 'task-pending-delete', id, deleteAfter });
-      return { ok: true, pendingDelete: true, exported: exported.length, deleteAfter, message: '任务已标记删除，最终产物可在产物管理页下载/删除' };
+      return { ok: true, pendingDelete: true, exported: exportedCount, deleteAfter, message: '任务已标记删除，最终产物可在产物管理页下载/删除' };
     });
 
     app.post('/tasks/pause-all', async () => {

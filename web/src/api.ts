@@ -8,9 +8,11 @@ export async function downloadWithAuth(url: string, filename: string) {
   const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
   if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
   const blob = await r.blob();
+  const cd = r.headers.get('content-disposition') || '';
+  const m = cd.match(/filename="?([^";]+)"?/);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = filename;
+  a.download = m ? m[1] : filename;
   document.body.appendChild(a);
   a.click();
   a.remove();

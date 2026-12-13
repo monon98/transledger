@@ -14,7 +14,7 @@ type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normali
 type IncrementalOldRow = { source_hash?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
 type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
 type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?: unknown };
-type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown; jsonSkeleton?: unknown; jsonKind?: unknown };
 
 export interface TaskImportServiceDeps {
   storage: Storage;
@@ -191,11 +191,9 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
 
       // ---------- 术语提取（后台、分页让出事件循环） ----------
       // 跳过语义（保留既有约定，前端 web/src/main.ts 以相同规则镜像计算 skipTerm）：
-      //  ① 客户端显式 skipTermAnalysis=true（「已翻译文本场景」勾选）；
-      //  ② 全部词条已含 target（已翻译文本导入，无待译源文本可分析）；
-      //  ③ 无词条。跳过时不做提取、也不做全局术语派生；termSkipped 写入 checkpoint 并随 task-imported 广播。
+      //  ① 客户端显式 skipTermAnalysis=true（API 调用方）；② 无词条。跳过时不做提取、也不做全局术语派生；termSkipped 写入 checkpoint 并随 task-imported 广播。
       // 基于基任务创建且未强制重分析时：先继承基任务术语行，再对本次文本补跑一轮提取
-      //（新文本可能带来基任务没有的术语）；显式跳过/全部已译时只继承不提取。
+      //（新文本可能带来基任务没有的术语）；显式跳过时只继承不提取。
       // 术语阶段独立 try/catch：提取/入库失败只记录并广播 task-term-error，不拖垮整个导入（翻译仍可进行）；
       // 导入中止信号（删除任务）必须向上穿透，不能被吞。
       const baseTaskIdEarly = body?.baseTaskId ?? body?.base_task_id;
@@ -203,13 +201,12 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       // 基于基任务但显式要求重新分析术语（如带新模板转换格式）时，不继承基任务术语行、只重新分析
       const forceReanalyzeTerms = body?.forceReanalyzeTerms === true || body?.forceReanalyzeTerms === 'true';
       const explicitSkipTerm = body?.skipTermAnalysis === true;
-      const allTarget = work.length > 0 && work.every((e) => !!e.target);
       const inheritTerms = hasBaseTask && !forceReanalyzeTerms;
-      const supplementTerms = inheritTerms && !explicitSkipTerm && !allTarget && work.length > 0;
-      const runExtraction = work.length > 0 && !explicitSkipTerm && !allTarget;
+      const supplementTerms = inheritTerms && !explicitSkipTerm && work.length > 0;
+      const runExtraction = work.length > 0 && !explicitSkipTerm;
       const termSkipped = !runExtraction;
       if (termSkipped) {
-        const reason = explicitSkipTerm ? 'explicit' : (work.length === 0 ? 'empty' : 'all-target');
+        const reason = explicitSkipTerm ? 'explicit' : 'empty';
         log.info({ taskId: id, reason, baseTaskId: hasBaseTask ? String(baseTaskIdEarly) : undefined }, 'term extraction skipped');
       } else if (supplementTerms) {
         log.info({ taskId: id, baseTaskId: String(baseTaskIdEarly) }, 'base-task glossary inheritance with term supplement extraction');
@@ -383,6 +380,20 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           await writeFileAsync(`data/tasks/${id}.rvpacker.json`, JSON.stringify(body.rvpackerTemplate));
         } catch (e) {
           log.warn({ taskId: id, error: errMsg(e) }, 'writing rvpacker template file failed');
+        }
+        await yieldToLoop();
+      }
+      // JSON：骨架（源文件原文）随任务落盘并写单文件清单，导出按原形状模板回填（与 ZIP 内 JSON 同一渲染）
+      if (typeof body?.jsonSkeleton === 'string' && body.jsonSkeleton && (body?.jsonKind === 'json-array' || body?.jsonKind === 'json-map')) {
+        throwIfImportAborted(id);
+        try {
+          const dir = `data/tasks/${id}`;
+          await mkdirAsync(dir, { recursive: true });
+          await writeFileAsync(`${dir}/source.json`, body.jsonSkeleton);
+          const srcName = String(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '').split(/[\\/]/).pop()?.replace(/["\r\n]/g, '') || 'data.json';
+          await writeFileAsync(`${dir}/manifest.json`, JSON.stringify({ format: 'json', files: [{ name: srcName, kind: body.jsonKind, entryStart: 0, entryCount: total, skeletonFile: 'source.json' }] }));
+        } catch (e) {
+          log.warn({ taskId: id, error: errMsg(e) }, 'writing json skeleton failed');
         }
         await yieldToLoop();
       }

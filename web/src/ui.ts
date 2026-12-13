@@ -16,8 +16,8 @@ export function pager(id: string, total: number, page: number, onChange: (p: num
   if (!el) return;
   let html = '第 ' + page + '/' + pages + ' 页 ';
   if (pages > 1) {
-    if (page > 1) html += '<button data-p="first">首页</button> <button data-p="prev">上一页</button> ';
-    if (page < pages) html += '<button data-p="next">下一页</button> <button data-p="last">尾页</button> ';
+    html += '<button data-p="first"' + (page <= 1 ? ' disabled' : '') + '>首页</button> <button data-p="prev"' + (page <= 1 ? ' disabled' : '') + '>上一页</button> ';
+    html += '<button data-p="next"' + (page >= pages ? ' disabled' : '') + '>下一页</button> <button data-p="last"' + (page >= pages ? ' disabled' : '') + '>尾页</button> ';
   }
   if (pages > 1) {
     html += '<span class="pager-jump">跳转到 <input type="text" inputmode="numeric" value="' + page + '" data-jump="1"/> <button data-p="jump">GO</button></span>';
@@ -27,6 +27,7 @@ export function pager(id: string, total: number, page: number, onChange: (p: num
   }
   el.innerHTML = html;
   el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    if ((b as HTMLButtonElement).disabled) return;
     const p = b.dataset.p;
     if (p === 'first') onChange(1);
     else if (p === 'last') onChange(pages);

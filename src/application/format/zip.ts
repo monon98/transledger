@@ -105,9 +105,10 @@ export function detectZipFileKind(text: string, fileName?: string): { kind: ZipF
     try {
       const value: unknown = JSON.parse(trimmed);
       if (Array.isArray(value)) {
-        const ok = value.length > 0 && value.every((el) => typeof el === 'object' && el !== null
+        const ok = value.length > 0 && value.every((el) => typeof el === 'string'
+          || (typeof el === 'object' && el !== null
           && typeof (el as { source?: unknown }).source === 'string'
-          && ((el as { target?: unknown }).target === undefined || typeof (el as { target?: unknown }).target === 'string'));
+          && ((el as { target?: unknown }).target === undefined || typeof (el as { target?: unknown }).target === 'string')));
         if (ok) return { kind: 'json-array' };
       } else if (typeof value === 'object' && value !== null) {
         const entries = Object.entries(value as Record<string, unknown>);
@@ -131,8 +132,9 @@ export function parseZipFile(text: string, fileName?: string): { kind: ZipFileKi
   if (!detected) return null;
   const bodyText = String(text ?? '').replace(/^\uFEFF/, '');
   if (detected.kind === 'json-array') {
-    const arr = JSON.parse(bodyText.trim()) as Array<Record<string, unknown>>;
+    const arr = JSON.parse(bodyText.trim()) as Array<string | Record<string, unknown>>;
     const entries: ZipEntryInput[] = arr.map((el) => {
+      if (typeof el === 'string') return { source: el } as ZipEntryInput;
       const entry: ZipEntryInput = { source: String(el.source ?? '') };
       if (typeof el.target === 'string') entry.target = el.target;
       return entry;
@@ -426,7 +428,17 @@ function renderJsonArrayTemplate(text: string, entryStart: number, targets: Read
   let p = skipJsonWs(text, start + 1);
   while (p < arrEnd) {
     if (text.charAt(p) !== '{') {
-      p = skipJsonWs(text, scanJsonValueEnd(text, p));
+      const valEnd = scanJsonValueEnd(text, p);
+      if (text.charAt(p) === '"') {
+        let sv: unknown;
+        try { sv = JSON.parse(text.slice(p, valEnd)); } catch { sv = undefined; }
+        if (typeof sv === 'string' && sv.trim().length > 0) {
+          localIdx++;
+          const t = targets.get(entryStart + localIdx);
+          if (t !== undefined) edits.push({ start: p, end: valEnd, text: JSON.stringify(t) });
+        }
+      }
+      p = skipJsonWs(text, valEnd);
     } else {
       const { props, end: objEnd } = parseJsonObjectProps(text, p);
       const sourceVal = jsonStringPropValue(text, lastJsonProp(props, 'source'));
@@ -470,6 +482,11 @@ function renderJsonMapTemplate(text: string, entryStart: number, targets: Readon
     if (t !== undefined) edits.push({ start: pr.valueStart, end: pr.valueEnd, text: JSON.stringify(t) });
   });
   return applyJsonEdits(text, edits);
+}
+
+/** 单文件 JSON 骨架回填（普通 JSON 导入保形导出与 ZIP 共用同一模板渲染）。 */
+export function renderJsonSkeletonText(kind: 'json-array' | 'json-map', skeleton: string, targets: ReadonlyMap<number, string>): string {
+  return kind === 'json-array' ? renderJsonArrayTemplate(skeleton, 0, targets) : renderJsonMapTemplate(skeleton, 0, targets);
 }
 
 /**

@@ -211,6 +211,19 @@ describe('zip import/export', () => {
     const d = JSON.parse(out.readFile('d.json')?.toString('utf-8') ?? '{}') as Record<string, string>;
     expect(d).toEqual({ Red: 'T2', '': 'emptyval', Blue: 'T3' });
   });
+  it('round-trips pure string json arrays with empty strings without shifting targets', () => {
+    const z = new AdmZip();
+    z.addFile('s.json', Buffer.from(JSON.stringify(['Cat', '', 'Dog', { source: 'Bird', target: '鸟' }]), 'utf-8'));
+    const result = processZipBuffer(z.toBuffer());
+    expect(result.files.map((f) => f.record.name)).toEqual(['s.json']);
+    expect(result.files[0]?.entries.map((e) => e.source)).toEqual(['Cat', 'Dog', 'Bird']);
+    const dataByName = new Map(result.files.map((f) => [f.record.name, f.skeleton]));
+    const targets = new Map(result.files.flatMap((f) => f.entries).map((_, i) => [i, `T${i}`]));
+    const rendered = renderZipFiles({ format: 'zip', files: result.files.map((f) => f.record) }, (rec: ZipFileRecord) => dataByName.get(rec.name), targets);
+    const out = new AdmZip(buildZipBuffer(rendered));
+    const s = JSON.parse(out.readFile('s.json')?.toString('utf-8') ?? '[]') as unknown[];
+    expect(s).toEqual(['T0', '', 'T1', { source: 'Bird', target: 'T2' }]);
+  });
   it('forwards baseTaskId to import service for incremental matching', async () => {
     // 先重置捕获：waitFor 条件必须等本次请求的新捕获，否则上一个用例的残留 capturedBody 会让等待立即假通过
     capturedBody = null;

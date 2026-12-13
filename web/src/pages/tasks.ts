@@ -27,9 +27,16 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     baseSel.innerHTML = '<option value="">无</option>' + allTasks.map(t => `<option value="${esc(t.id)}">任务 ${esc(t.id)}</option>`).join('');
     if (cur) baseSel.value = cur;
   }
-  const pg = state.pageState.tasks;
+  const kwEl = document.getElementById('tasksKeyword') as HTMLInputElement | null;
+  const stEl = document.getElementById('tasksStatusFilter') as HTMLSelectElement | null;
+  const kw = (kwEl?.value || '').trim().toLowerCase();
+  const stf = stEl?.value || '';
+  const filteredTasks = allTasks.filter(t => (!kw || String(t.id ?? '').toLowerCase().includes(kw) || String(t.name ?? '').toLowerCase().includes(kw)) && (!stf || t.status === stf));
+  let pg = state.pageState.tasks;
+  const maxPage = Math.max(1, Math.ceil(filteredTasks.length / state.PAGE_SIZE));
+  if (pg > maxPage) { pg = maxPage; state.pageState.tasks = pg; }
   const start = (pg - 1) * state.PAGE_SIZE;
-  const pageTasks = allTasks.slice(start, start + state.PAGE_SIZE);
+  const pageTasks = filteredTasks.slice(start, start + state.PAGE_SIZE);
   pageTasks.forEach(t => {
     const tr = document.createElement('tr');
     const importing = t.status === 'importing';
@@ -48,17 +55,18 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     tr.innerHTML = `
       <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
       <td>
-        <span><span class="actions-label">跳转：</span>
+        <div><span class="actions-label">跳转：</span>
         <button data-action="terms" data-id="${esc(t.id)}">术语管理</button>
         <button data-action="review" data-id="${esc(t.id)}">检查翻译管理</button>
-        <button data-action="retranslate-mgmt" data-id="${esc(t.id)}">重译词条</button></span>
-        <span><span class="actions-label">状态变更：</span>
+        <button data-action="retranslate-mgmt" data-id="${esc(t.id)}">重译词条管理</button></div>
+        <div><span class="actions-label">状态变更：</span>
+        <button data-action="run" data-id="${esc(t.id)}" ${importing ? 'disabled title="导入完成后可开始翻译"' : ''}>开始翻译</button>
         <button data-action="export-download" data-id="${esc(t.id)}">下载产物</button>
-        <button data-action="delete" data-id="${esc(t.id)}" ${t.status==='pending_delete'?'disabled':''}>删除</button></span>
+        <button data-action="delete" data-id="${esc(t.id)}" ${t.status==='pending_delete'?'disabled':''}>删除</button></div>
       </td>`;
     tbody.appendChild(tr);
   });
-  pager('tasksPager', allTasks.length, pg, (p: number) => { state.pageState.tasks = p; ctx.loadTasks(); });
+  pager('tasksPager', filteredTasks.length, pg, (p: number) => { state.pageState.tasks = p; ctx.loadTasks(); });
   tbody.querySelectorAll('button').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.forceTaskRender = true;
@@ -141,6 +149,14 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
            ctx.scheduleLoadAll();
            return;
          }
+       if (action === 'export-download') {
+         try {
+           await downloadWithAuth('/tasks/' + encodeURIComponent(String(id)) + '/export', String(id) + '.json');
+           showToast('已生成并下载产物', 'ok');
+         } catch (e) { showToast('下载失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
+         ctx.scheduleLoadAll();
+         return;
+       }
        if (action === 'delete' && !confirm('确认删除任务？')) return;
        const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
       const method = action === 'delete' ? 'DELETE' : 'POST';

@@ -134,13 +134,13 @@ h3 { font-size: 15px; color: var(--ink); }
   border-radius: var(--radius-s);
   padding: 9px 14px;
   margin-bottom: 12px;
-  max-width: 880px;
   color: var(--text-2);
   font-size: 13px;
 }
 .help summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 .help ul { line-height: 1.75; margin: 6px 0 4px 18px; padding: 0; }
-.hint { font-size: 12.5px; color: var(--text-2); line-height: 1.65; max-width: 840px; margin: 2px 0 12px; }
+.hint { font-size: 12.5px; color: var(--text-2); line-height: 1.65; margin: 2px 0 12px; width: 100%; }
+.fmt-example { background:#fff; color:var(--text-1); border:1px solid var(--line-soft); border-radius:var(--radius-s); padding:10px 14px; overflow-x:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; line-height:1.7; margin:8px 0; }
 .muted { color: var(--text-2); font-size: 12.5px; }
 .actions-label { font-size: 11px; color: var(--text-3); margin-right: 2px; }
 .note-faint { font-size: 11px; color: var(--text-3); }
@@ -271,7 +271,9 @@ pre {
 /* 日志全文随页面滚动展开，不在块内固定高度滚动；长行折行 */
 #logTail { max-height: none; overflow: visible; white-space: pre-wrap; word-break: break-all; }
 #auditLog { white-space: pre-wrap; word-break: break-all; }
-#reviewSummary { margin: 6px 0; }
+#reviewSummary { margin: 8px 0; padding: 10px 14px; background: #f7f9fb; border: 1px solid var(--line-soft); border-radius: var(--radius-s); }
+#view-proxy .row { margin: 6px 0; }
+#view-proxy h3 { margin: 10px 0; }
 #proxyYaml { width: 100%; font-family: var(--mono); font-size: 12px; }
 #proxyUrl { flex: 1; min-width: 220px; }
 
@@ -324,6 +326,7 @@ pre {
 
 /* ---------- 版本列表（重译页） ---------- */
 .ver-row { margin: 2px 0; }
+.ver-target { overflow-wrap:anywhere; }
 .ver-num { font-size: 11px; font-weight: 700; color: var(--text-2); }
 .ver-diff { display: flex; gap: 8px; margin-top: 4px; }
 .ver-diff > div {

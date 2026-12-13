@@ -31,6 +31,7 @@ function statusZh(s: unknown) {
     cancelled: '已取消',
     failed: '失败',
     pending_delete: '待删除',
+    deleted: '已删除',
     importing: '导入中',
     untranslated: '未翻译',
     translated: '翻译完成',

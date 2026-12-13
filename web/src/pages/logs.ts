@@ -13,6 +13,10 @@ export async function loadLogs(ctx: AppContext) {
   if (dateInput && !dateInput.value) dateInput.value = todayStr();
   const date = dateInput?.value || '';
   const realtime = logsRealtimeOn();
+  const psLabel = document.getElementById('logPageSize')?.parentElement as HTMLElement | null;
+  if (psLabel) psLabel.style.display = realtime ? 'none' : '';
+  const pagerEl = document.getElementById('logsPager');
+  if (pagerEl) pagerEl.style.display = realtime ? 'none' : '';
   const page = realtime ? 1 : state.pageState.logs;
   const pageSize = state.logsPageSize;
   const offset = realtime ? 0 : (page - 1) * pageSize;
@@ -27,4 +31,3 @@ export async function loadLogs(ctx: AppContext) {
   document.getElementById('logTail')!.textContent = lines.join('\n');
   pager('logsPager', ((data.total as number) ?? lines.length), realtime ? 1 : page, (p: number) => { state.pageState.logs = p; if (!logsRealtimeOn()) ctx.loadLogs(); }, pageSize as number);
 }
-

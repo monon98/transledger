@@ -29,6 +29,7 @@ import { appendLedger, resolveEntryState, type EntryState } from '../../infrastr
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
 import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags } from './send-text.js';
+import { renderJsonSkeletonText } from '../../application/format/zip.js';
 
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
@@ -562,7 +563,18 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const rows = LedgerRowSchema.partial().array().parse(storage.db.prepare('SELECT idx, source, target, state FROM ledger WHERE task_id=? ORDER BY idx').all(id));
           const fsPromises = await import('node:fs/promises');
           await fsPromises.mkdir('data/output', { recursive: true });
-          await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(buildExportMap(rows), null, 2));
+          let outText = JSON.stringify(buildExportMap(rows), null, 2);
+          try {
+            const man = JSON.parse(await fsPromises.readFile(`data/tasks/${id}/manifest.json`, 'utf-8')) as { format?: unknown; files?: Array<{ kind?: unknown; skeletonFile?: unknown }> };
+            const rec = man.format === 'json' && Array.isArray(man.files) ? man.files[0] : undefined;
+            if (rec && (rec.kind === 'json-array' || rec.kind === 'json-map') && typeof rec.skeletonFile === 'string') {
+              const skel = await fsPromises.readFile(`data/tasks/${id}/${rec.skeletonFile.split(/[\\/]/).pop()}`, 'utf-8');
+              const tmap = new Map<number, string>();
+              for (const r of rows) { if (r.target && r.state !== 'untranslated' && r.state !== 'failed') tmap.set(Number(r.idx ?? 0), String(r.target)); }
+              outText = renderJsonSkeletonText(rec.kind, skel, tmap);
+            }
+          } catch {}
+          await fsPromises.writeFile(`data/output/${id}.json`, outText);
           try {
             const stat = await fsPromises.stat(`data/output/${id}.json`);
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);

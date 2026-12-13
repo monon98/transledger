@@ -8,7 +8,7 @@ import { processZipBuffer, ZipImportError, type ZipFileRecord, type ZipManifest,
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join as pathJoin } from 'node:path';
 
-type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown };
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown; jsonSkeleton?: unknown; jsonKind?: unknown };
 import { insertImportingTask, getTaskStatus } from '../../../infrastructure/storage/repositories/tasks.js';
 import { listLedgerSourcesByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { getCheckpointData } from '../../../infrastructure/storage/repositories/checkpoint.js';
@@ -36,7 +36,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
     importingTasks, runningTasks, runTaskImport, runTermExtraction, runTranslationService, broadcastImportProgress, setImportCheckpoint,
   } = ctx;
 
-    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, forceReanalyzeTerms: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' } } } } }, async (req, reply) => {
+    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, forceReanalyzeTerms: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' }, jsonSkeleton: { type: 'string' }, jsonKind: { type: 'string' } } } } }, async (req, reply) => {
       const body = req.body as ImportBody | null;
       const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');
       // 默认任务名：原文件名（不含后缀）-YYMMDD.hhmmss；显式 name/taskName 优先（见下行）

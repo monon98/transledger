@@ -75,14 +75,17 @@ export async function loadGlossary(ctx: AppContext) {
       const row = btn.closest('tr')!;
       const kindSel = row.querySelector('select[data-field=kind]')!;
       const kind = kindSel ? kindSel.value : 'candidate';
+      if (!confirm('确定删除术语「' + term + '」？' + (kind === 'fixed' ? ' 受影响词条将标记需重译。' : ''))) return;
       const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : '';
       const params = new URLSearchParams();
       params.set('taskId', scope);
       // 固定译文删除需要重译受影响词条；候选术语/保留原文删除不需要
       if (kind === 'fixed') { params.set('retranslateAffected','1'); params.set('async','1'); }
+      try {
+        await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' });
+      } catch (e) { showToast('删除失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); return; }
       row.remove();
       showToast(kind === 'fixed' ? '术语已删除，受影响词条正在后台标记重译' : '术语已删除', 'ok');
-      await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' }).catch(()=>{});
       ctx.loadGlossary();
     });
   });
@@ -90,10 +93,13 @@ export async function loadGlossary(ctx: AppContext) {
   tbody.querySelectorAll('button[data-action=force-retranslate]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
+      if (!confirm('将引用术语「' + term + '」的词条标记为需重译，确定？')) return;
       const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : '';
       const params = new URLSearchParams();
       if (scope) params.set('taskId', scope);
-      await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' }).catch(()=>{});
+      try {
+        await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' });
+      } catch (e) { showToast('标记失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); return; }
       showToast('已标记相关词条需重译', 'ok');
     });
   });
@@ -106,7 +112,9 @@ export async function loadGlossary(ctx: AppContext) {
       const target = row.querySelector('td:nth-child(3)')!.textContent.trim();
       const targetVal = target === '-' ? null : target;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-      await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) }).catch(()=>{});
+      try {
+        await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) });
+      } catch (e) { showToast('更新失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); return; }
       showToast('类型已更新', 'ok');
     });
   });
@@ -121,7 +129,9 @@ export async function loadGlossary(ctx: AppContext) {
       const target = val.trim() || null;
       const kind = row.querySelector('select[data-field=kind]')!.value;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-      await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }).catch(()=>{});
+      try {
+        await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) });
+      } catch (e) { showToast('保存失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); return; }
       showToast('译文已更新', 'ok');
       ctx.loadGlossary();
     });

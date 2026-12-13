@@ -40,11 +40,11 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     markBtn.disabled = !pageEntries.length;
     markBtn.onclick = async () => {
       if (!pageEntries.length) return;
-      if (!confirm('将当前分页 ' + pageEntries.length + ' 条全部置为重翻译？')) return;
+      if (!confirm('将当前分页 ' + pageEntries.length + ' 条全部置为需重译？')) return;
       markBtn.disabled = true;
       try {
         const res = await api('/ledger/batch-retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: pageEntries.map(r => ({ taskId: r.task_id, idx: r.idx })) }) });
-        showToast('已置为重翻译 ' + ((res && res.affected) ?? pageEntries.length) + ' 条', 'ok');
+        showToast('已置为需重译 ' + ((res && res.affected) ?? pageEntries.length) + ' 条', 'ok');
       } catch { showToast('批量标记失败', 'error'); }
       ctx.loadReview(); ctx.loadRetranslate();
     };
@@ -129,14 +129,14 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     const tr = document.createElement('tr');
     const st = reviewStatusOf(r);
     const failType = (r.error && st === 'failed') ? failureTypeZh(r.error) : '';
-    const nrReasonMap: Record<string, string> = { manual: '手动标记', qa: '校验未过', term: '术语不符', 'term+qa': '术语+校验' };
+    const nrReasonMap: Record<string, string> = { manual: '手动标记', qa: '校验未过', term: '术语不符', 'term+qa': '术语+校验', glossary: '术语变更', revalidate: '复核释放' };
     const nrReason = st === 'needs_retranslate' ? (nrReasonMap[String(r.state_reason || '')] || '') : '';
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : nrReason ? `${reviewStatusZh(st)}（${nrReason}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translation' && st !== 'untranslated';
     tr.innerHTML = `<td>${esc(r.idx)}</td><td class="cell-wrap">${esc(r.source || '-')}</td><td class="cell-wrap">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
       <td>
         <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
-        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为重翻译</button>` : ''}
+        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为需重译</button>` : ''}
         <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
         ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button>` : ''}
       </td>`;
@@ -159,7 +159,10 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task;
       const idx = btn.dataset.idx;
-      await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) }).catch(()=>{});
+      try {
+        await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) });
+        showToast('已标记需重译', 'ok');
+      } catch { showToast('标记失败，请稍后重试', 'error'); }
       ctx.loadReview();
       ctx.loadRetranslate();
     });
@@ -168,7 +171,10 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task;
       const idx = btn.dataset.idx;
-      await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) }).catch(()=>{});
+      try {
+        await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) });
+        showToast('已取消重译标记', 'ok');
+      } catch { showToast('操作失败，请稍后重试', 'error'); }
       ctx.loadReview();
       ctx.loadRetranslate();
     });
@@ -179,8 +185,11 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       const text = prompt('请输入译文');
       if (text === null) return;
       if (!text.trim()) { showToast('译文不能为空', 'error'); return; }
-      await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/apply-translation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }).catch(()=>{});
-      showToast('译文已保存', 'ok'); ctx.loadReview(); ctx.loadRetranslate();
+      try {
+        await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/apply-translation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+        showToast('译文已保存', 'ok');
+      } catch { showToast('保存失败，请稍后重试', 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
     });
   });
   tbody.querySelectorAll('button[data-action=manual-translate]').forEach((btn) => {
@@ -208,8 +217,11 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
   tbody.querySelectorAll('button[data-action=keep-original]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const tid = btn.dataset.task; const idx = btn.dataset.idx;
-      await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) }).catch(()=>{});
-      showToast('已标记为无需翻译（译文回退原文）', 'ok');
+      try {
+        const r = await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) });
+        if (r && r.error) throw new Error(r.error);
+        showToast('已保留原文（译文回退原文，旧译文保留在历史版本中）', 'ok');
+      } catch { showToast('保留原文失败，请稍后重试', 'error'); }
       ctx.loadReview(); ctx.loadRetranslate();
     });
   });

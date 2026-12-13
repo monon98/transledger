@@ -140,6 +140,30 @@ describe('async task import (POST /tasks)', () => {
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id).c).toBe(0);
   });
 
+  it('ordinary JSON import preserves shape on export (array objects, string array, map)', async () => {
+    const skeleton1 = '[\n  {\n    "source": "Cat",\n    "target": "猫",\n    "note": "n"\n  },\n  {\n    "source": "Dog"\n  }\n]';
+    const id1 = `imp-shape-arr-${Date.now()}`;
+    await callPost({ id: id1, entries: [{ idx: 0, source: 'Cat', target: '猫' }, { idx: 1, source: 'Dog', target: '狗' }], fileName: 'arr.json', jsonSkeleton: skeleton1, jsonKind: 'json-array' });
+    await ctx.whenImportSettled(id1);
+    const exportHandler = handlers.get('GET /tasks/:id/export');
+    const res1 = await exportHandler({ params: { id: id1 } }, fakeReply());
+    const text1 = typeof res1?.payload === 'string' ? res1.payload : JSON.stringify(res1?.payload ?? res1);
+    expect(text1).toContain('"note": "n"');
+    expect(text1).toContain('"source": "Dog"');
+    expect(text1).toContain('"target": "狗"');
+    expect(text1).not.toContain('"Dog":');
+    const id2 = `imp-shape-str-${Date.now()}`;
+    await callPost({ id: id2, entries: [{ idx: 0, source: 'Cat', target: '猫' }, { idx: 1, source: 'Dog', target: '狗' }], fileName: 'str.json', jsonSkeleton: '["Cat", "Dog"]', jsonKind: 'json-array' });
+    await ctx.whenImportSettled(id2);
+    const res2 = await exportHandler({ params: { id: id2 } }, fakeReply());
+    expect(JSON.parse(typeof res2?.payload === 'string' ? res2.payload : JSON.stringify(res2?.payload ?? res2))).toEqual(['猫', '狗']);
+    const id3 = `imp-shape-map-${Date.now()}`;
+    await callPost({ id: id3, entries: [{ idx: 0, source: 'Cat', target: '猫' }], fileName: 'map.json', jsonSkeleton: '{"Cat": "旧译"}', jsonKind: 'json-map' });
+    await ctx.whenImportSettled(id3);
+    const res3 = await exportHandler({ params: { id: id3 } }, fakeReply());
+    expect(JSON.parse(typeof res3?.payload === 'string' ? res3.payload : JSON.stringify(res3?.payload ?? res3))).toEqual({ Cat: '猫' });
+  });
+
   it('reports an explicit import error (status=failed + broadcast + checkpoint) instead of failing silently', async () => {
     const id = `imp-bad-${Date.now()}`;
     // 非法 idx 类型会在 ledger 批量写入时抛错，触发导入失败路径

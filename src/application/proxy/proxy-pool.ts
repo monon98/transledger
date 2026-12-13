@@ -284,11 +284,12 @@ export function createProxyPool(
   };
 
   const refreshSubscriptionFn = async (url: string): Promise<number> => {
-    const sub = findSub(url);
+    const sub = findSub(url) ?? findSubById(url);
+    const realUrl = sub?.url ?? url;
     try {
-      const text = await fetchText(url);
-      if (!sub) addSubscriptionFn(url);
-      const sid = findSub(url)?.id ?? url;
+      const text = await fetchText(realUrl);
+      if (!sub) addSubscriptionFn(realUrl);
+      const sid = findSub(realUrl)?.id ?? realUrl;
       const imported = importYaml(text, sid);
       // update sub metadata
       if (sub) {
@@ -298,7 +299,7 @@ export function createProxyPool(
         sub.status = 'active';
         sub.removedAt = null;
       } else {
-        addSubscriptionFn(url);
+        addSubscriptionFn(realUrl);
       }
       // count endpoints
       return imported;
@@ -310,10 +311,10 @@ export function createProxyPool(
         sub.status = sub.failCount >= thresholds.subscriptionFailRemove ? 'failing' : 'failing';
         if (sub.failCount >= thresholds.subscriptionFailRemove) {
           // auto remove
-          removeSubscriptionFn(url);
+          removeSubscriptionFn(realUrl);
           sub.status = 'removed';
           sub.removedAt = Date.now();
-          removedSubscriptions.push(url);
+          removedSubscriptions.push(realUrl);
         }
       }
       return 0;
