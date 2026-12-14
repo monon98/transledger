@@ -381,7 +381,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               const semanticResults = semanticChecks(sourceText, rr.text ?? '', [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords });
               qaStructureFailed = structureResults.some(c => !c.passed);
               qaSemanticFailed = semanticResults.some(c => !c.passed);
-              gateFailNames = [...structureResults, ...semanticResults].filter(c => !c.passed).map(c => c.name);
+              // 失败项名与全量校验同口径：术语门禁失败记 term-gate 置首，其后结构+语义失败项名
+              gateFailNames = [...(!termGateOk ? ['term-gate'] : []), ...[...structureResults, ...semanticResults].filter(c => !c.passed).map(c => c.name)];
               // t8c 耗尽判定逐条：本条在最终节点仍结构失败、且批内换节点循环已耗尽（去除旧 entrySuccess 批级污染）
               qaStructureExhausted = qaStructureFailed && nodeLoopExhausted && (entryStructureFailedNodes.get(i)?.has(nodeId) ?? false);
             } catch {}

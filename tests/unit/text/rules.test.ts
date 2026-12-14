@@ -34,6 +34,18 @@ describe('classifyEntryText generic skips', () => {
     expect(classifyEntryText('ShowMessage').skipReason).toBe('command');
   });
 
+  it('skips multi-token command sequence as command', () => {
+    expect(classifyEntryText('TransitionHistory saveMapPos').skipReason).toBe('command');
+    expect(classifyEntryText('MapControls clearGui').skipReason).toBe('command');
+    expect(classifyEntryText('SmartPath -1 Wait').skipReason).toBe('command');
+  });
+
+  it('does not skip capitalized natural phrases without compound token', () => {
+    expect(classifyEntryText('Thank You').skipReason).toBeNull();
+    expect(classifyEntryText('Save Game').skipReason).toBeNull();
+    expect(classifyEntryText('New Game Plus').skipReason).toBeNull();
+  });
+
   it('does not skip normal text', () => {
     expect(classifyEntryText('Hello world, this is a sentence.')).toEqual({ skipReason: null, tags: [] });
     expect(classifyEntryText('Oakshire')).toEqual({ skipReason: 'command', tags: [] });
@@ -74,8 +86,8 @@ describe('isSkippableText', () => {
 
 describe('TEXT_RULES registry', () => {
   it('has generic skips and one rvpacker tag in priority order', () => {
-    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'id-token', 'resource-path', 'pascal-command', 'single-capital-word', 'notetag-line', 'in-game-name']);
-    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(11);
+    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'id-token', 'resource-path', 'pascal-command', 'command-sequence', 'single-capital-word', 'notetag-line', 'in-game-name']);
+    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(12);
     expect(TEXT_RULES.filter((r) => r.scope === 'rvpacker')).toHaveLength(1);
   });
 });

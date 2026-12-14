@@ -125,6 +125,12 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可手动置重译）
         if (state === 'kept_original') {
           if (String(row.state_reason ?? '') === 'manual_keep' || keepTerms.some((t) => containsKeepTerm(source, t))) { skipped++; continue; }
+          // R1 跳过形态现命中（命令序列等规则新增后存量）→ 转无需翻译，与 translated 来态同口径
+          const clsK = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          if (clsK.skipReason) {
+            try { settleNoTranslationEntry(db, taskId, idx, clsK.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+            continue;
+          }
           // R2：译文与源文相同且无可译形态时保留原文判定仍成立（无 keep 术语命中亦然），不释放
           if (target === source && isUntranslatableShape(source)) { skipped++; continue; }
           if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedKept++;

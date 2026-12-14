@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape, isResourcePathText, isColonNumberCodeText, isSingleCapitalWordText } from '../../../src/domain/text/special.js';
+import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape, isResourcePathText, isColonNumberCodeText, isSingleCapitalWordText, isCommandSequenceText } from '../../../src/domain/text/special.js';
 
 describe('special text', () => {
   it('normalizes NFC and removes zero-width', () => {
@@ -84,6 +84,18 @@ describe('isPascalCaseCommand', () => {
   const excluded = ['Hello', 'OK', 'USE_ITEM', 'hello', 'Ab1', 'Show Message', 'A1b'];
   it.each(excluded)('excludes %j', (t) => {
     expect(isPascalCaseCommand(t)).toBe(false);
+  });
+});
+
+describe('isCommandSequenceText', () => {
+  const included = ['TransitionHistory saveMapPos', 'MapControls clearGui', 'SmartPath -1 Wait', 'UnlockClass 1 17', 'Quest SetStep 7 3', 'AddPerkPoints 1 1', 'WorldMap CloseNodeWindow', 'SmartPath -1 Auto_Cancel'];
+  it.each(included)('includes %j', (t) => {
+    expect(isCommandSequenceText(t)).toBe(true);
+  });
+
+  const excluded = ['Thank You', 'Save Game', 'Hello World.', 'iPhone Settings', 'New Game Plus', 'Main Menu', 'The Quick Brown Fox', 'You have received a new quest', 'Show Message', 'MOUSE ICON 48'];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isCommandSequenceText(t)).toBe(false);
   });
 });
 

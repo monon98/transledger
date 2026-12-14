@@ -77,6 +77,34 @@ export function isPascalCaseCommand(text: string): boolean {
 }
 
 /**
+ * 判断文本是否为多 token 命令序列（类名/方法名式指令行，无需翻译）。
+ *
+ * 规则：2–8 个空白分隔 token；首 token 以大写字母开头；每个 token 须为数字参数
+ * （如 -1、17）或标识符（字母/下划线开头、仅含字母数字下划线），且标识符 token
+ * 须以大写开头或为驼峰化合物；至少一个 token 为驼峰化合物
+ * （含小写且出现小写后紧跟大写，如 TransitionHistory、saveMapPos、clearGui）。
+ * 例：TransitionHistory saveMapPos、MapControls clearGui、SmartPath -1 Wait 命中；
+ * Thank You、Save Game、Hello World.、iPhone Settings 不命中（无化合物 token、
+ * 首 token 小写或含标点）；含纯小写普通词 token 的自然句不命中。
+ * @param text 待判定文本。
+ * @returns 是否为命令序列。
+ */
+export function isCommandSequenceText(text: string): boolean {
+  const toks = text.trim().split(/\s+/).filter(Boolean);
+  if (toks.length < 2 || toks.length > 8) return false;
+  if (!/^[A-Z]/.test(toks[0] ?? '')) return false;
+  let hasCompound = false;
+  for (const tok of toks) {
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(tok)) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tok)) return false;
+    if (/[a-z]/.test(tok) && /[a-z][A-Z]/.test(tok)) { hasCompound = true; continue; }
+    if (/^[A-Z]/.test(tok)) continue;
+    return false;
+  }
+  return hasCompound;
+}
+
+/**
  * 全角数字/标点归一化为半角（０-９ ． ， ％ －），仅供纯数字判定使用，不改变原文。
  */
 export function normalizeNumericWidth(text: string): string {

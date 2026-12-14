@@ -92,7 +92,7 @@ flowchart TD
 
 | # | 规则组 | 定义位置 | 内容 | 调用点（现行） |
 |---|---|---|---|---|
-| R1 | 文本分流规则注册表 `classifyEntryText` | `src/domain/text/rules.ts:40-53` | skip 11 项按序命中首个：纯数字→`numeric`；纯代码 / 调用式 / 控制序列 / 美元引用 / 冒号数字→`code`；标识符令牌 / 资源路径→`id`；帕斯卡命令 / 单大写词 / 注释标签行→`command`；另有 rvpacker 专属打标规则（只打标） | 导入写账本（仅无译文行）；全量校验（`validate-all.ts` 前置分流 `settleByTextRules`，`:94-95`，对有译文行同样生效） |
+| R1 | 文本分流规则注册表 `classifyEntryText` | `src/domain/text/rules.ts:40-54` | skip 12 项按序命中首个：纯数字→`numeric`；纯代码 / 调用式 / 控制序列 / 美元引用 / 冒号数字→`code`；标识符令牌 / 资源路径→`id`；帕斯卡命令 / 命令序列（多 token 类名+方法名行，如 `TransitionHistory saveMapPos`）/ 单大写词 / 注释标签行→`command`；另有 rvpacker 专属打标规则（只打标） | 导入写账本（仅无译文行）；全量校验（`validate-all.ts` 前置分流 `settleByTextRules`，`:94-95`，对有译文行同样生效） |
 | R2 | 无可译形态判定 `isUntranslatableShape` | `src/domain/text/special.ts:283-303` | 译文与原文完全相同且源文无可译形态（纯符号串、小写占比过低、词元重复 ≥3 次、词元全为标识符形态等）→ 正确保留原文 | 翻译运行结算（落 `kept_original/keep_original`）；全量校验同口径分流（见 §6） |
 | R3 | 术语门禁 `checkTermGate` | `src/application/term/term-service.ts` | 保留术语原文须保留、固定术语译文须命中；仅保留 / 固定类参与，候选不参与 | 翻译运行；全量校验 |
 | R4 | 结构检查 `structureChecks` | `src/application/quality/qa-gate.ts:81-117` | 6 项：空译文、占位符数、长度比、特殊字符串、标签序列、含下划线词 |
@@ -124,7 +124,7 @@ flowchart TD
 | 2 | 译文为空 | 未译（现行置态兼容，仍计入质量维） | `byCheck` 记空译文 / 已译项 |
 | 3 | R1 文本分流命中 | 无需翻译（原因为 skipReason 值，如 `code`），译文归一为源文、删队列行 | `byDisposition.toNoTranslation` |
 | 4 | R2 同文无可译形态（且非保留 / 固定全覆盖） | 保留原文（`keep_original`），删队列行 | `byDisposition.toKeptOriginal` |
-| 5 | R3+R4+R5 全跑 | 全过保持；未过 → 需重译，`state_reason` 维持三维，**失败检查项名同时写入 `error` 列**（逗号拼接，与翻译运行门禁失败同口径） | `byReason` 三维（兼容）+ `byCheck` 按检查项计数（可重叠） |
+| 5 | R3+R4+R5 全跑 | 全过保持；未过 → 需重译，`state_reason` 维持三维，**失败检查项名同时写入 `error` 列**（逗号拼接，术语门禁失败统一记 `term-gate` 置首位；翻译运行结算 `gate_failed` 行与全量校验需重译行同口径） | `byReason` 三维（兼容）+ `byCheck` 按检查项计数（可重叠） |
 
 分组三层口径分工明确：`state` 给任务页看大类，`state_reason` 给按原因筛选看三维，`error` 列 + `byCheck` 给失败检查项复盘；`byDisposition` 单独披露 R1/R2 分流条数。改 `state_reason` 为检查项名会破坏既有按原因分组 / 筛选的消费方，故不采用（决策 D7）。
 
