@@ -91,14 +91,13 @@ describe('frontend runtime smoke', () => {
     appMod.scheduleLoadAll(0);
     expect(state.loadAllTimer).toBe(firstTimer);
 
-    await new Promise((r) => setTimeout(r, 50));
-    expect(state.loadAllTimer).toBeNull();
+    // 轮询等待定时器执行完（固定睡眠在重载下可能假阴性）
+    await vi.waitFor(() => expect(state.loadAllTimer).toBeNull(), { timeout: 5000, interval: 10 });
 
     const afterFirst = fetchCalls;
     // a new schedule after completion runs again
     appMod.scheduleLoadAll(0);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(fetchCalls).toBeGreaterThan(afterFirst);
+    await vi.waitFor(() => expect(fetchCalls).toBeGreaterThan(afterFirst), { timeout: 5000, interval: 10 });
   });
 
   it('loadTasks same JSON different page re-renders new page', async () => {

@@ -26,3 +26,8 @@ process.env.TEST_TMP_ROOT = tmpRoot;
 // 默认把 DB_PATH 指向临时库：仅当测试代码走 env 解析 DB 路径时生效；
 // 现有测试多用 createStorage(临时路径) 与 setup 的 cwd 隔离兜底。
 process.env.DB_PATH ??= join(tmpRoot, 'test.db');
+
+// 钉死日志等级为 info：env 默认按 NODE_ENV 分档（test 环境默认 debug）会让读日志类
+// 夹具随环境漂移、且每个 HTTP 请求都写 debug 行拖慢集成测试；需要 debug 的用例
+// 应在用例内显式 setLogLevel，不要依赖环境默认。
+process.env.LOG_LEVEL ??= 'info';
