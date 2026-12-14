@@ -227,6 +227,16 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
         </label>
         <label>日志保留期(天) <input type="text" inputmode="numeric" id="logRetentionDays" min="1" value="30" class="w60"/></label>
         <button id="logRetentionSaveBtn">保存日志保留期</button>
+        <label>日志等级
+          <select id="logLevelSelect">
+            <option value="error">error（仅错误）</option>
+            <option value="warn">warn（警告+）</option>
+            <option value="info" selected>info（重要日志·生产默认）</option>
+            <option value="debug">debug（每个操作·开发模式）</option>
+            <option value="trace">trace（最详细）</option>
+            <option value="silent">silent（关闭）</option>
+          </select>
+        </label>
       </div>
       <pre id="logTail"></pre>
       <div id="logsPager"></div>

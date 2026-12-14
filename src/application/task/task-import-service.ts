@@ -287,6 +287,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           const reusedBeforeKindFilter = reusedRows.length;
           reusedRows = reusedRows.filter((r) => kindsMatch(entryKindByIdx.get(r.idx)));
           importMatchStats = { toTranslate: res.toTranslate.length, changed: res.changed.length, removed: res.removed.length, kindFilteredOut: reusedBeforeKindFilter - reusedRows.length, hashCollisions: oldRows.length - oldByHash.size };
+          log.debug({ taskId: id, baseTaskId: String(baseTaskId), ...importMatchStats, reusedKept: reusedRows.length }, 'import match planned');
           if (baseKinds.size === 0 && reusedRows.length > 0) log.info({ taskId: id, baseTaskId: String(baseTaskId), reused: reusedRows.length }, 'base task format unknown, allowing hash-exact reuse');
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));

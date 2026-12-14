@@ -759,6 +759,13 @@ if (_logSave) _logSave.addEventListener('click', async () => {
   await api('/settings/logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
   showToast('日志保留期已保存', 'ok');
 });
+const _logLevelSel = document.getElementById('logLevelSelect');
+_logLevelSel?.addEventListener('change', async () => {
+  const level = (_logLevelSel as HTMLSelectElement).value;
+  const r = await api('/settings/log-level', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ level }) }).catch(() => null);
+  if (r && r.ok) showToast('日志等级已切换为：' + r.level + (r.level === 'debug' ? '（开发模式：每个操作均记录）' : r.level === 'info' ? '（生产默认：仅记重要日志，轻量化）' : ''), 'ok');
+  else showToast('保存失败', 'error');
+});
 const _logRefresh = document.getElementById('logRefreshBtn')!;
 if (_logRefresh) _logRefresh.addEventListener('click', async () => {
   await api('/logs/refresh', { method: 'POST' }).catch(() => {});

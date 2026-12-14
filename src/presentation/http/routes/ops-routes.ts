@@ -8,7 +8,8 @@ import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { env } from '../../../config/env.js';
 import { listAuditRecent, listAuditAll } from '../../../infrastructure/storage/repositories/audit.js';
 import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArtifactDeleted, deleteArtifactByIdOrFileName, countArtifactsByTask } from '../../../infrastructure/storage/repositories/artifacts.js';
-import { setSetting as repoSetSetting } from '../../../infrastructure/storage/repositories/settings.js';
+import { setSetting as repoSetSetting, getSetting as repoGetSetting } from '../../../infrastructure/storage/repositories/settings.js';
+import { logger, getLogLevel, setLogLevel, isLogLevel, LOG_LEVELS } from '../../../infrastructure/logging/logger.js';
 
 type ArtifactRow = {
   id?: unknown; task_id?: unknown; task_name?: unknown; file_name?: unknown; file_path?: unknown;
@@ -183,6 +184,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   app.post('/settings/entry-concurrency', { schema: { body: { type: 'object', required: ['value'], properties: { value: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
     const v = Math.max(1, Math.min(200, Math.floor(Number((req.body as { value?: unknown } | null)?.value)) || 5));
     try { repoSetSetting(storage.db, 'entryConcurrency', String(v)); } catch {}
+    try { logger.info({ scope: 'settings', entryConcurrency: v }, 'entry-concurrency updated'); } catch {}
     return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
@@ -191,6 +193,18 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const n = Number(body?.retentionDays ?? body?.retention_days);
     if (Number.isFinite(n) && n > 0) setSetting('logRetentionDays', String(Math.floor(n)));
     return { retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) };
+  });
+  // 日志等级：落 app_settings 并即时生效（无需重启）。开发模式选 debug 记录每个操作；
+  // 生产模式默认 info 只记重要日志，可按需选 error/warn/info/debug/trace/silent
+  app.get('/settings/log-level', async () => ({ level: getLogLevel(), saved: repoGetSetting(storage.db, 'logLevel') ?? null, levels: [...LOG_LEVELS] }));
+  app.post('/settings/log-level', { schema: { body: { type: 'object', properties: { level: { type: 'string' }, value: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+    const body = (req.body ?? null) as { level?: unknown; value?: unknown } | null;
+    const raw = body?.level ?? body?.value;
+    if (!isLogLevel(raw)) return { error: 'invalid log level' };
+    try { repoSetSetting(storage.db, 'logLevel', raw); } catch {}
+    setLogLevel(raw);
+    try { logger.warn({ scope: 'settings', logLevel: raw }, 'log level updated'); } catch {}
+    return { ok: true, level: raw };
   });
 
   // 日志：支持 date 查询与分批

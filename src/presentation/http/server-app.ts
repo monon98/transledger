@@ -11,8 +11,9 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
-import { logger } from '../../infrastructure/logging/logger.js';
+import { logger, getLogLevel, setLogLevel, isLogLevel } from '../../infrastructure/logging/logger.js';
 import { env } from '../../config/env.js';
+import { getSetting as repoGetSetting } from '../../infrastructure/storage/repositories/settings.js';
 import { registerAuth } from './routes/auth.js';
 import { registerStaticWeb } from './static-web.js';
 import { runCleanup } from '../../runtime/daemon/cleanup-jobs.js';
@@ -27,8 +28,13 @@ export async function buildServer(dbPath: string) {
   await app.register(websocket);
   await app.register(multipart, { limits: { fileSize: 100 * 1024 * 1024, files: 1 } });
   const storage = createStorage(dbPath);
+  // 启动时应用已保存的日志等级（覆盖 env 默认）：开发默认 debug、生产默认 info，页面改过则以保存值为准
+  try {
+    const savedLevel = repoGetSetting(storage.db, 'logLevel');
+    if (savedLevel && isLogLevel(savedLevel)) setLogLevel(savedLevel);
+  } catch {}
   const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch {} };
-  log('daemon starting');
+  log(`daemon starting (log level ${getLogLevel()})`);
 
   // 请求旁路日志钩子（须在路由注册前加，保证作用于全部路由）：onRequest 只记起始时刻，
   // onResponse 按升格策略落日志——错误(>=400)、慢请求(>1s)、关键写接口(校验/导入/ledger 写)记 info，
@@ -50,7 +56,8 @@ export async function buildServer(dbPath: string) {
         || (req.method === 'POST' && (pathOnly === '/tasks' || pathOnly.startsWith('/tasks/import')))
         || (req.method === 'POST' && pathOnly.startsWith('/ledger/'));
       if (reply.statusCode >= 400 || watched || (durationMs != null && durationMs > 1000)) logger.info(fields, 'http');
-      else logger.debug(fields, 'http');
+      // 查看日志本身不记常规行：其 url 含搜索词/q 参数，记下来会回写污染日志（按词搜索时自引用）
+      else if (pathOnly !== '/logs') logger.debug(fields, 'http');
     } catch {}
   });
   app.addHook('onSend', async (_req, reply) => {

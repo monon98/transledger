@@ -74,14 +74,58 @@ export class RotatingFileStream extends Writable {
 
 const logPath = env.LOG_PATH;
 
+// 扇出流：无条件转发到 stdout 与轮转文件流。等级门槛只由 logger/子 logger 的 level 控制，
+// 不用 pino.multistream——其每个目标流（含子 logger 的克隆流）自带冻结的 level，
+// 运行时把等级升到 debug 时克隆流仍按创建时等级拦截，debug 日志写不出去（探针实证）。
+class FanoutStream extends Writable {
+  private readonly dests: Writable[];
+  constructor(dests: Writable[]) {
+    super({ highWaterMark: 1 << 20 });
+    this.dests = dests;
+  }
+  override _write(chunk: Buffer | string, _encoding: BufferEncoding, cb: (err?: Error | null) => void): void {
+    for (const d of this.dests) { try { d.write(chunk as Buffer); } catch {} }
+    cb();
+  }
+}
+
+const outStream = new FanoutStream([process.stdout, new RotatingFileStream(logPath, env.LOG_MAX_BYTES)]);
+
 export const logger = pino(
   { level: env.LOG_LEVEL, base: { pid: process.pid } },
-  pino.multistream([
-    { stream: process.stdout },
-    { stream: new RotatingFileStream(logPath, env.LOG_MAX_BYTES) },
-  ]),
+  outStream,
 );
 
+/** 可选日志等级（由弱到强：给设置页与配置校验用） */
+export const LOG_LEVELS = ['silent', 'error', 'warn', 'info', 'debug', 'trace'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export function isLogLevel(v: unknown): v is LogLevel {
+  return typeof v === 'string' && (LOG_LEVELS as readonly string[]).includes(v);
+}
+
+// 已创建的子 logger 注册表：运行时切换等级时逐个同步（pino 子 logger 有各自 level，
+// 只改根 logger 不保证已创建子 logger 跟随，故显式维护并同步）
+const childLoggers = new Set<pino.Logger>();
+let currentLevel: LogLevel = (isLogLevel(env.LOG_LEVEL) ? env.LOG_LEVEL : 'info');
+
+/** 当前生效等级 */
+export function getLogLevel(): LogLevel {
+  return currentLevel;
+}
+
+/** 运行时切换等级（落库设置调用）：根与全部已创建子 logger 即时生效，无需重启。非法等级返回 false 不改动。 */
+export function setLogLevel(level: unknown): boolean {
+  if (!isLogLevel(level)) return false;
+  currentLevel = level;
+  try { logger.level = level; } catch {}
+  for (const c of childLoggers) { try { c.level = level; } catch {} }
+  return true;
+}
+
 export function childLogger(scope: string) {
-  return logger.child({ scope });
+  const child = logger.child({ scope });
+  try { child.level = currentLevel; } catch {}
+  childLoggers.add(child);
+  return child;
 }
