@@ -17,6 +17,7 @@ import { createQueueService } from '../../application/queue/queue-service.js';
 import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
 import { classifyTranslationFailure } from '../../application/translation/failure-classifier.js';
+import { GlobalBatchBudget } from '../../application/translation/global-budget.js';
 import {
   LedgerRowSchema,
   QueueRowSchema,
@@ -55,7 +56,7 @@ export interface RunTranslationServiceDeps {
   runningTasks: Set<string>;
   importingTasks: Set<string>;
   taskStopFlags: Map<string, 'paused' | 'cancelled'>;
-  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; rampAllowed?: number; byNode: Record<string, number> }>;
+  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; rampAllowed?: number; globalInFlight?: number; globalCap?: number; byNode: Record<string, number> }>;
   broadcast: (msg: unknown) => void;
   log: Logger;
   errMsg: (e: unknown) => string;
@@ -70,6 +71,12 @@ export interface RunTranslationServiceDeps {
 
 export const createRunTranslationService = (deps: RunTranslationServiceDeps) => {
   const { storage, runningTasks, importingTasks, taskStopFlags, runStats, broadcast, log, errMsg, rowCount, proxyPool, applyProxySettingsSnapshot, getEntryConcurrency, getTermAnalysisState, sanitizeName, getRetentionDays } = deps;
+  // 跨运行全局预算：上限实时取条目并发设置与代理可用数较小者（设置变更即时生效），
+  // 与各运行自身 AIMD 串联（先爬坡、再全局预算、后认领），保证多任务并行时在飞总数有界。
+  const globalBudget = new GlobalBatchBudget(
+    () => Math.min(getEntryConcurrency(), proxyPool?.enabled ? proxyPool.activeCount() : Number.POSITIVE_INFINITY),
+    (info) => log.debug(info, 'global budget wait'),
+  );
   const buildExportMap = (rows: ExportRow[]): Record<string, string> => {
     const map: Record<string, string> = {};
     for (const r of rows) {
@@ -504,7 +511,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           broadcast({ type: 'concurrency-capped', id, totalSlots: globalConcurrency, activeProxies });
         }
         const effectiveConcurrency = Math.max(1, Math.min(globalConcurrency, proxyPool?.enabled ? activeProxies : globalConcurrency));
-        runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, rampAllowed: 1, byNode: {} });
+        runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, rampAllowed: 1, globalInFlight: globalBudget.snapshot().globalInFlight, globalCap: globalBudget.snapshot().globalCap, byNode: {} });
         let inFlightBatches = 0;
         // 并发渐进爬坡（AIMD）：全局并发只是上限，不是启动目标。初始仅放行 1 批，
         // 每批成功按 +1/limit 加性扩张（约 limit 次成功后 +1），任一批失败折半收缩，
@@ -538,7 +545,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             log.warn({ taskId: id, rampAllowed: after, cap: effectiveConcurrency }, 'concurrency ramp down after batch failure');
           }
         };
-        log.info({ taskId: id, cap: effectiveConcurrency, rampStart: 1 }, 'concurrency ramp start (cap is a maximum, not a target)');
+        const refreshGlobalStats = () => {
+          const st = runStats.get(id);
+          if (st) { const s = globalBudget.snapshot(); st.globalInFlight = s.globalInFlight; st.globalCap = s.globalCap; }
+        };
+        log.info({ taskId: id, cap: effectiveConcurrency, rampStart: 1, globalInFlight: globalBudget.snapshot().globalInFlight, globalCap: globalBudget.snapshot().globalCap }, 'concurrency ramp start (cap is a maximum, not a target)');
         const claimBatch = () => {
           // 只预读有限窗口（组批最多 30 条）：避免每批认领都全量解析 pending 队列行
           const rows = QueueRowSchema.partial().array().parse(storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 200").all(id));
@@ -630,9 +641,19 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 爬坡门控：先拿到放行名额再认领（名额不足时在此等待，等待期间响应停止标志）
             const acquired = await rampAcquire();
             if (!acquired) { log.info({ taskId: id, stop: taskStopFlags.get(id) }, 'run worker stopping at batch boundary'); break; }
+            // 跨运行全局预算：先过本运行爬坡，再申请全局在飞名额（排队期间响应停止标志）
+            const budgetOk = await globalBudget.acquire(id, () => !!taskStopFlags.get(id));
+            if (!budgetOk) {
+              rampInUse = Math.max(0, rampInUse - 1);
+              log.info({ taskId: id, stop: taskStopFlags.get(id) }, 'run worker stopping at batch boundary');
+              break;
+            }
+            refreshGlobalStats();
             const batch = claimBatch();
             if (batch.length === 0) {
               rampInUse = Math.max(0, rampInUse - 1);
+              globalBudget.release();
+              refreshGlobalStats();
               if (inFlightBatches > 0) { await new Promise((r) => setTimeout(r, 50)); continue; }
               break;
             }
@@ -649,6 +670,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             finally {
               inFlightBatches = Math.max(0, inFlightBatches - 1);
               rampInUse = Math.max(0, rampInUse - 1);
+              globalBudget.release();
+              refreshGlobalStats();
               // 结算层信号：抛异常或整批全失败才折半收缩；至少一条结算成功才扩张；纯复用批（无发送）不计量
               if (rampMeasured) { if (batchFailed || !batchSettledOk) rampFailure(); else rampSuccess(); }
               const st = runStats.get(id); if (st) { st.inFlight = Math.max(0, st.inFlight - 1); st.byNode[nid] = Math.max(0, (st.byNode[nid] ?? 1) - 1); }
