@@ -217,7 +217,7 @@ document.getElementById('proxyHealthBtn')!.addEventListener('click', async () =>
 });
 
 document.getElementById('reviewLoadBtn')!.addEventListener('click', () => { state.pageState.review = 1; loadReview(); });
-document.getElementById('reviewKeyword')!.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.review = 1; loadReview(); } });
+for (const _id of ['reviewSourceKeyword', 'reviewTargetKeyword']) document.getElementById(_id)!.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.review = 1; loadReview(); } });
 document.getElementById('reviewStatusFilter')!.addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
 document.getElementById('reviewTaskSelect')?.addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
 
@@ -826,6 +826,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
       const ws = new WebSocket(wsUrl);
       ws.onopen = () => {
         opened = true;
+        state.wsConnected = true;
         const banner = document.getElementById('wsBanner')!;
         if (banner) banner.style.display = 'none';
       };
@@ -959,6 +960,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
         } catch {}
       };
       ws.onclose = () => {
+        state.wsConnected = false;
         // 断线/漏事件时提示刷新，避免静默不同步；自动重连并用最新 token
         const banner = document.getElementById('wsBanner')!;
         if (banner) banner.style.display = 'block';
@@ -976,6 +978,15 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
 
 
 scheduleLoadAll();
+// 任务页轮询兜底：WS 未连接（断线/未握手）时，每 4 秒仅在任务页可见、页面未隐藏且有运行中/导入中任务时拉列表；
+// WS 正常时由 progress 定时推送驱动 loadAll，此处跳过避免双重请求。
+setInterval(() => {
+  if (state.wsConnected) return;
+  if (document.hidden) return;
+  if (currentRoute() !== 'tasks') return;
+  if (!state.hasActiveTasks) return;
+  loadTasks();
+}, 4000);
 // 仅作兜底（WS 断线/漏事件时），避免频繁全量重建 DOM 影响编辑
 export { loadAll, scheduleLoadAll, loadTasks };
 export { waitForImportCompletion };

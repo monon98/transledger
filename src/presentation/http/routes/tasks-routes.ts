@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
-import { countLedgerByTask, countLedgerByState, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, countLedgerRetranslateTotalByTask, countLedgerRetranslatedByTask, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
@@ -46,19 +46,14 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const excludePendingDelete = req.query?.excludePendingDelete === 'true' || req.query?.excludePendingDelete === '1';
       const status = req.query?.status;
       const tasks = listTasksFiltered(storage.db, { excludePendingDelete, status });
+      // 单条 GROUP BY 聚合替代逐任务多次 COUNT（口径不变，见 countLedgerAggregatesByTasks）
+      const aggregates = countLedgerAggregatesByTasks(storage.db, tasks.map((t) => t.id));
       return tasks.map((t) => {
-        const total = countLedgerByTask(storage.db, t.id);
-        const done = countLedgerDoneByTask(storage.db, t.id);
-        const noTranslation = countLedgerByState(storage.db, t.id, 'no_translation');
-        const retranslateTotal = countLedgerRetranslateTotalByTask(storage.db, t.id);
-        const retranslateDone = countLedgerRetranslatedByTask(storage.db, t.id);
-        // 统一用 stateCounts 返回
-        const stateCounts: Record<string, number> = {};
-        for (const s of ENTRY_STATES) {
-          stateCounts[s] = countLedgerByState(storage.db, t.id, s);
-        }
+        const agg = aggregates.get(t.id);
+        const total = agg?.total ?? 0;
+        const done = agg?.done ?? 0;
         const st = runStats.get(t.id);
-        return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation, retranslateTotal, retranslateDone, stateCounts, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
+        return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation: agg?.noTranslation ?? 0, retranslateTotal: agg?.retranslateTotal ?? 0, retranslateDone: agg?.retranslateDone ?? 0, stateCounts: agg?.stateCounts ?? {}, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
       });
     });
 
@@ -243,13 +238,13 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         if (c > 0) total = c;
       } catch {}
       let noTranslation = 0;
-      try { noTranslation = countLedgerByState(storage.db, id, 'no_translation'); } catch {}
+      let stateCounts: Record<string, number> = {};
+      try {
+        const agg = countLedgerAggregatesByTasks(storage.db, [id]).get(id);
+        noTranslation = agg?.noTranslation ?? 0;
+        stateCounts = agg?.stateCounts ?? {};
+      } catch {}
       const st = runStats.get(id);
-      // stateCounts
-      const stateCounts: Record<string, number> = {};
-      for (const s of ENTRY_STATES) {
-        stateCounts[s] = countLedgerByState(storage.db, id, s);
-      }
       return { stage, data, done, total, noTranslation, stateCounts, terms: getTermAnalysisState(id), ...(st ? { runStats: st } : {}) };
     });
 

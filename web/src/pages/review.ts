@@ -18,18 +18,36 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
   if (cur) sel.value = String(cur);
   const tid = (sel as HTMLSelectElement).value || '';
   const statusFilter = (document.getElementById('reviewStatusFilter') as HTMLSelectElement).value;
+  // 双框 AND 过滤：原文框只匹配原文、译文框只匹配译文，空框不过滤；正则模式区分大小写，非正则保持小写包含
+  const srcKw = (document.getElementById('reviewSourceKeyword') as HTMLInputElement | null)?.value || '';
+  const tgtKw = (document.getElementById('reviewTargetKeyword') as HTMLInputElement | null)?.value || '';
+  const useRegex = !!(document.getElementById('reviewRegex') as HTMLInputElement | null)?.checked;
+  let srcRe: RegExp | null = null;
+  let tgtRe: RegExp | null = null;
+  if (useRegex) {
+    try {
+      if (srcKw) srcRe = new RegExp(srcKw);
+      if (tgtKw) tgtRe = new RegExp(tgtKw);
+    } catch (e) {
+      showToast('正则表达式无效：' + (e instanceof Error ? e.message : String(e)), 'error');
+      return;
+    }
+  }
+  const srcNeedle = srcKw.trim().toLowerCase();
+  const tgtNeedle = tgtKw.trim().toLowerCase();
   const rows = await api('/ledger' + (tid ? '?taskId=' + encodeURIComponent(String(tid)) : '')).catch(() => []);
   const tbody = document.getElementById('reviewBody')!;
   tbody.innerHTML = '';
-  const kw = (document.getElementById('reviewKeyword')!.value || '').trim().toLowerCase();
   const filtered = (Array.isArray(rows) ? rows : []).filter(r => {
     const st = reviewStatusOf(r);
     if (statusFilter === 'all') return true;
     return st === statusFilter;
   }).filter(r => {
-    if (!kw) return true;
-    const hay = ((r.source || '') + ' ' + (r.target || '')).toLowerCase();
-    return hay.includes(kw);
+    const source = String(r.source || '');
+    const target = String(r.target || '');
+    if (srcRe ? !srcRe.test(source) : (srcNeedle && !source.toLowerCase().includes(srcNeedle))) return false;
+    if (tgtRe ? !tgtRe.test(target) : (tgtNeedle && !target.toLowerCase().includes(tgtNeedle))) return false;
+    return true;
   });
   const pg = state.pageState.review;
   const reviewPs = pageSizeFor('review');

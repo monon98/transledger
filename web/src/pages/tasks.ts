@@ -6,6 +6,8 @@ import { showToast, pager } from '../ui';
 export async function loadTasks(ctx: AppContext, force: unknown) {
   const tasks = await api('/tasks').catch(() => []);
   const _rawTasks = Array.isArray(tasks) ? tasks : [];
+  // 供任务页轮询兜底判定：存在运行中/导入中任务才定时拉列表（须在签名去重早返回之前更新）
+  state.hasActiveTasks = _rawTasks.some((t) => t?.status === 'running' || t?.status === 'importing');
   const _sig = JSON.stringify({ d: _rawTasks, p: state.pageState.tasks });
   const _forced = !!force || state.forceTaskRender;
   state.forceTaskRender = false;

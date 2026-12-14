@@ -15,6 +15,8 @@ interface AppState {
   importJob: Record<string, unknown> | null;
   notifyTaskId: string | null;
   notifyKind: string;
+  wsConnected: boolean;
+  hasActiveTasks: boolean;
 }
 export const state: AppState = {
   routes: ['tasks', 'terms', 'review', 'retranslate', 'artifacts', 'nodes', 'proxy', 'logs', 'audit'],
@@ -32,6 +34,8 @@ export const state: AppState = {
   importJob: null,
   notifyTaskId: null,
   notifyKind: '',
+  wsConnected: false,
+  hasActiveTasks: false,
 };
 
 export function pageSizeFor(key: string) {

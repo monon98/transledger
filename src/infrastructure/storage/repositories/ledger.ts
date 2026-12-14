@@ -63,6 +63,48 @@ export function countLedgerRetranslatedByTask(db: DatabaseSync, taskId: string):
   return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state='retranslated'", taskId);
 }
 
+export interface TaskStateAggregate {
+  total: number;
+  done: number;
+  noTranslation: number;
+  retranslateTotal: number;
+  retranslateDone: number;
+  stateCounts: Record<string, number>;
+}
+
+/**
+ * 批量聚合多任务台账计数：单条 GROUP BY 查询替代逐任务多次 COUNT。
+ * 口径与逐项计数函数一致：total=全部行；done=translated/retranslated/needs_retranslate 且译文非空；
+ * retranslateTotal=needs_retranslate+retranslated；retranslateDone=retranslated；stateCounts 仅含 ENTRY_STATES 键。
+ */
+export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]): Map<string, TaskStateAggregate> {
+  const result = new Map<string, TaskStateAggregate>();
+  const init = (): TaskStateAggregate => {
+    const stateCounts: Record<string, number> = {};
+    for (const s of ENTRY_STATES) stateCounts[s] = 0;
+    return { total: 0, done: 0, noTranslation: 0, retranslateTotal: 0, retranslateDone: 0, stateCounts };
+  };
+  for (const id of taskIds) if (!result.has(id)) result.set(id, init());
+  if (taskIds.length === 0) return result;
+  const ph = taskIds.map(() => '?').join(',');
+  const rows = cachedAll<{ task_id?: unknown; state?: unknown; c?: unknown; ct?: unknown }>(db, `SELECT task_id, state, COUNT(*) AS c, SUM(CASE WHEN target IS NOT NULL AND target != '' THEN 1 ELSE 0 END) AS ct FROM ledger WHERE task_id IN (${ph}) GROUP BY task_id, state`, ...taskIds);
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
+  for (const row of rows) {
+    const agg = result.get(String(row.task_id ?? ''));
+    if (!agg) continue;
+    const c = num(row.c);
+    const ct = num(row.ct);
+    const st = String(row.state ?? '');
+    agg.total += c;
+    if (Object.prototype.hasOwnProperty.call(agg.stateCounts, st)) agg.stateCounts[st] = (agg.stateCounts[st] ?? 0) + c;
+    if (st === 'no_translation') agg.noTranslation += c;
+    if (st === 'translated' || st === 'retranslated' || st === 'needs_retranslate') agg.done += ct;
+    if (st === 'needs_retranslate' || st === 'retranslated') agg.retranslateTotal += c;
+    if (st === 'retranslated') agg.retranslateDone += c;
+  }
+  return result;
+}
+
 export function getLedgerSource(db: DatabaseSync, taskId: string, idx: number): { source?: unknown } | undefined {
   return cachedGet<{ source?: unknown }>(db, 'SELECT source FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
 }
