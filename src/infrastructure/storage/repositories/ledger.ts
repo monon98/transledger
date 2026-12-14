@@ -39,12 +39,12 @@ export function countLedgerByState(db: DatabaseSync, taskId: string, state: Entr
 
 export function countLedgerDoneByTask(db: DatabaseSync, taskId: string): number {
   // 兼容旧调用：success states that have target
-  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state IN ('translated','retranslated','needs_retranslate') AND target IS NOT NULL AND target != ''", taskId);
+  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state IN ('translated','needs_retranslate') AND target IS NOT NULL AND target != ''", taskId);
 }
 
 export function countLedgerDoneAltByTask(db: DatabaseSync, taskId: string): number {
-  // "done" for progress includes: translated, retranslated, needs_retranslate, no_translation (all have target)
-  return countOf(db, "SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','retranslated','needs_retranslate','no_translation') AND target IS NOT NULL AND target <> ''", taskId);
+  // "done" for progress includes: translated, needs_retranslate, no_translation (all have target; retranslated 为待选择不计完成)
+  return countOf(db, "SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','needs_retranslate','no_translation') AND target IS NOT NULL AND target <> ''", taskId);
 }
 
 export function countDistinctLedgerIdxByTask(db: DatabaseSync, taskId: string): number {
@@ -55,12 +55,16 @@ export function countLedgerByChannel(db: DatabaseSync, taskId: string, channel: 
   return countOf(db, 'SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel=?', taskId, channel);
 }
 
+const RETRANSLATE_HISTORY_EXISTS = "(SELECT COUNT(*) FROM entry_versions v WHERE v.task_id=l.task_id AND v.idx=l.idx) >= 2";
+
 export function countLedgerRetranslateTotalByTask(db: DatabaseSync, taskId: string): number {
-  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state IN ('needs_retranslate','retranslated')", taskId);
+  // 重译率口径：有重译历史的词条 = 版本数>=2 或状态为需重译/待选择（retranslated 现为待选择语义）
+  return countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND (l.state IN ('needs_retranslate','retranslated') OR ${RETRANSLATE_HISTORY_EXISTS})`, taskId);
 }
 
 export function countLedgerRetranslatedByTask(db: DatabaseSync, taskId: string): number {
-  return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state='retranslated'", taskId);
+  // 重译已采纳完成 = translated 且有重译历史（版本数>=2）
+  return countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND l.state='translated' AND ${RETRANSLATE_HISTORY_EXISTS}`, taskId);
 }
 
 export interface TaskStateAggregate {
@@ -74,8 +78,8 @@ export interface TaskStateAggregate {
 
 /**
  * 批量聚合多任务台账计数：单条 GROUP BY 查询替代逐任务多次 COUNT。
- * 口径与逐项计数函数一致：total=全部行；done=translated/retranslated/needs_retranslate 且译文非空；
- * retranslateTotal=needs_retranslate+retranslated；retranslateDone=retranslated；stateCounts 仅含 ENTRY_STATES 键。
+ * 口径与逐项计数函数一致：total=全部行；done=translated/needs_retranslate 且译文非空；
+ * retranslateTotal=有重译历史（版本数>=2 或需重译/待选择）；retranslateDone=其中已 translated；stateCounts 仅含 ENTRY_STATES 键。
  */
 export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]): Map<string, TaskStateAggregate> {
   const result = new Map<string, TaskStateAggregate>();
@@ -98,9 +102,13 @@ export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]
     agg.total += c;
     if (Object.prototype.hasOwnProperty.call(agg.stateCounts, st)) agg.stateCounts[st] = (agg.stateCounts[st] ?? 0) + c;
     if (st === 'no_translation') agg.noTranslation += c;
-    if (st === 'translated' || st === 'retranslated' || st === 'needs_retranslate') agg.done += ct;
-    if (st === 'needs_retranslate' || st === 'retranslated') agg.retranslateTotal += c;
-    if (st === 'retranslated') agg.retranslateDone += c;
+    if (st === 'translated' || st === 'needs_retranslate') agg.done += ct;
+  }
+  // 重译历史口径需版本表，逐任务补计数（与逐项函数一致）
+  for (const [tid, agg] of result) {
+    if (agg.total === 0) continue;
+    agg.retranslateTotal = countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND (l.state IN ('needs_retranslate','retranslated') OR ${RETRANSLATE_HISTORY_EXISTS})`, tid);
+    agg.retranslateDone = countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND l.state='translated' AND ${RETRANSLATE_HISTORY_EXISTS}`, tid);
   }
   return result;
 }

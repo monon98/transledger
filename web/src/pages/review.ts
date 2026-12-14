@@ -81,6 +81,20 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       ctx.loadReview(); ctx.loadRetranslate();
     };
   }
+  const translatedPageBtn = document.getElementById('reviewTranslatedPageBtn')!;
+  if (translatedPageBtn) {
+    translatedPageBtn.disabled = !pageEntries.length;
+    translatedPageBtn.onclick = async () => {
+      if (!pageEntries.length) return;
+      if (!confirm('将当前分页 ' + pageEntries.length + ' 条全部置为翻译完成（仅对需重译条目生效）？')) return;
+      translatedPageBtn.disabled = true;
+      try {
+        const res = await api('/ledger/batch-translated', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: pageEntries.map(r => ({ taskId: r.task_id, idx: r.idx })) }) });
+        showToast('已置为翻译完成 ' + ((res && res.affected) ?? pageEntries.length) + ' 条', 'ok');
+      } catch { showToast('批量置为翻译完成失败', 'error'); }
+      ctx.loadReview(); ctx.loadRetranslate();
+    };
+  }
   const validateBtn = document.getElementById('reviewValidateBtn')!;
   if (validateBtn) {
     validateBtn.disabled = !tid;
@@ -155,7 +169,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       <td>
         <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
         ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为需重译</button>` : ''}
-        <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为已翻译</button>
+        <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为翻译完成</button>
         ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button>` : ''}
       </td>`;
     tbody.appendChild(tr);
@@ -167,7 +181,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     const counts: Record<string, number> = { untranslated:0, translated:0, needs_retranslate:0, retranslated:0, no_translation:0, kept_original:0, gate_failed:0, failed:0 };
     (Array.isArray(rows) ? rows : []).forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
     const parts = [
-      ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','已重译'],['kept_original','保留原文'],['gate_failed','门禁未过'],['failed','翻译失败']
+      ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','待选择'],['kept_original','保留原文'],['gate_failed','门禁未过'],['failed','翻译失败']
     ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
     const shown = parts.filter(p => p.n > 0 || p.k === 'no_translation');
     summary.textContent = `共 ${(Array.isArray(rows)?rows.length:0)} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');
@@ -191,7 +205,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       const idx = btn.dataset.idx;
       try {
         await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) });
-        showToast('已取消重译标记', 'ok');
+        showToast('已置为翻译完成', 'ok');
       } catch { showToast('操作失败，请稍后重试', 'error'); }
       ctx.loadReview();
       ctx.loadRetranslate();

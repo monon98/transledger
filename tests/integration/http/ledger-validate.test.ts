@@ -40,7 +40,8 @@ describe('ledger validate-all + batch-keep-original', () => {
     const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T' } });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body).toMatchObject({ ok: true, total: 7, checked: 6, passed: 2, needsRetranslate: 3, skipped: 1 });
+    // idx7 为待选择（retranslated）不参与复核：checked 5、passed 1、skipped 2
+    expect(body).toMatchObject({ ok: true, total: 7, checked: 5, passed: 1, needsRetranslate: 3, skipped: 2 });
     expect(body.byReason).toEqual({ term: 0, qa: 2, term_qa: 1 });
     const rows = storage.db.prepare("SELECT idx, state, state_reason FROM ledger WHERE task_id='T' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null }>;
     const byIdx = new Map(rows.map((r) => [r.idx, r]));
@@ -68,6 +69,34 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(vers1).toEqual([{ target: '你有10点魔力', selected: 0 }]);
     const row5 = storage.db.prepare("SELECT state FROM ledger WHERE task_id='T' AND idx=5").get() as { state: string };
     expect(row5.state).toBe('no_translation');
+  });
+
+  it('batch-translated clears needs_retranslate marks to translated (empty target to untranslated)', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, state_reason, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    ins.run('T6', 1, '', 'Hello brave new world', '你好勇敢新世界', 'free', 'needs_retranslate', 'qa', 'english-residue', now);
+    ins.run('T6', 2, '', 'Good morning', '', 'free', 'needs_retranslate', 'qa', 'non-empty-target', now);
+    ins.run('T6', 3, '', 'Kept line', 'Kept line', 'imported', 'kept_original', 'keep_original', null, now);
+    db.prepare("INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES ('T6',1,'','pending',NULL,0,NULL),('T6',2,'','pending',NULL,0,NULL)").run();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/ledger/batch-translated',
+      payload: { entries: [{ taskId: 'T6', idx: 1 }, { taskId: 'T6', idx: 2 }, { taskId: 'T6', idx: 3 }, { taskId: 'T6', idx: 99 }] },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.payload);
+    expect(body).toMatchObject({ ok: true, affected: 2 });
+    const rows = db.prepare("SELECT idx, state, state_reason, error FROM ledger WHERE task_id='T6' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null; error: string | null }>;
+    const byIdx = new Map(rows.map((r) => [r.idx, r]));
+    expect(byIdx.get(1)).toMatchObject({ state: 'translated', state_reason: null, error: null });
+    expect(byIdx.get(2)).toMatchObject({ state: 'untranslated', state_reason: null, error: null });
+    // 非需重译条目不受影响（与逐行置为翻译完成同语义）
+    expect(byIdx.get(3)).toMatchObject({ state: 'kept_original', state_reason: 'keep_original' });
+    const q1 = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T6' AND idx=1").get() as { c: number }).c);
+    const q2 = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T6' AND idx=2").get() as { c: number }).c);
+    expect(q1).toBe(0);
+    expect(q2).toBe(0);
   });
 
   it('validate-all recheck releases mis-kept/gate_failed/mis-skipped entries', async () => {

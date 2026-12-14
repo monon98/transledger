@@ -5,7 +5,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
 import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
@@ -61,6 +61,23 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
           try { insertEntryVersion(db, { taskId, idx, target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
         }
         affected++;
+      }
+      return { ok: true, affected };
+    } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+  });
+
+  app.post('/ledger/batch-translated', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
+    const body = (req.body ?? null) as { entries?: unknown } | null;
+    const entries = Array.isArray(body?.entries) ? body.entries : [];
+    let affected = 0;
+    try {
+      const db = storage.db;
+      for (const e of entries) {
+        const taskId = e?.taskId !== undefined ? String(e.taskId) : (e?.task_id !== undefined ? String(e.task_id) : '');
+        const idx = Number(e?.idx);
+        if (!taskId || !Number.isFinite(idx)) continue;
+        // 与逐行「置为翻译完成」同语义：仅需重译条目生效（空译文降未翻译），并清失败原因与队列行
+        affected += markLedgerTranslated(db, taskId, idx);
       }
       return { ok: true, affected };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
