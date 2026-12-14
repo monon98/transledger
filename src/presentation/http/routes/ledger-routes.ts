@@ -3,7 +3,9 @@
  * 由 routes.ts 的 registerRoutes 调用，行为与原内嵌实现保持一致。
  */
 
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import type { DatabaseSync } from 'node:sqlite';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, settleNoTranslationEntry, restoreLedgerTranslated, resetLedgerToUntranslated, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry, insertQueuePending } from '../../../infrastructure/storage/repositories/queue.js';
@@ -15,8 +17,14 @@ import { classifyEntryText } from '../../../domain/text/rules.js';
 import { checkTermGate, containsKeepTerm, type TermEntry } from '../../../application/term/term-service.js';
 import { structureChecks, semanticChecks, allowedResidueWordsFromTerms } from '../../../application/quality/qa-gate.js';
 import { childLogger } from '../../../infrastructure/logging/logger.js';
+import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
 
 const log = childLogger('daemon');
+
+/** 校验节点审计落库（旁路：失败吞掉，绝不阻断校验主流程） */
+function auditLedger(db: DatabaseSync, taskId: string, action: string, result: string, meta: Record<string, unknown>): void {
+  try { insertAudit(db, { id: randomUUID(), taskId: taskId || null, actor: '', action, target: taskId, result, ts: Date.now(), meta: JSON.stringify(meta) }); } catch {}
+}
 
 export interface LedgerRouteDeps {
   app: FastifyInstance;
@@ -81,13 +89,18 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
       const allowedResidueWords = allowedResidueWordsFromTerms(terms);
       const rows = listLedgerEntriesByTask(db, taskId);
+      log.info({ taskId, total: rows.length, terms: terms.length }, 'validate-all started');
+      auditLedger(db, taskId, 'ledger.validate-all', 'started', { total: rows.length, terms: terms.length });
       let checked = 0; let passed = 0; let skipped = 0;
       let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
       let releasedToNoTranslation = 0;
       let restoredNeeds = 0; let resetUntranslated = 0;
+      let processed = 0;
       const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
       const byReason = { term: 0, qa: 0, term_qa: 0 };
       for (const row of rows) {
+        processed++;
+        if (processed % 10000 === 0) log.debug({ taskId, processed, total: rows.length, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
         const idx = Number(row.idx);
         const state = String(row.state ?? '');
         if (!Number.isFinite(idx)) { skipped++; continue; }
@@ -174,8 +187,14 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         }
       }
       log.info({ taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart }, 'validate-all done');
+      auditLedger(db, taskId, 'ledger.validate-all', 'ok', { total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart });
       return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped };
-    } catch (e) { log.error({ taskId, error: e instanceof Error ? e.message : String(e) }, 'validate-all failed'); return { error: e instanceof Error ? e.message : String(e) }; }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.error({ taskId, error: msg, err: e }, 'validate-all failed');
+      try { auditLedger(storage.db, taskId, 'ledger.validate-all', 'failed', { error: msg }); } catch {}
+      return { error: msg };
+    }
   });
 
   app.get('/ledger', { schema: { querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { taskId?: string; task_id?: string } }>) => {

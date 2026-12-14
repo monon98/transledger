@@ -1,5 +1,8 @@
-import { readdir, rename, rm, stat, unlink } from 'node:fs/promises';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { readdir, rm, stat, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { createGzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
 import { env } from '../../config/env.js';
 import { listExpiredPendingDeleteTaskIds, listRunningTaskIds, taskExists, deleteTask, setTaskStatus } from '../../infrastructure/storage/repositories/tasks.js';
 import { deleteQueueByTask, resetClaimedQueue } from '../../infrastructure/storage/repositories/queue.js';
@@ -107,15 +110,34 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
     try { deleteAuditOlderThan(storage.db, cutoff); } catch {}
   } catch {}
 
-  // 可选日志轮转：超过 10MB 时轮转 daemon.log
+  // 轮转日志保留：logger 的同步轮转流负责切分（写前检查大小、先关句柄再改名），
+  // 这里只处理已切分并关闭的旧文件：超过保留期（logRetentionDays，默认30天）删除，
+  // 超过 1 小时的未压缩文件异步 gzip 后删原文件。当前日志文件本身永不在此处理。
   try {
     const logPath = env.LOG_PATH;
-    let size = 0;
-    try { size = (await stat(logPath)).size; } catch {}
-    if (size > 10 * 1024 * 1024) {
-      const rotated = `${logPath}.1`;
-      try { await unlink(rotated); } catch {}
-      await rename(logPath, rotated);
+    const dir = dirname(logPath);
+    const base = basename(logPath);
+    const v = (() => { try { return repoGetSetting(storage.db, 'logRetentionDays'); } catch { return null; } })();
+    const daysN = v != null ? Number(v) : 30;
+    const days = Number.isFinite(daysN) && daysN > 0 ? daysN : 30;
+    const cutoff = Date.now() - days * 86400000;
+    const compressCutoff = Date.now() - 3600000;
+    let names: string[] = [];
+    try { names = await readdir(dir); } catch {}
+    for (const name of names) {
+      if (!name.startsWith(`${base}.`)) continue;
+      const fp = join(dir, name);
+      let st;
+      try { st = await stat(fp); } catch { continue; }
+      if (st.mtimeMs < cutoff) { try { await unlink(fp); } catch {} continue; }
+      if (!name.endsWith('.gz') && st.size > 0 && st.mtimeMs < compressCutoff) {
+        const gzPath = `${fp}.gz`;
+        try {
+          try { await unlink(gzPath); } catch {}
+          await pipeline(createReadStream(fp), createGzip(), createWriteStream(gzPath));
+          await unlink(fp);
+        } catch {}
+      }
     }
   } catch {}
 

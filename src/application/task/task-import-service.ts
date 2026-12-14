@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir as mkdirAsync, readFile as readFileAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import type { ClassifiedText, EntryTextContext } from '../../domain/text/rules.js';
 import type { CandidateTerm } from '../term/candidate-extractor.js';
@@ -8,6 +9,7 @@ import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { isTxtTemplate } from '../format/txt.js';
 import { ENTRY_STATES } from '../../domain/translation/api-schemas.js';
+import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
@@ -249,6 +251,8 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       // ---------- 增量复用（基于已有任务） ----------
       let reusedRows: Array<{ idx: number; sourceHash: string; target?: string; state?: string; stateReason?: string; nodeId?: string | null; attempts?: number; durationMs?: number; baseIdx?: number }> = [];
       const reuseOldByHash = new Map<string, IncrementalOldRow>();
+      // 匹配分类统计（供 done 日志/audit 定量定位"没复用上"的原因；未走基任务匹配时为 null）
+      let importMatchStats: { toTranslate: number; changed: number; removed: number; kindFilteredOut: number; hashCollisions: number } | null = null;
       let pendingWork = work;
       const baseTaskId = body?.baseTaskId ?? body?.base_task_id;
       const entryKindByIdx = new Map(work.map((e) => [e.idx, e.kind]));
@@ -280,7 +284,9 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           const oldByHash = reuseOldByHash;
           for (const r of oldRows) { const h = String(r.source_hash ?? ''); if (!oldByHash.has(h)) oldByHash.set(h, r); }
           reusedRows = res.reused.map((r) => { const o = oldByHash.get(r.sourceHash); const rawPrior = o?.state != null ? String(o.state) : 'translated'; const priorState = (rawPrior === 'failed' || rawPrior === 'untranslated') ? 'untranslated' : rawPrior; const priorReason = priorState === 'untranslated' ? null : (o?.state_reason != null ? String(o.state_reason) : null); return { idx: r.idx, sourceHash: r.sourceHash, ...(priorState === 'untranslated' ? {} : (r.target ? { target: String(r.target) } : {})), state: priorState, ...(priorReason != null ? { stateReason: priorReason } : {}), nodeId: o?.node_id != null ? String(o.node_id) : null, attempts: Number(o?.attempts ?? 0), durationMs: Number(o?.duration_ms ?? 0), ...(o?.idx != null ? { baseIdx: Number(o.idx) } : {}) }; });
+          const reusedBeforeKindFilter = reusedRows.length;
           reusedRows = reusedRows.filter((r) => kindsMatch(entryKindByIdx.get(r.idx)));
+          importMatchStats = { toTranslate: res.toTranslate.length, changed: res.changed.length, removed: res.removed.length, kindFilteredOut: reusedBeforeKindFilter - reusedRows.length, hashCollisions: oldRows.length - oldByHash.size };
           if (baseKinds.size === 0 && reusedRows.length > 0) log.info({ taskId: id, baseTaskId: String(baseTaskId), reused: reusedRows.length }, 'base task format unknown, allowing hash-exact reuse');
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
@@ -401,7 +407,17 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
 
       importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(pendingEntries.length === 0 ? 'done' : 'pending', Date.now(), id);
       setImportCheckpoint(id, 'imported', { stage: 'done', done: total, total, terms: termCount, termSkipped, ...(termError ? { termsError: termError } : {}), reused: reusedRows.length, imported: importedWork.length, noTranslation: skipWork.length, pending: pendingEntries.length });
-      log.info({ taskId: id, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: skipWork.length, ...(termError ? { termError } : {}) }, 'task import done');
+      const reusedByState: Record<string, number> = {};
+      let reusedTargetEqualsSource = 0;
+      for (const r of reusedRows) {
+        const s = r.state ?? 'translated';
+        reusedByState[s] = (reusedByState[s] ?? 0) + 1;
+        const src = workByIdx.get(r.idx)?.source;
+        if (r.target != null && src != null && String(r.target) === String(src)) reusedTargetEqualsSource++;
+      }
+      const importDoneMeta = { total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: skipWork.length, ...(importMatchStats ?? {}), reusedByState, reusedTargetEqualsSource };
+      log.info({ taskId: id, ...importDoneMeta, ...(termError ? { termError } : {}) }, 'task import done');
+      try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import', target: id, result: 'done', ts: Date.now(), meta: JSON.stringify(importDoneMeta) }); } catch {}
       broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: skipWork.length, ...(termError ? { termsError: termError } : {}) });
       // 兼容旧前端：既有 task-created 监听在导入真正完成时才触发刷新
       broadcast({ type: 'task-created', id, name });

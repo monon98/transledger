@@ -30,6 +30,36 @@ export async function buildServer(dbPath: string) {
   const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch {} };
   log('daemon starting');
 
+  // 请求旁路日志钩子（须在路由注册前加，保证作用于全部路由）：onRequest 只记起始时刻，
+  // onResponse 按升格策略落日志——错误(>=400)、慢请求(>1s)、关键写接口(校验/导入/ledger 写)记 info，
+  // 其余维持 debug（默认 info 级别下不落盘）。钩子内全部 fail-open。
+  const reqStarts = new WeakMap<object, number>();
+  app.addHook('onRequest', async (req) => { try { reqStarts.set(req, Date.now()); } catch {} });
+  app.addHook('onResponse', async (req, reply) => {
+    try {
+      const startedAt = reqStarts.get(req);
+      const durationMs = startedAt != null ? Date.now() - startedAt : undefined;
+      const pathOnly = String(req.url ?? '').split('?')[0] ?? '';
+      const bodyTaskId = (req.body as { taskId?: unknown } | null)?.taskId;
+      const fields: Record<string, unknown> = {
+        reqId: req.id, method: req.method, url: redactUrl(req.url), status: reply.statusCode,
+        ...(durationMs != null ? { durationMs } : {}),
+        ...(bodyTaskId !== undefined && bodyTaskId !== null && String(bodyTaskId) !== '' ? { taskId: String(bodyTaskId) } : {}),
+      };
+      const watched = pathOnly.startsWith('/ledger/validate-all')
+        || (req.method === 'POST' && (pathOnly === '/tasks' || pathOnly.startsWith('/tasks/import')))
+        || (req.method === 'POST' && pathOnly.startsWith('/ledger/'));
+      if (reply.statusCode >= 400 || watched || (durationMs != null && durationMs > 1000)) logger.info(fields, 'http');
+      else logger.debug(fields, 'http');
+    } catch {}
+  });
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  });
+
   registerAuth(app);
   registerStaticWeb(app);
 
@@ -41,15 +71,6 @@ export async function buildServer(dbPath: string) {
 
   const pushInterval = startWsPush(storage, broadcast, env);
 
-  app.addHook('onResponse', async (req, reply) => {
-    logger.debug({ method: req.method, url: redactUrl(req.url), status: reply.statusCode }, 'http');
-  });
-  app.addHook('onSend', async (_req, reply) => {
-    reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('X-Frame-Options', 'DENY');
-    reply.header('Referrer-Policy', 'no-referrer');
-    reply.header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
-  });
   app.setErrorHandler(async (err, req, reply) => {
     const status = (err as { statusCode?: number })?.statusCode ?? 500;
     logger.error({ err, method: req.method, url: redactUrl(req.url) }, 'request error');

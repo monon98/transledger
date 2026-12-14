@@ -214,9 +214,23 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const offset = Number(req.query?.offset ?? 0) || 0;
     try {
       const fsMod = await import('node:fs');
+      const zlibMod = await import('node:zlib');
       const readline = await import('node:readline');
-      const stream = fsMod.createReadStream(env.LOG_PATH, { encoding: 'utf8' });
-      const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      const pathMod = await import('node:path');
+      // 跨文件读取：按 date 查询（或带 q 搜索且非 tail）时额外纳入轮转文件（.gz 解压读取），时间序在当前文件之前
+      const rotatedFiles: string[] = [];
+      if (!tail && (date || req.query?.q)) {
+        try {
+          const dir = pathMod.dirname(env.LOG_PATH); const base = pathMod.basename(env.LOG_PATH);
+          const ymd = date ? date.replace(/-/g, '') : '';
+          for (const name of fsMod.readdirSync(dir).sort()) {
+            if (!name.startsWith(`${base}.`)) continue;
+            if (ymd && !name.includes(ymd)) continue;
+            rotatedFiles.push(pathMod.join(dir, name));
+          }
+        } catch {}
+      }
+      const logFiles = [...rotatedFiles, env.LOG_PATH];
       // 有界保留（M2）：仅保留当页窗口，或 tail/无参数模式下末尾 N 行；total 用计数器精确统计，不再全量驻留
       const keepLast = tail ? limit : 100;
       const ring: string[] = [];
@@ -228,7 +242,14 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
       const levelRaw = req.query?.level ? String(req.query.level).toLowerCase() : '';
       const levelMap: Record<string, number> = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
       const minLevel = levelRaw && levelRaw !== 'all' ? (levelMap[levelRaw] ?? (Number.isFinite(Number(levelRaw)) ? Number(levelRaw) : NaN)) : NaN;
-      for await (const line of rl) {
+      for (const fp of logFiles) {
+        let rl: ReturnType<typeof readline.createInterface>;
+        try {
+          const input = fp.endsWith('.gz') ? fsMod.createReadStream(fp).pipe(zlibMod.createGunzip()) : fsMod.createReadStream(fp, { encoding: 'utf8' });
+          rl = readline.createInterface({ input, crlfDelay: Infinity });
+        } catch { continue; }
+        try {
+        for await (const line of rl) {
         if (date) {
           if (!line.includes(String(date))) {
             const m = line.match(/"time":(\d{10,})/);
@@ -249,6 +270,8 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
         } else if (idx >= offset && idx < offset + limit) {
           page.push(line);
         }
+        }
+        } catch { /* 单个轮转文件损坏/读取失败时跳过，不影响其余文件 */ }
       }
       if (!hasPaging) {
         return ring;

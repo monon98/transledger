@@ -9,6 +9,8 @@ const schema = z.object({
   DB_PATH: z.string().min(1).default('data/translate.sqlite'),
   LOG_PATH: z.string().min(1).default('data/daemon.log'),
   LOG_LEVEL: z.string().min(1).default('info'),
+  // 日志轮转单文件上限（字节）：超过后同步轮转流在下一次写入前切分新文件，默认 10MB
+  LOG_MAX_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
   AUTH_ENABLED: z
     .string()
     .optional()
@@ -25,7 +27,7 @@ const schema = z.object({
     .transform((v) => v === 'true'),
 });
 
-const ENV_KEYS = ['NODE_ENV', 'PORT', 'DB_PATH', 'LOG_PATH', 'LOG_LEVEL', 'AUTH_ENABLED', 'ADMIN_USER', 'ADMIN_PASS', 'PROXY_ENABLED', 'TRUST_PROXY'] as const;
+const ENV_KEYS = ['NODE_ENV', 'PORT', 'DB_PATH', 'LOG_PATH', 'LOG_LEVEL', 'LOG_MAX_BYTES', 'AUTH_ENABLED', 'ADMIN_USER', 'ADMIN_PASS', 'PROXY_ENABLED', 'TRUST_PROXY'] as const;
 
 let cachedEnv: Env | null = null;
 const cachedSource: Record<string, string | undefined> = {};
