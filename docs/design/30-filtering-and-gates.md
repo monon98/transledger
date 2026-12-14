@@ -87,6 +87,7 @@ flowchart TD
 | 检查 | 判据 |
 | --- | --- |
 | `translated` | 译文非空且 ≠原文；除非源文被 keep/fixed 术语全覆盖（全覆盖才允许原文即译文） |
+| `english-residue` | 译文去标签后，两个以上不在标签/专名保护（源文非句首大写词、全大写缩略）与候补/保留/固定术语允许集内的英文单词（去重计数）→ 未过，需重译 |
 | `no-untranslated-<marker>` | 不含未翻译标记（当前调用方传空列表，未启用） |
 | `contains-fixed-<term>` | 源文命中的 fixed 术语，其固定译文子串必须全部出现在译文 |
 
@@ -134,7 +135,7 @@ stateDiagram-v2
 ### 4.3 删除联动与全量校验释放
 
 - **删 keep 术语**（`DELETE /glossary/:term`）：因该术语被自动保留的词条（`keep_original` 且源文命中该词）重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级 keep 术语的任务除外。
-- **全量校验**（`POST /ledger/validate-all`）：自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`gate_failed`、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；gate_failed 其余统一释放重译；`no_translation` 重判不命中 → 转待译入队；同时对 translated/retranslated 重过术语+QA 门禁。计数分开返回（`releasedKept/releasedGate/releasedNoTranslation/releasedToNoTranslation`）。
+- **全量校验**（`POST /ledger/validate-all`）：除手动调整到最终状态的条目（手动录入译文 / 手动保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`gate_failed`、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；gate_failed 其余统一释放重译；`no_translation` 重判不命中 → 转待译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复已译并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后恢复版本留痕。计数分开返回（`releasedKept/releasedGate/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`）。
 
 ## 5. 详细：复用（增量 + 运行）
 

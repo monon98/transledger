@@ -87,7 +87,7 @@ stateDiagram-v2
 | 结构失败但还有节点可换 | 任意 | 不变（留在 claimed 循环内换节点，不写 ledger 终态） | 不变 | 仍 claimed |
 | 运行复用命中（同 hash 已译兄弟，30 号 §5） | untranslated/needs_retranslate | 按门禁结算 translated/retranslated（channel=reused） | 兄弟译文+存版本行 | 删行 |
 
-注：全量校验（`POST /ledger/validate-all`）的复检与复核释放转移见 30 号 §4.3（translated/retranslated 复检未过→`needs_retranslate`(term/qa/term+qa)；自动 kept 不再命中 keep 词→`needs_retranslate`(revalidate)，manual_keep 不释放；gate_failed/manual 行重分类命中跳过→`no_translation`，其余 gate_failed→`needs_retranslate`(revalidate)；no_translation 重判不命中→`untranslated` 并入队）。
+注：全量校验（`POST /ledger/validate-all`）复检全部条目（手动录入译文/手动保留原文等最终状态除外），转移见 30 号 §4.3：已译类复检未过→`needs_retranslate`(term/qa/term+qa)（进入需重译清译文版本行，只留台账原文与译文）；`needs_retranslate` 复检通过→恢复已译，译文为空→`untranslated`；自动 kept 不再命中 keep 词→`needs_retranslate`(revalidate)；门禁未过/手动标记/待译存量重分类命中跳过→`no_translation`，其余门禁未过→`needs_retranslate`(revalidate)；无需翻译重判不命中→`untranslated` 并入队。
 
 ## 3. 详细：配套字段语义
 
@@ -119,7 +119,7 @@ stateDiagram-v2
 | 选择历史版本 | §2 select version 行 |
 | retry-failed / retranslate-marked | failed→untranslated 并入队；needs 行避开原 node 入队 |
 | 删除术语 | fixed：异步标记受影响词条需重译（30 号 §4.3）；keep：§2 删除联动行 |
-| 全量校验 | §2 注的复检与四段释放（细节 30 号 §4.3） |
+| 全量校验 | §2 注的复检与释放/恢复/降级（细节 30 号 §4.3） |
 | 重新术语分析 | 仅更新术语与 checkpoint 术语状态，不动词条状态（31 号 §3） |
 
 ## 7. 历史迁移记录（摘要）

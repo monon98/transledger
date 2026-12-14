@@ -53,6 +53,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
         keepOriginalHit: r.keepOriginalHit,
         failureType: r.failureType,
         identicalUntranslatable: !!(r.ok && typeof r.target === 'string' && r.source !== undefined && r.target === r.source && isUntranslatableShape(r.source)),
+        targetEmpty: !String(r.target ?? '').trim(),
       });
       
       // 确定要保存的 target

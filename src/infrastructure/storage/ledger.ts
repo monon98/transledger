@@ -70,6 +70,8 @@ export function resolveEntryState(
     transportFailed?: boolean | undefined;
     /** 译文等于原文且源文为无可译形态（拟声/重复串/标识符短语）：结算保留原文，不走门禁失败重试。 */
     identicalUntranslatable?: boolean | undefined;
+    /** 候选译文为空白：无译文可留存，门禁失败时落 untranslated 而非需重译/门禁未过。 */
+    targetEmpty?: boolean | undefined;
   }
 ): { state: EntryState; stateReason?: string; requeue?: boolean } {
   const priorState = prior ?? 'untranslated';
@@ -87,6 +89,11 @@ export function resolveEntryState(
   // 1.5 译文等于原文且无可译形态：译者原样返回是正确行为，结算保留原文（避免重试耗尽落 gate_failed）
   if (outcome.ok && outcome.identicalUntranslatable) {
     return { state: 'kept_original', stateReason: 'keep_original' };
+  }
+
+  // 1.6 无译文门禁失败：没有可保留的译文时回未翻译（由队列重新领取），不进需重译/门禁未过终态
+  if (outcome.ok && outcome.targetEmpty && (outcome.qaStructureFailed || outcome.qaSemanticFailed || !outcome.termGateOk)) {
+    return { state: 'untranslated' };
   }
 
   // 2. 结构检查未过且全部节点耗尽（批内已逐节点重试过）

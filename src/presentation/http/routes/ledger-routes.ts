@@ -5,7 +5,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, settleNoTranslationEntry, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, settleNoTranslationEntry, restoreLedgerTranslated, resetLedgerToUntranslated, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry, insertQueuePending } from '../../../infrastructure/storage/repositories/queue.js';
 import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
@@ -13,7 +13,7 @@ import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import { ENTRY_STATES, GlossaryRowSchema } from '../../../domain/translation/api-schemas.js';
 import { classifyEntryText } from '../../../domain/text/rules.js';
 import { checkTermGate, containsKeepTerm, type TermEntry } from '../../../application/term/term-service.js';
-import { structureChecks, semanticChecks } from '../../../application/quality/qa-gate.js';
+import { structureChecks, semanticChecks, allowedResidueWordsFromTerms } from '../../../application/quality/qa-gate.js';
 
 export interface LedgerRouteDeps {
   app: FastifyInstance;
@@ -75,10 +75,12 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
       const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
       const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
+      const allowedResidueWords = allowedResidueWordsFromTerms(terms);
       const rows = listLedgerEntriesByTask(db, taskId);
       let checked = 0; let passed = 0; let skipped = 0;
       let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
       let releasedToNoTranslation = 0;
+      let restoredNeeds = 0; let resetUntranslated = 0;
       const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
       const byReason = { term: 0, qa: 0, term_qa: 0 };
       for (const row of rows) {
@@ -86,6 +88,10 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         const state = String(row.state ?? '');
         if (!Number.isFinite(idx)) { skipped++; continue; }
         const source = String(row.source ?? '');
+        const target = String(row.target ?? '');
+        // 手动调整到最终状态的词条不参与复核（手动录入译文 channel=manual / 手动保留原文 manual_keep）；
+        // 非终态的 needs_retranslate 即使渠道为 manual 也不豁免，仍走下方各释放/复检段
+        if ((state === 'translated' || state === 'retranslated' || state === 'no_translation' || state === 'kept_original') && (String(row.channel ?? '') === 'manual' || String(row.state_reason ?? '') === 'manual_keep')) { skipped++; continue; }
         // 复核释放一：自动判定的 kept_original 源文不再命中当前 keep 术语 → 置需重译（reason=revalidate），
         // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可手动置重译）
         if (state === 'kept_original') {
@@ -123,18 +129,36 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         }
         // 复核释放五：untranslated 若源文现命中跳过规则（导入时规则不存在或旧代码导入的存量）→ 转 no_translation 结算并删队列行
         if (state === 'untranslated') {
-          const clsU = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          if (!source.trim()) { skipped++; continue; }
+          checked++;
+          const clsU = classifyEntryText(source);
           if (clsU.skipReason) {
             try { settleNoTranslationEntry(db, taskId, idx, clsU.skipReason); releasedToNoTranslation++; } catch { skipped++; }
-          } else skipped++;
+          }
+          continue;
+        }
+        // 复核释放六：needs_retranslate（非 manual）复检当前译文——通过则恢复已译并删队列行，不通过保持需重译；译文为空降为 untranslated
+        if (state === 'needs_retranslate') {
+          if (!target.trim()) {
+            if (resetLedgerToUntranslated(db, taskId, idx) > 0) resetUntranslated++;
+            else skipped++;
+            continue;
+          }
+          checked++;
+          const termOkN = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
+          const qaOkN = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })].every((c) => c.passed);
+          if (termOkN && qaOkN) {
+            const restoredState = hasEntryVersions(db, taskId, idx) ? 'retranslated' : 'translated';
+            if (restoreLedgerTranslated(db, taskId, idx, restoredState) > 0) { restoredNeeds++; passed++; }
+            else skipped++;
+          }
           continue;
         }
         if (state !== 'translated' && state !== 'retranslated') { skipped++; continue; }
         if (!source.trim()) { skipped++; continue; }
-        const target = String(row.target ?? '');
         checked++;
         const termOk = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
-        const qaOk = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa })].every((c) => c.passed);
+        const qaOk = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })].every((c) => c.passed);
         if (termOk && qaOk) { passed++; continue; }
         const reason = !termOk && !qaOk ? 'term+qa' : !termOk ? 'term' : 'qa';
         if (markLedgerNeedsRetranslate(db, taskId, idx, reason) > 0) {
@@ -143,7 +167,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
           else byReason.term_qa++;
         }
       }
-      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, skipped };
+      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 

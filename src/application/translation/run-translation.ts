@@ -345,6 +345,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             let termGateOk = true;
             let fixedTermsForQa: Record<string, string[]> = {};
             let coverageTermsForQa: string[] = [];
+            let allowedResidueWords: string[] = [];
             try {
               const rows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id));
               if (rows.length > 0) {
@@ -356,6 +357,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 // t13 F3：translation===term 的 fixed 同样喂入 contains-fixed（与 term-service 门禁对齐），仅排除空译文
                 fixedTermsForQa = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
                 coverageTermsForQa = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
+                const { allowedResidueWordsFromTerms } = await import('../../application/quality/qa-gate.js');
+                allowedResidueWords = allowedResidueWordsFromTerms(terms);
               }
             } catch {}
 
@@ -367,7 +370,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             try {
               const { semanticChecks } = await import('../../application/quality/qa-gate.js');
               const structureResults = structureChecks(sourceText, rr.text ?? '');
-              const semanticResults = semanticChecks(sourceText, rr.text ?? '', [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa });
+              const semanticResults = semanticChecks(sourceText, rr.text ?? '', [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords });
               qaStructureFailed = structureResults.some(c => !c.passed);
               qaSemanticFailed = semanticResults.some(c => !c.passed);
               gateFailNames = [...structureResults, ...semanticResults].filter(c => !c.passed).map(c => c.name);
@@ -407,6 +410,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               failureType: rr.ok ? undefined : (finalFailureType ?? undefined),
               transportFailed: !rr.ok,
               identicalUntranslatable: rr.ok && typeof rr.text === 'string' && rr.text === sourceText && isUntranslatableShape(sourceText),
+              targetEmpty: !String(rr.text ?? '').trim(),
             });
             if (resolved.requeue) {
               // t8b：批量/节点运输错误整条回 pending，下一轮换节点/代理重试（不写 failed/gate_failed）

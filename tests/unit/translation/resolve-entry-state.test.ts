@@ -63,4 +63,9 @@ describe('resolveEntryState (t8 failure semantics)', () => {
     const r = resolveEntryState(undefined, { ...base, ok: false, termGateOk: false, qaSemanticFailed: true, failureType: 'unknown' });
     expect(r.state).toBe('failed');
   });
+
+  it('empty target with gate failures -> untranslated (no translation to keep)', () => {
+    const r = resolveEntryState(undefined, { ...base, termGateOk: false, qaSemanticFailed: true, targetEmpty: true });
+    expect(r.state).toBe('untranslated');
+  });
 });

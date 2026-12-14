@@ -173,4 +173,28 @@ describe('qa gate', () => {
     const noUntranslated = sem.find(c => c.name === 'no-untranslated-HTML');
     expect(noUntranslated?.passed).toBe(false);
   });
+
+  it('english-residue fails with two or more unexplained English words', () => {
+    const sem = semanticChecks("A large crusader's shield. +15% evasion.", 'large 十字军的 shield。闪避率 15%。');
+    expect(sem.find(c => c.name === 'english-residue')?.passed).toBe(false);
+  });
+
+  it('english-residue passes with a single residual word', () => {
+    const sem = semanticChecks('A light helmet of orcish make.', '一顶兽人制造的 light 头盔。');
+    expect(sem.find(c => c.name === 'english-residue')?.passed).toBe(true);
+  });
+
+  it('english-residue exempts candidate-term words fed as allowed', () => {
+    const sem = semanticChecks("A large crusader's shield.", 'large 十字军的 shield。', [], { allowedResidueWords: ['large', 'shield'] });
+    expect(sem.find(c => c.name === 'english-residue')?.passed).toBe(true);
+  });
+
+  it('english-residue exempts tag inners and source proper nouns', () => {
+    const sem1 = semanticChecks('x hello world', '<span title="shield battle">你好</span>');
+    expect(sem1.find(c => c.name === 'english-residue')?.passed).toBe(true);
+    const sem1b = semanticChecks('x hello world', '<b>shield battle</b> 你好');
+    expect(sem1b.find(c => c.name === 'english-residue')?.passed).toBe(false);
+    const sem2 = semanticChecks('Lord Clawyn rises at dawn', 'Lord Clawyn 在黎明升起');
+    expect(sem2.find(c => c.name === 'english-residue')?.passed).toBe(true);
+  });
 });

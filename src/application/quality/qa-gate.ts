@@ -140,6 +140,49 @@ export interface SemanticCheckOptions {
   fixedTerms?: Record<string, string[]>;
   /** keep+fixed 术语原文（全部覆盖判定依据，见 isSourceEntirelyFixedTerms）。 */
   coverageTerms?: string[];
+  /** 英文残留检查的允许词（候补/保留/固定术语的原文与译文词元，小写）；未喂入时仅专名保护生效。 */
+  allowedResidueWords?: Iterable<string>;
+}
+
+/** 从术语表构建英文残留允许集：术语原文与译文的全部字母词元（小写）。 */
+export function allowedResidueWordsFromTerms(terms: ReadonlyArray<{ term: string; translation?: string }>): string[] {
+  const out = new Set<string>();
+  for (const t of terms) {
+    for (const piece of [t.term, t.translation ?? '']) {
+      for (const w of String(piece).match(/[A-Za-z]{2,}/g) ?? []) out.add(w.toLowerCase());
+    }
+  }
+  return [...out];
+}
+
+function collectAllowedResidueWords(source: string, opts: SemanticCheckOptions): Set<string> {
+  const allowed = new Set<string>();
+  for (const w of opts.allowedResidueWords ?? []) {
+    const l = String(w).toLowerCase();
+    if (l) allowed.add(l);
+  }
+  // 专名保护：源文中非句首的大写开头词元、以及全大写缩略词（如 HP/MP）视为专名/缩略，允许保留
+  for (const m of source.matchAll(/[A-Za-z]{2,}/g)) {
+    const tok = m[0];
+    if (/^[A-Z]{2,}$/.test(tok)) { allowed.add(tok.toLowerCase()); continue; }
+    if (!/^[A-Z][a-z]/.test(tok)) continue;
+    const idx = m.index ?? 0;
+    const prev = source.slice(0, idx).trimEnd();
+    const sentenceInitial = prev === '' || /[.!?。！？]$/.test(prev);
+    if (!sentenceInitial) allowed.add(tok.toLowerCase());
+  }
+  return allowed;
+}
+
+function englishResidueWords(source: string, target: string, opts: SemanticCheckOptions): string[] {
+  const allowed = collectAllowedResidueWords(source, opts);
+  const noTags = target.replace(/<<[^>]*>>|<[^>]*>/g, ' ');
+  const residue = new Set<string>();
+  for (const tok of noTags.match(/[A-Za-z]{2,}/g) ?? []) {
+    const l = tok.toLowerCase();
+    if (!allowed.has(l)) residue.add(l);
+  }
+  return [...residue];
 }
 
 export function semanticChecks(source: string, target: string, untranslatedMarkers: string[] = [], opts: SemanticCheckOptions = {}): QACheck[] {
@@ -159,6 +202,14 @@ export function semanticChecks(source: string, target: string, untranslatedMarke
     detail: sourceIsEntirelyFixed ? 'source entirely fixed terms, target===source passes' : `${nonEmptyTarget ? 'non-empty' : 'empty target'} target===source? ${target === source}`
   });
   
+  // 英文残留检查：译文中两个以上不在标签/专名/术语保护内的英文单词 -> 未过（需重译）
+  const residue = englishResidueWords(source, target, opts);
+  checks.push({
+    name: 'english-residue',
+    passed: residue.length < 2,
+    detail: residue.join(',')
+  });
+
   // 未翻译标记检测
   for (const m of untranslatedMarkers) {
     checks.push({ name: `no-untranslated-${m}`, passed: !target.includes(m) });

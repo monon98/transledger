@@ -101,10 +101,10 @@ export function listRetranslateMarked(db: DatabaseSync, taskId: string): Retrans
   return cachedAll<RetranslateMarkedRow>(db, "SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND state='needs_retranslate'", taskId);
 }
 
-export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; source_hash?: unknown }
+export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; source_hash?: unknown; channel?: unknown }
 
 export function listLedgerEntriesByTask(db: DatabaseSync, taskId: string): LedgerEntryScanRow[] {
-  return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, state, state_reason, source_hash FROM ledger WHERE task_id=?', taskId);
+  return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, state, state_reason, source_hash, channel FROM ledger WHERE task_id=?', taskId);
 }
 
 export function listLedgerSourcesByTask(db: DatabaseSync, taskId: string): { source?: unknown }[] {
@@ -127,17 +127,58 @@ export function findLedgerBySourceLike(db: DatabaseSync, like: string, taskId: s
   return cachedAll<{ task_id: unknown; idx: unknown }>(db, "SELECT task_id, idx FROM ledger WHERE source LIKE ? ESCAPE '\\'", like);
 }
 
+/** 删除条目全部译文版本行（进入需重译/未翻译时只保留台账原文与译文）。 */
+export function deleteEntryVersions(db: DatabaseSync, taskId: string, idx: number): void {
+  cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, idx);
+}
+
+/** 标记后确保队列中有 pending 行（幂等）：从台账行自带 source_hash 入队。 */
+function ensureQueuePendingFromLedger(db: DatabaseSync, taskId: string, idx: number): void {
+  cachedPrepare(db, "INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) SELECT task_id, idx, source_hash, 'pending', NULL, 1, NULL FROM ledger WHERE task_id=? AND idx=?").run(taskId, idx);
+}
+
 export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason = 'manual'): number {
   // 设计§3：仅 translated/retranslated/failed/kept_original/gate_failed 可置重译；
-  // no_translation 确定性拒绝、untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）
-  const info = cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate', state_reason=? WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original','gate_failed')").run(stateReason, taskId, idx);
-  return Number(info?.changes ?? 0);
+  // no_translation 确定性拒绝、untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）。
+  // 译文为空者转 untranslated（无译文可留存）；进入需重译/未翻译后清版本行，只保留台账原文与译文，并确保入队。
+  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original','gate_failed')").run(stateReason, taskId, idx);
+  const n = Number(info?.changes ?? 0);
+  if (n > 0) {
+    deleteEntryVersions(db, taskId, idx);
+    ensureQueuePendingFromLedger(db, taskId, idx);
+  }
+  return n;
 }
 
 export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason: string): number {
-  // 全量校验专用：translated/retranslated 未过门禁(术语/质量)时置 needs_retranslate 并记录原因
-  const info = cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate', state_reason=? WHERE task_id=? AND idx=? AND state IN ('translated','retranslated')").run(stateReason, taskId, idx);
-  return Number(info?.changes ?? 0);
+  // 全量校验专用：translated/retranslated 未过门禁(术语/质量)时置 needs_retranslate 并记录原因；
+  // 译文为空转 untranslated；进入需重译后清版本行并确保入队（译文仍在台账 target 列）。
+  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated')").run(stateReason, taskId, idx);
+  const n = Number(info?.changes ?? 0);
+  if (n > 0) {
+    deleteEntryVersions(db, taskId, idx);
+    ensureQueuePendingFromLedger(db, taskId, idx);
+  }
+  return n;
+}
+
+/** 全量校验复核通过后把需重译条目恢复为已译/已重译（译文不变），并删除其队列行。 */
+export function restoreLedgerTranslated(db: DatabaseSync, taskId: string, idx: number, state: 'translated' | 'retranslated'): number {
+  const info = cachedPrepare(db, "UPDATE ledger SET state=?, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(state, taskId, idx);
+  const n = Number(info?.changes ?? 0);
+  if (n > 0) cachedPrepare(db, 'DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, idx);
+  return n;
+}
+
+/** 需重译条目无译文时降级为未翻译：清版本行并确保入队（原因清空）。 */
+export function resetLedgerToUntranslated(db: DatabaseSync, taskId: string, idx: number): number {
+  const info = cachedPrepare(db, "UPDATE ledger SET state='untranslated', state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate' AND (target IS NULL OR TRIM(target)='')").run(taskId, idx);
+  const n = Number(info?.changes ?? 0);
+  if (n > 0) {
+    deleteEntryVersions(db, taskId, idx);
+    ensureQueuePendingFromLedger(db, taskId, idx);
+  }
+  return n;
 }
 
 export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown; target?: unknown; channel?: unknown } | undefined {
