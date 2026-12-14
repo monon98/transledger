@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape } from '../../../src/domain/text/special.js';
+import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape, isResourcePathText, isColonNumberCodeText, isSingleCapitalWordText } from '../../../src/domain/text/special.js';
 
 describe('special text', () => {
   it('normalizes NFC and removes zero-width', () => {
@@ -209,5 +209,38 @@ describe('processSpecialText skip reasons', () => {
     const r = processSpecialText('GoTo');
     expect(r.skipped).toBe(true);
     expect(r.reason).toBe('command');
+  });
+});
+
+describe('isResourcePathText', () => {
+  const included = ['img/doodads/', 'img/weapons/', 'data/enemies.json', 'audio/bgm/theme01', 'https://example.com/a.png'];
+  it.each(included)('includes %j', (t) => {
+    expect(isResourcePathText(t)).toBe(true);
+  });
+  const excluded = ['and/or', 'Hello world', 'img/', 'a/b c', 'word'];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isResourcePathText(t)).toBe(false);
+  });
+});
+
+describe('isColonNumberCodeText', () => {
+  const included = ['potion: 176', 'item: 12: 3', 'Frame: -2'];
+  it.each(included)('includes %j', (t) => {
+    expect(isColonNumberCodeText(t)).toBe(true);
+  });
+  const excluded = ['Note: three', 'Hello: world', '12:30', 'Price is 3: dollars'];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isColonNumberCodeText(t)).toBe(false);
+  });
+});
+
+describe('isSingleCapitalWordText', () => {
+  const included = ['Frame', 'Patch', 'Oakshire'];
+  it.each(included)('includes %j', (t) => {
+    expect(isSingleCapitalWordText(t)).toBe(true);
+  });
+  const excluded = ['Hello', 'Yes', 'Add', 'Hello world', 'FRAME', 'McDonald'];
+  it.each(excluded)('excludes %j', (t) => {
+    expect(isSingleCapitalWordText(t)).toBe(false);
   });
 });

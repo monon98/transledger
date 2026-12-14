@@ -98,4 +98,19 @@ describe('ledger validate-all + batch-keep-original', () => {
     const q5 = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T2' AND idx=5").get() as { c: number }).c);
     expect(q5).toBe(1);
   });
+
+  it('validate-all releases untranslated rows matching skip rules to no_translation', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('T3', 1, '', 'img/doodads/', null, null, 'untranslated', now);
+    db.prepare("INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES ('T3', 1, '', 'pending', NULL, 0, NULL)").run();
+    const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T3' } });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.payload);
+    expect(body).toMatchObject({ ok: true, total: 1, releasedToNoTranslation: 1 });
+    const row = db.prepare("SELECT state, state_reason, target FROM ledger WHERE task_id='T3' AND idx=1").get() as { state: string; state_reason: string | null; target: string | null };
+    expect(row).toMatchObject({ state: 'no_translation', state_reason: 'id', target: 'img/doodads/' });
+    const q = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T3' AND idx=1").get() as { c: number }).c);
+    expect(q).toBe(0);
+  });
 });

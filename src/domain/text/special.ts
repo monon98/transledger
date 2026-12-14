@@ -242,6 +242,39 @@ export function isCallExpressionCodeText(text: string): boolean {
 }
 
 /**
+ * 判断是否为资源路径（无空白、斜杠分段、末尾斜杠/文件扩展名/三段以上），如 img/doodads/、data/enemies.json。
+ * 普通单词斜杠组合（and/or）不命中。
+ */
+export function isResourcePathText(text: string): boolean {
+  const t = text.trim();
+  if (!t || /\s/.test(t)) return false;
+  if (/^https?:\/\/\S+$/.test(t)) return true;
+  if (!t.includes('/')) return false;
+  const body = t.split('/').filter((s) => s !== '');
+  if (body.length < 2) return false;
+  if (!body.every((s) => /^[A-Za-z0-9_.\-]+$/.test(s))) return false;
+  return t.endsWith('/') || body.length >= 3 || (body[body.length - 1]?.includes('.') ?? false);
+}
+
+/**
+ * 判断是否为「标识符: 数字」式条目（potion: 176、Frame: 2 类编号标签），整串只有标识符与冒号数字组。
+ */
+export function isColonNumberCodeText(text: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9_-]*\s*:\s*-?\d+(?:\s*:\s*-?\d+)*$/.test(text.trim());
+}
+
+const SINGLE_WORD_UTTERANCES = new Set(['Hello', 'Thanks', 'Please', 'Sorry', 'Wait', 'Stop', 'Look', 'Come']);
+
+/**
+ * 判断是否为单个大写开头词（Frame、Patch 类标签/专名整行，长度 ≥4）；常见应答/感叹词除外。
+ */
+export function isSingleCapitalWordText(text: string): boolean {
+  const t = text.trim();
+  if (!/^[A-Z][a-z]{3,}$/.test(t)) return false;
+  return !SINGLE_WORD_UTTERANCES.has(t);
+}
+
+/**
  * 判断是否为「无可译形态」文本（译文等于原文时可豁免 translated 拒收、结算保留原文）：
  * 剥离标签/宏/控制码后——字母为空（纯符号/数字串）、小写字母占比 <0.45（全大写拟声、驼峰专名）、
  * 存在重复 ≥3 次的词（Test!Test!…）、或全部词元均为标识符形态（含下划线/数字/≥2 大写）。
@@ -274,10 +307,10 @@ export function processSpecialText(text: string): SpecialTextResult {
   if (normalized.length === 0) return { normalized, skipped: true, reason: 'empty' };
   if (isPureCodeText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isVariableRefText(normalized)) return { normalized, skipped: true, reason: 'code' };
-  if (isCallExpressionCodeText(normalized) || isControlSequenceLineText(normalized)) return { normalized, skipped: true, reason: 'code' };
+  if (isCallExpressionCodeText(normalized) || isControlSequenceLineText(normalized) || isColonNumberCodeText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isNoTranslationText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
-  if (isIdTokenText(normalized)) return { normalized, skipped: true, reason: 'id' };
-  if (isPascalCaseCommand(normalized)) return { normalized, skipped: true, reason: 'command' };
+  if (isIdTokenText(normalized) || isResourcePathText(normalized)) return { normalized, skipped: true, reason: 'id' };
+  if (isPascalCaseCommand(normalized) || isSingleCapitalWordText(normalized)) return { normalized, skipped: true, reason: 'command' };
   if (isNotetagLineText(normalized)) return { normalized, skipped: true, reason: 'command' };
   return { normalized, skipped: false };
 }

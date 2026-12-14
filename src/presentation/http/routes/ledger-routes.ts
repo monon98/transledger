@@ -121,6 +121,14 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
           } else skipped++;
           continue;
         }
+        // 复核释放五：untranslated 若源文现命中跳过规则（导入时规则不存在或旧代码导入的存量）→ 转 no_translation 结算并删队列行
+        if (state === 'untranslated') {
+          const clsU = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          if (clsU.skipReason) {
+            try { settleNoTranslationEntry(db, taskId, idx, clsU.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+          } else skipped++;
+          continue;
+        }
         if (state !== 'translated' && state !== 'retranslated') { skipped++; continue; }
         if (!source.trim()) { skipped++; continue; }
         const target = String(row.target ?? '');
