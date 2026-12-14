@@ -291,6 +291,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 break;
               }
               try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1, last_failure_type=? WHERE id=?').run(failureType ?? 'unknown', nodeId); } catch {}
+              log.debug({ taskId: id, nodeId, failureType: failureType ?? 'unknown', batchSize: batch.length, switches: nodeSwitches + 1 }, 'batch node attempt failed, switching node');
               // 先不冷却：换下一个翻译节点继续试，直到全部节点都不行才统一进冷却
               failedAttempts.push({ nodeId, failureType: failureType ?? 'unknown', lastError });
               failedSources.add(nodeId);
@@ -602,6 +603,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           else for (const c of candidates) claimOne(c);
           inFlightBatches++;
           { const st = runStats.get(id); if (st) { st.inFlight++; st.byNode[nodeId] = (st.byNode[nodeId] ?? 0) + 1; } }
+          log.debug({ taskId: id, batchSize: batch.length, nodeId, proxy: batchUsedProxy, firstIdx: batch[0]?.idx, lastIdx: batch[batch.length - 1]?.idx }, 'batch claimed');
           return batch;
         };
 
@@ -694,14 +696,17 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='failed'").get(id) as { c?: unknown } | undefined)?.c));
         if (failedCnt > 0) {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
+          log.warn({ taskId: id, failed: failedCnt }, 'task run finished with failed entries');
           broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
         } else {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
+          log.info({ taskId: id }, 'task run done');
           broadcast({ type: 'task-done', id });
         }
         }
       } catch (e) {
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
+        log.error({ taskId: id, error: errMsg(e) }, 'task run crashed');
         broadcast({ type: 'task-failed', id, error: errMsg(e) });
       } finally {
         runningTasks.delete(id);
