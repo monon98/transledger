@@ -283,8 +283,7 @@ pre {
   background: #eff6f9;
   border-radius: var(--radius);
   padding: 12px 14px;
-  max-width: 860px;
-  margin-top: 10px;
+  margin: 10px 0 16px;
 }
 .import-meta { font-size: 12px; color: var(--text-2); margin-top: 4px; }
 .import-error { display: none; font-size: 12px; color: var(--danger); margin-top: 4px; white-space: pre-wrap; }

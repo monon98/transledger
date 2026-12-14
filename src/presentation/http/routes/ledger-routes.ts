@@ -14,6 +14,9 @@ import { ENTRY_STATES, GlossaryRowSchema } from '../../../domain/translation/api
 import { classifyEntryText } from '../../../domain/text/rules.js';
 import { checkTermGate, containsKeepTerm, type TermEntry } from '../../../application/term/term-service.js';
 import { structureChecks, semanticChecks, allowedResidueWordsFromTerms } from '../../../application/quality/qa-gate.js';
+import { childLogger } from '../../../infrastructure/logging/logger.js';
+
+const log = childLogger('daemon');
 
 export interface LedgerRouteDeps {
   app: FastifyInstance;
@@ -70,6 +73,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     const taskId = body?.taskId !== undefined ? String(body.taskId) : '';
     if (!taskId) return { error: 'taskId required' };
     try {
+      const validateStart = Date.now();
       const db = storage.db;
       const grows = GlossaryRowSchema.partial().array().parse(db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(taskId));
       const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
@@ -161,14 +165,17 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
         const qaOk = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })].every((c) => c.passed);
         if (termOk && qaOk) { passed++; continue; }
         const reason = !termOk && !qaOk ? 'term+qa' : !termOk ? 'term' : 'qa';
-        if (markLedgerNeedsRetranslate(db, taskId, idx, reason) > 0) {
+        let marked = 0;
+        try { marked = markLedgerNeedsRetranslate(db, taskId, idx, reason); } catch { skipped++; }
+        if (marked > 0) {
           if (reason === 'term') byReason.term++;
           else if (reason === 'qa') byReason.qa++;
           else byReason.term_qa++;
         }
       }
+      log.info({ taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart }, 'validate-all done');
       return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped };
-    } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+    } catch (e) { log.error({ taskId, error: e instanceof Error ? e.message : String(e) }, 'validate-all failed'); return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
   app.get('/ledger', { schema: { querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { taskId?: string; task_id?: string } }>) => {
