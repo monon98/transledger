@@ -10,6 +10,7 @@ import type { Logger } from 'pino';
 import { isTxtTemplate } from '../format/txt.js';
 import { ENTRY_STATES } from '../../domain/translation/api-schemas.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
+import { validateAllEntries, type ValidateAllSummary } from '../quality/validate-all.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
@@ -406,8 +407,40 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       }
       throwIfImportAborted(id);
 
-      importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(pendingEntries.length === 0 ? 'done' : 'pending', Date.now(), id);
-      setImportCheckpoint(id, 'imported', { stage: 'done', done: total, total, terms: termCount, termSkipped, ...(termError ? { termsError: termError } : {}), reused: reusedRows.length, imported: importedWork.length, noTranslation: skipWork.length, pending: pendingEntries.length });
+      // 导入完成前自动全量校验（docs/implementation/35）：带自带译文的行按全部静态规则判定
+      // （R1 文本分流 / R2 无可译形态 / 术语门禁 / 结构检查 / 语义检查），校验后 pending/noTranslation
+      // 按 DB 现状重算；校验顶层失败不判任务 failed（数据已落库），仅记录并提示用户手动重跑全量校验
+      let validationSummary: ValidateAllSummary | null = null;
+      let validationError: string | null = null;
+      let finalPending = pendingEntries.length;
+      let finalNoTranslation = skipWork.length;
+      try {
+        broadcastImportProgress(id, 'validate', 0, total);
+        validationSummary = await validateAllEntries({
+          db: importDb,
+          taskId: id,
+          log,
+          shouldAbort: () => throwIfImportAborted(id),
+          yieldToLoop,
+          onProgress: (done, tot) => broadcastImportProgress(id, 'validate', done, tot),
+        });
+        const postCounts = importDb.prepare("SELECT COALESCE(SUM(state IN ('untranslated','needs_retranslate')),0) AS pending, COALESCE(SUM(state='no_translation'),0) AS no_translation FROM ledger WHERE task_id=?").get(id) as { pending?: unknown; no_translation?: unknown } | undefined;
+        finalPending = Number(postCounts?.pending ?? finalPending);
+        finalNoTranslation = Number(postCounts?.no_translation ?? finalNoTranslation);
+      } catch (e) {
+        if (e === IMPORT_ABORTED) throw e;
+        validationError = errMsg(e);
+        log.error({ taskId: id, error: validationError }, 'import auto validate failed');
+        try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import-validate', target: id, result: 'failed', ts: Date.now(), meta: JSON.stringify({ total, error: validationError }) }); } catch {}
+      }
+      const validationMeta = validationSummary
+        ? { validation: { checked: validationSummary.checked, passed: validationSummary.passed, needsRetranslate: validationSummary.needsRetranslate, byReason: validationSummary.byReason, byCheck: validationSummary.byCheck, byDisposition: validationSummary.byDisposition, durationMs: validationSummary.durationMs } }
+        : validationError
+          ? { validationError }
+          : {};
+
+      importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(finalPending === 0 ? 'done' : 'pending', Date.now(), id);
+      setImportCheckpoint(id, 'imported', { stage: 'done', done: total, total, terms: termCount, termSkipped, ...(termError ? { termsError: termError } : {}), reused: reusedRows.length, imported: importedWork.length, noTranslation: finalNoTranslation, pending: finalPending, ...validationMeta });
       const reusedByState: Record<string, number> = {};
       let reusedTargetEqualsSource = 0;
       for (const r of reusedRows) {
@@ -416,10 +449,10 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         const src = workByIdx.get(r.idx)?.source;
         if (r.target != null && src != null && String(r.target) === String(src)) reusedTargetEqualsSource++;
       }
-      const importDoneMeta = { total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: skipWork.length, ...(importMatchStats ?? {}), reusedByState, reusedTargetEqualsSource };
+      const importDoneMeta = { total, reused: reusedRows.length, imported: importedWork.length, pending: finalPending, terms: termCount, termSkipped, noTranslation: finalNoTranslation, ...(importMatchStats ?? {}), reusedByState, reusedTargetEqualsSource, ...validationMeta };
       log.info({ taskId: id, ...importDoneMeta, ...(termError ? { termError } : {}) }, 'task import done');
       try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import', target: id, result: 'done', ts: Date.now(), meta: JSON.stringify(importDoneMeta) }); } catch {}
-      broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: pendingEntries.length, terms: termCount, termSkipped, noTranslation: skipWork.length, ...(termError ? { termsError: termError } : {}) });
+      broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: finalPending, terms: termCount, termSkipped, noTranslation: finalNoTranslation, ...validationMeta, ...(termError ? { termsError: termError } : {}) });
       // 兼容旧前端：既有 task-created 监听在导入真正完成时才触发刷新
       broadcast({ type: 'task-created', id, name });
     } catch (e) {

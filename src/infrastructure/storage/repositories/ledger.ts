@@ -160,10 +160,14 @@ export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: num
   return n;
 }
 
-export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason: string): number {
+export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason: string, error?: string): number {
   // 全量校验专用：translated/retranslated 未过门禁(术语/质量)时置 needs_retranslate 并记录原因；
   // 译文为空转 untranslated；进入需重译后清版本行并确保入队（译文仍在台账 target 列）。
-  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated')").run(stateReason, taskId, idx);
+  // error 可选：传入失败检查项名（逗号拼接）时一并写入 error 列，与翻译运行 gate_failed 写 gateFailNames 同口径；
+  // 不传则保持现行行为（error 列不动）。
+  const info = error !== undefined
+    ? cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END, error=? WHERE task_id=? AND idx=? AND state IN ('translated','retranslated')").run(stateReason, error, taskId, idx)
+    : cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated')").run(stateReason, taskId, idx);
   const n = Number(info?.changes ?? 0);
   if (n > 0) {
     deleteEntryVersions(db, taskId, idx);
@@ -174,7 +178,7 @@ export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx
 
 /** 全量校验复核通过后把需重译条目恢复为已译/已重译（译文不变），并删除其队列行。 */
 export function restoreLedgerTranslated(db: DatabaseSync, taskId: string, idx: number, state: 'translated' | 'retranslated'): number {
-  const info = cachedPrepare(db, "UPDATE ledger SET state=?, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(state, taskId, idx);
+  const info = cachedPrepare(db, "UPDATE ledger SET state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(state, taskId, idx);
   const n = Number(info?.changes ?? 0);
   if (n > 0) cachedPrepare(db, 'DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, idx);
   return n;
@@ -215,6 +219,18 @@ export function listKeptOriginalEntries(db: DatabaseSync, taskId?: string): Arra
 export function settleNoTranslationEntry(db: DatabaseSync, taskId: string, idx: number, reason: string): void {
   cachedPrepare(db, 'UPDATE ledger SET state=?, state_reason=?, target=TRIM(source) WHERE task_id=? AND idx=?').run('no_translation', reason, taskId, idx);
   cachedPrepare(db, 'DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, idx);
+}
+
+/** 全量校验结算：译文与源文相同且源文无可译形态（isUntranslatableShape）→ 保留原文（reason=keep_original），并删除其队列行。 */
+export function settleKeptOriginalEntry(db: DatabaseSync, taskId: string, idx: number): void {
+  cachedPrepare(db, 'UPDATE ledger SET state=?, state_reason=?, target=source, error=NULL WHERE task_id=? AND idx=?').run('kept_original', 'keep_original', taskId, idx);
+  cachedPrepare(db, 'DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, idx);
+}
+
+/** 全量校验复检未过：刷新已在 needs_retranslate 的条目的原因与失败检查项名（状态、队列、版本行不动）。 */
+export function updateLedgerNeedsRetranslateReason(db: DatabaseSync, taskId: string, idx: number, stateReason: string, error: string): number {
+  const info = cachedPrepare(db, "UPDATE ledger SET state_reason=?, error=? WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(stateReason, error, taskId, idx);
+  return Number(info?.changes ?? 0);
 }
 
 export function keepOriginalLedgerEntry(db: DatabaseSync, taskId: string, idx: number): void {

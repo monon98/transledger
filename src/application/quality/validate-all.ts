@@ -1,0 +1,226 @@
+/**
+ * 应用层：全量校验服务（validate-all）。
+ *
+ * 路由 POST /ledger/validate-all 与导入完成结算共用同一份判定逻辑（见 docs/implementation/35）：
+ * 有译文行按序跑全部静态规则——R1 文本分流规则注册表（classifyEntryText，命中 → no_translation）、
+ * R2 无可译形态判定（isUntranslatableShape，译文===原文时命中 → kept_original）、
+ * R3 术语门禁（checkTermGate）、R4 结构检查（structureChecks）、R5 语义检查（semanticChecks）。
+ * 失败时把失败检查项名写入 ledger.error 列（逗号拼接，术语门禁记为 term-gate），
+ * 并在 summary.byCheck 中按检查项名计数（可重叠）；state_reason 维持 term/qa/term+qa 三维兼容口径。
+ */
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { Logger } from 'pino';
+import { GlossaryRowSchema } from '../../domain/translation/api-schemas.js';
+import { classifyEntryText } from '../../domain/text/rules.js';
+import { isUntranslatableShape } from '../../domain/text/special.js';
+import { checkTermGate, containsKeepTerm, type TermEntry } from '../term/term-service.js';
+import { structureChecks, semanticChecks, allowedResidueWordsFromTerms } from './qa-gate.js';
+import { countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, markLedgerNeedsRetranslate, updateLedgerNeedsRetranslateReason, restoreLedgerTranslated, resetLedgerToUntranslated, settleNoTranslationEntry, settleKeptOriginalEntry, resetLedgerTargetForRetry } from '../../infrastructure/storage/repositories/ledger.js';
+import { insertQueuePending } from '../../infrastructure/storage/repositories/queue.js';
+import { hasEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
+import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
+
+export interface ValidateAllSummary {
+  ok: true;
+  taskId: string;
+  total: number;
+  checked: number;
+  passed: number;
+  needsRetranslate: number;
+  byReason: { term: number; qa: number; term_qa: number };
+  /** 按失败检查项名计数（同一行可计多项；术语门禁失败记 term-gate）。 */
+  byCheck: Record<string, number>;
+  /** 新增判定序结算数：R1 命中转 no_translation、R2 命中转 kept_original（仅有译文来态）。 */
+  byDisposition: { toNoTranslation: number; toKeptOriginal: number };
+  releasedKept: number;
+  releasedGate: number;
+  releasedNoTranslation: number;
+  releasedToNoTranslation: number;
+  restoredNeeds: number;
+  resetUntranslated: number;
+  skipped: number;
+  durationMs: number;
+}
+
+export interface ValidateAllDeps {
+  db: DatabaseSync;
+  taskId: string;
+  log?: Pick<Logger, 'info' | 'debug' | 'error'>;
+  /** 每页开始前回调；导入路径传入 throwIfImportAborted（抛 IMPORT_ABORTED 中断信号由调用方处置）。 */
+  shouldAbort?: () => void;
+  /** 每页后让出事件循环（导入路径传入，避免长同步循环占满 HTTP/WS）。 */
+  yieldToLoop?: () => Promise<void>;
+  /** 每页后进度回调（done=已处理条数）。 */
+  onProgress?: (done: number, total: number) => void;
+}
+
+/** 审计落库（旁路：失败吞掉，绝不阻断校验主流程）。 */
+function auditValidate(db: DatabaseSync, taskId: string, result: string, meta: Record<string, unknown>): void {
+  try { insertAudit(db, { id: randomUUID(), taskId: taskId || null, actor: '', action: 'ledger.validate-all', target: taskId, result, ts: Date.now(), meta: JSON.stringify(meta) }); } catch {}
+}
+
+export async function validateAllEntries(deps: ValidateAllDeps): Promise<ValidateAllSummary> {
+  const { db, taskId, log, shouldAbort, yieldToLoop, onProgress } = deps;
+  const validateStart = Date.now();
+  try {
+    const grows = GlossaryRowSchema.partial().array().parse(db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(taskId));
+    const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
+    const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
+    const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
+    const allowedResidueWords = allowedResidueWordsFromTerms(terms);
+    // 流式分批扫描：总数先取计数，逐页读取逐条判定，避免一次性载入整个任务行集（15 万行级）压爆内存上限
+    const total = countLedgerByTask(db, taskId);
+    log?.info({ taskId, total, terms: terms.length }, 'validate-all started');
+    auditValidate(db, taskId, 'started', { total, terms: terms.length });
+    let checked = 0; let passed = 0; let skipped = 0;
+    let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
+    let releasedToNoTranslation = 0;
+    let restoredNeeds = 0; let resetUntranslated = 0;
+    let processed = 0;
+    const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
+    const byReason = { term: 0, qa: 0, term_qa: 0 };
+    const byCheck: Record<string, number> = {};
+    const byDisposition = { toNoTranslation: 0, toKeptOriginal: 0 };
+
+    const runGateChecks = (source: string, target: string): { termOk: boolean; qaOk: boolean; failedCheckNames: string[] } => {
+      const termOk = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
+      const qaResults = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })];
+      const failedQa = qaResults.filter((c) => !c.passed).map((c) => c.name);
+      const failedCheckNames = [...(termOk ? [] : ['term-gate']), ...failedQa];
+      return { termOk, qaOk: failedQa.length === 0, failedCheckNames };
+    };
+    const countFailedChecks = (names: string[]): void => { for (const n of names) byCheck[n] = (byCheck[n] ?? 0) + 1; };
+    /** 有译文行的前置分流：R1 命中转 no_translation、R2 命中转 kept_original；返回 true 表示已结算、跳过后续门禁。 */
+    const settleByTextRules = (idx: number, source: string, target: string): boolean => {
+      if (source.trim()) {
+        const cls = classifyEntryText(source);
+        if (cls.skipReason !== null) {
+          try { settleNoTranslationEntry(db, taskId, idx, cls.skipReason); byDisposition.toNoTranslation++; return true; } catch { skipped++; return true; }
+        }
+      }
+      if (target === source && isUntranslatableShape(source)) {
+        try { settleKeptOriginalEntry(db, taskId, idx); byDisposition.toKeptOriginal++; } catch { skipped++; }
+        return true;
+      }
+      return false;
+    };
+
+    const VALIDATE_PAGE_SIZE = 1000;
+    for (let pageOffset = 0; pageOffset < total; pageOffset += VALIDATE_PAGE_SIZE) {
+      shouldAbort?.();
+      const pageRows = listLedgerEntriesByTaskPage(db, taskId, pageOffset, VALIDATE_PAGE_SIZE);
+      for (const row of pageRows) {
+        processed++;
+        if (processed % 10000 === 0) log?.debug({ taskId, processed, total, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
+        const idx = Number(row.idx);
+        const state = String(row.state ?? '');
+        if (!Number.isFinite(idx)) { skipped++; continue; }
+        const source = String(row.source ?? '');
+        const target = String(row.target ?? '');
+        // 手动调整到最终状态的词条不参与复核（手动录入译文 channel=manual / 手动保留原文 manual_keep）；
+        // 非终态的 needs_retranslate 即使渠道为 manual 也不豁免，仍走下方各释放/复检段
+        if ((state === 'translated' || state === 'retranslated' || state === 'no_translation' || state === 'kept_original') && (String(row.channel ?? '') === 'manual' || String(row.state_reason ?? '') === 'manual_keep')) { skipped++; continue; }
+        // 复核释放一：自动判定的 kept_original 源文不再命中当前 keep 术语 → 置需重译（reason=revalidate），
+        // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可手动置重译）
+        if (state === 'kept_original') {
+          if (String(row.state_reason ?? '') === 'manual_keep' || keepTerms.some((t) => containsKeepTerm(source, t))) { skipped++; continue; }
+          // R2：译文与源文相同且无可译形态时保留原文判定仍成立（无 keep 术语命中亦然），不释放
+          if (target === source && isUntranslatableShape(source)) { skipped++; continue; }
+          if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedKept++;
+          else skipped++;
+          continue;
+        }
+        // 复核释放二：gate_failed 统一置需重译（reason=revalidate），由重译运行重新过门禁；不再永久卡终态
+        if (state === 'gate_failed') {
+          const clsG = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          if (clsG.skipReason) {
+            try { settleNoTranslationEntry(db, taskId, idx, clsG.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+          } else if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedGate++;
+          else skipped++;
+          continue;
+        }
+        // 复核释放三：no_translation 按当前跳过规则重判，不再命中 → 转待译并入队；仍命中则保持跳过
+        if (state === 'no_translation') {
+          if (!source.trim() || classifyEntryText(source).skipReason !== null) { skipped++; continue; }
+          try {
+            resetLedgerTargetForRetry(db, taskId, idx);
+            insertQueuePending(db, { taskId, idx, sourceHash: String(row.source_hash ?? ''), preferredNode: null, priority: 0 });
+            releasedNoTranslation++;
+          } catch { skipped++; }
+          continue;
+        }
+        // 复核释放四：manual 标记的 needs_retranslate 若源文现命中跳过规则（notetag/控制码/调用代码等新规则）→ 转 no_translation 结算并删队列行
+        if (state === 'needs_retranslate' && String(row.state_reason ?? '') === 'manual') {
+          const clsM = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          if (clsM.skipReason) {
+            try { settleNoTranslationEntry(db, taskId, idx, clsM.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+          } else skipped++;
+          continue;
+        }
+        // 复核释放五：untranslated 若源文现命中跳过规则（导入时规则不存在或旧代码导入的存量）→ 转 no_translation 结算并删队列行
+        if (state === 'untranslated') {
+          if (!source.trim()) { skipped++; continue; }
+          checked++;
+          const clsU = classifyEntryText(source);
+          if (clsU.skipReason) {
+            try { settleNoTranslationEntry(db, taskId, idx, clsU.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+          }
+          continue;
+        }
+        // 复核释放六：needs_retranslate（非 manual）复检当前译文——先跑 R1/R2 分流，再跑术语/QA 门禁：
+        // 通过则恢复已译并删队列行，不通过保持需重译并刷新原因与失败检查项；译文为空降为 untranslated
+        if (state === 'needs_retranslate') {
+          if (!target.trim()) {
+            if (resetLedgerToUntranslated(db, taskId, idx) > 0) resetUntranslated++;
+            else skipped++;
+            continue;
+          }
+          checked++;
+          if (settleByTextRules(idx, source, target)) continue;
+          const gate = runGateChecks(source, target);
+          if (gate.termOk && gate.qaOk) {
+            const restoredState = hasEntryVersions(db, taskId, idx) ? 'retranslated' : 'translated';
+            if (restoreLedgerTranslated(db, taskId, idx, restoredState) > 0) { restoredNeeds++; passed++; }
+            else skipped++;
+          } else {
+            const reason = !gate.termOk && !gate.qaOk ? 'term+qa' : !gate.termOk ? 'term' : 'qa';
+            countFailedChecks(gate.failedCheckNames);
+            try { updateLedgerNeedsRetranslateReason(db, taskId, idx, reason, gate.failedCheckNames.join(',')); } catch { skipped++; }
+          }
+          continue;
+        }
+        if (state !== 'translated' && state !== 'retranslated') { skipped++; continue; }
+        if (!source.trim()) { skipped++; continue; }
+        checked++;
+        // 有译文行全规则判定：R1 跳过形态 → no_translation；R2 同文无可译形态 → kept_original；其余跑 R3+R4+R5 门禁
+        if (settleByTextRules(idx, source, target)) continue;
+        const gate = runGateChecks(source, target);
+        if (gate.termOk && gate.qaOk) { passed++; continue; }
+        const reason = !gate.termOk && !gate.qaOk ? 'term+qa' : !gate.termOk ? 'term' : 'qa';
+        countFailedChecks(gate.failedCheckNames);
+        let marked = 0;
+        try { marked = markLedgerNeedsRetranslate(db, taskId, idx, reason, gate.failedCheckNames.join(',')); } catch { skipped++; }
+        if (marked > 0) {
+          if (reason === 'term') byReason.term++;
+          else if (reason === 'qa') byReason.qa++;
+          else byReason.term_qa++;
+        }
+      }
+      onProgress?.(processed, total);
+      await yieldToLoop?.();
+    }
+    const durationMs = Date.now() - validateStart;
+    const needsRetranslate = byReason.term + byReason.qa + byReason.term_qa;
+    log?.info({ taskId, total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs }, 'validate-all done');
+    auditValidate(db, taskId, 'ok', { total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs });
+    return { ok: true, taskId, total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs };
+  } catch (e) {
+    // 导入中止信号（IMPORT_ABORTED）不是校验失败：不写 failed 审计、原样上抛由导入协程处置
+    if (deps.shouldAbort) throw e;
+    const msg = e instanceof Error ? e.message : String(e);
+    log?.error({ taskId, error: msg, err: e }, 'validate-all failed');
+    auditValidate(db, taskId, 'failed', { error: msg });
+    throw e;
+  }
+}

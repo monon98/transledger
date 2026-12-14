@@ -2,6 +2,10 @@
 
 单文件索引（Round4 文档整合后：分层 README 已并入本文件，重复功能文件已合并）。
 
+## 全局参考
+
+- [英文术语表（与代码标识对照）](glossary.md)：英文标识 ↔ 中文名称的全局唯一对照表，各文档统一引用、只维护这一份。
+
 ## 分层清单
 
 阅读顺序建议：先 [architecture/system.md](architecture/system.md)（当前系统全貌，与代码现状对齐），再按需求进入 `product/` 或 `design/`；追溯关系见 [architecture/traceability.md](architecture/traceability.md)，模块与代码路径对应见 [architecture/module-map.md](architecture/module-map.md)。
@@ -57,6 +61,7 @@
 
 - [13 · 测试用例设计](implementation/13-test-cases.md)
 - [19. 部署与运维](implementation/19-deployment.md)
+- [35 · 导入任务完成流程与自动质量校验（自带译文导入 + 全量校验）](implementation/35-task-import-completion-flow.md)
 
 ### 审计层（`audits/`）
 

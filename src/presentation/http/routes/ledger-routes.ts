@@ -3,28 +3,18 @@
  * 由 routes.ts 的 registerRoutes 调用，行为与原内嵌实现保持一致。
  */
 
-import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { DatabaseSync } from 'node:sqlite';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, settleNoTranslationEntry, restoreLedgerTranslated, resetLedgerToUntranslated, getLedgerSource, getLedgerState, listLedgerByTask, countLedgerByTask, listLedgerEntriesByTaskPage, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
-import { deleteQueueEntry, insertQueuePending } from '../../../infrastructure/storage/repositories/queue.js';
+import { markLedgerRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
 import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
-import { ENTRY_STATES, GlossaryRowSchema } from '../../../domain/translation/api-schemas.js';
-import { classifyEntryText } from '../../../domain/text/rules.js';
-import { checkTermGate, containsKeepTerm, type TermEntry } from '../../../application/term/term-service.js';
-import { structureChecks, semanticChecks, allowedResidueWordsFromTerms } from '../../../application/quality/qa-gate.js';
+import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+import { validateAllEntries } from '../../../application/quality/validate-all.js';
 import { childLogger } from '../../../infrastructure/logging/logger.js';
-import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
 
 const log = childLogger('daemon');
-
-/** 校验节点审计落库（旁路：失败吞掉，绝不阻断校验主流程） */
-function auditLedger(db: DatabaseSync, taskId: string, action: string, result: string, meta: Record<string, unknown>): void {
-  try { insertAudit(db, { id: randomUUID(), taskId: taskId || null, actor: '', action, target: taskId, result, ts: Date.now(), meta: JSON.stringify(meta) }); } catch {}
-}
 
 export interface LedgerRouteDeps {
   app: FastifyInstance;
@@ -81,124 +71,10 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     const taskId = body?.taskId !== undefined ? String(body.taskId) : '';
     if (!taskId) return { error: 'taskId required' };
     try {
-      const validateStart = Date.now();
-      const db = storage.db;
-      const grows = GlossaryRowSchema.partial().array().parse(db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(taskId));
-      const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
-      const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
-      const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
-      const allowedResidueWords = allowedResidueWordsFromTerms(terms);
-      // 流式分批扫描：总数先取计数，逐页读取逐条判定，避免一次性载入整个任务行集（15 万行级）压爆内存上限
-      const total = countLedgerByTask(db, taskId);
-      log.info({ taskId, total, terms: terms.length }, 'validate-all started');
-      auditLedger(db, taskId, 'ledger.validate-all', 'started', { total, terms: terms.length });
-      let checked = 0; let passed = 0; let skipped = 0;
-      let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
-      let releasedToNoTranslation = 0;
-      let restoredNeeds = 0; let resetUntranslated = 0;
-      let processed = 0;
-      const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
-      const byReason = { term: 0, qa: 0, term_qa: 0 };
-      const VALIDATE_PAGE_SIZE = 1000;
-      for (let pageOffset = 0; pageOffset < total; pageOffset += VALIDATE_PAGE_SIZE) {
-      const pageRows = listLedgerEntriesByTaskPage(db, taskId, pageOffset, VALIDATE_PAGE_SIZE);
-      for (const row of pageRows) {
-        processed++;
-        if (processed % 10000 === 0) log.debug({ taskId, processed, total, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
-        const idx = Number(row.idx);
-        const state = String(row.state ?? '');
-        if (!Number.isFinite(idx)) { skipped++; continue; }
-        const source = String(row.source ?? '');
-        const target = String(row.target ?? '');
-        // 手动调整到最终状态的词条不参与复核（手动录入译文 channel=manual / 手动保留原文 manual_keep）；
-        // 非终态的 needs_retranslate 即使渠道为 manual 也不豁免，仍走下方各释放/复检段
-        if ((state === 'translated' || state === 'retranslated' || state === 'no_translation' || state === 'kept_original') && (String(row.channel ?? '') === 'manual' || String(row.state_reason ?? '') === 'manual_keep')) { skipped++; continue; }
-        // 复核释放一：自动判定的 kept_original 源文不再命中当前 keep 术语 → 置需重译（reason=revalidate），
-        // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可手动置重译）
-        if (state === 'kept_original') {
-          if (String(row.state_reason ?? '') === 'manual_keep' || keepTerms.some((t) => containsKeepTerm(source, t))) { skipped++; continue; }
-          if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedKept++;
-          else skipped++;
-          continue;
-        }
-        // 复核释放二：gate_failed 统一置需重译（reason=revalidate），由重译运行重新过门禁；不再永久卡终态
-        if (state === 'gate_failed') {
-          const clsG = source.trim() ? classifyEntryText(source) : { skipReason: null };
-          if (clsG.skipReason) {
-            try { settleNoTranslationEntry(db, taskId, idx, clsG.skipReason); releasedToNoTranslation++; } catch { skipped++; }
-          } else if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedGate++;
-          else skipped++;
-          continue;
-        }
-        // 复核释放三：no_translation 按当前跳过规则重判，不再命中 → 转待译并入队；仍命中则保持跳过
-        if (state === 'no_translation') {
-          if (!source.trim() || classifyEntryText(source).skipReason !== null) { skipped++; continue; }
-          try {
-            resetLedgerTargetForRetry(db, taskId, idx);
-            insertQueuePending(db, { taskId, idx, sourceHash: String(row.source_hash ?? ''), preferredNode: null, priority: 0 });
-            releasedNoTranslation++;
-          } catch { skipped++; }
-          continue;
-        }
-        // 复核释放四：manual 标记的 needs_retranslate 若源文现命中跳过规则（notetag/控制码/调用代码等新规则）→ 转 no_translation 结算并删队列行
-        if (state === 'needs_retranslate' && String(row.state_reason ?? '') === 'manual') {
-          const clsM = source.trim() ? classifyEntryText(source) : { skipReason: null };
-          if (clsM.skipReason) {
-            try { settleNoTranslationEntry(db, taskId, idx, clsM.skipReason); releasedToNoTranslation++; } catch { skipped++; }
-          } else skipped++;
-          continue;
-        }
-        // 复核释放五：untranslated 若源文现命中跳过规则（导入时规则不存在或旧代码导入的存量）→ 转 no_translation 结算并删队列行
-        if (state === 'untranslated') {
-          if (!source.trim()) { skipped++; continue; }
-          checked++;
-          const clsU = classifyEntryText(source);
-          if (clsU.skipReason) {
-            try { settleNoTranslationEntry(db, taskId, idx, clsU.skipReason); releasedToNoTranslation++; } catch { skipped++; }
-          }
-          continue;
-        }
-        // 复核释放六：needs_retranslate（非 manual）复检当前译文——通过则恢复已译并删队列行，不通过保持需重译；译文为空降为 untranslated
-        if (state === 'needs_retranslate') {
-          if (!target.trim()) {
-            if (resetLedgerToUntranslated(db, taskId, idx) > 0) resetUntranslated++;
-            else skipped++;
-            continue;
-          }
-          checked++;
-          const termOkN = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
-          const qaOkN = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })].every((c) => c.passed);
-          if (termOkN && qaOkN) {
-            const restoredState = hasEntryVersions(db, taskId, idx) ? 'retranslated' : 'translated';
-            if (restoreLedgerTranslated(db, taskId, idx, restoredState) > 0) { restoredNeeds++; passed++; }
-            else skipped++;
-          }
-          continue;
-        }
-        if (state !== 'translated' && state !== 'retranslated') { skipped++; continue; }
-        if (!source.trim()) { skipped++; continue; }
-        checked++;
-        const termOk = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
-        const qaOk = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })].every((c) => c.passed);
-        if (termOk && qaOk) { passed++; continue; }
-        const reason = !termOk && !qaOk ? 'term+qa' : !termOk ? 'term' : 'qa';
-        let marked = 0;
-        try { marked = markLedgerNeedsRetranslate(db, taskId, idx, reason); } catch { skipped++; }
-        if (marked > 0) {
-          if (reason === 'term') byReason.term++;
-          else if (reason === 'qa') byReason.qa++;
-          else byReason.term_qa++;
-        }
-      }
-      }
-      log.info({ taskId, total, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart }, 'validate-all done');
-      auditLedger(db, taskId, 'ledger.validate-all', 'ok', { total, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart });
-      return { ok: true, taskId, total, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped };
+      const summary = await validateAllEntries({ db: storage.db, taskId, log });
+      return { ok: true, taskId: summary.taskId, total: summary.total, checked: summary.checked, passed: summary.passed, needsRetranslate: summary.needsRetranslate, byReason: summary.byReason, byCheck: summary.byCheck, byDisposition: summary.byDisposition, releasedKept: summary.releasedKept, releasedGate: summary.releasedGate, releasedNoTranslation: summary.releasedNoTranslation, releasedToNoTranslation: summary.releasedToNoTranslation, restoredNeeds: summary.restoredNeeds, resetUntranslated: summary.resetUntranslated, skipped: summary.skipped };
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      log.error({ taskId, error: msg, err: e }, 'validate-all failed');
-      try { auditLedger(storage.db, taskId, 'ledger.validate-all', 'failed', { error: msg }); } catch {}
-      return { error: msg };
+      return { error: e instanceof Error ? e.message : String(e) };
     }
   });
 

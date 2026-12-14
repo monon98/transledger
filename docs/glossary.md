@@ -1,0 +1,34 @@
+# 英文术语表（与代码标识对照）
+
+> **本表为全局唯一权威版本，全仓只维护这一份。** 各文档正文以中文名称为主、代码标识首次出现时括注，不再自维护术语对照表；需要对照时链接本表。新增代码标识 / 状态值 / 字段名时，先在本表登记一行，再在文档中使用。
+
+## 维护约定
+
+1. **唯一来源**：英文标识 ↔ 中文名称的定义只出现在本表；其他文档只引用中文名称（括注英文标识），不复制整表。
+2. **命名原则**：正文优先用中文名称表述（如「台账」「断点记录」「全量校验」），英文标识用反引号括注在中文名之后（如 台账（`ledger`)）；状态值、字段名、检查项名等代码字面量保持英文原样并加反引号。
+3. **登记时机**：新增标识、状态值、字段、检查项，或既有条目的中文名称 / 含义变更时，同步更新本表对应行。
+4. **与代码冲突时**：以代码实际标识为准回写本表（本表为文档侧索引，不是代码命名依据）。
+
+## 对照表
+
+| 英文标识 | 中文名称 | 含义 |
+|---|---|---|
+| `ledger` | 台账 | 逐词条存原文、译文与状态的主表 |
+| `checkpoint` | 断点记录 | 任务导入 / 运行进度落盘（`checkpoint` 表的 `data` 列） |
+| `audit_log` | 审计日志 | 导入与校验等关键动作的记录表 |
+| `glossary` | 术语库 | 术语表（`glossary` 表）；`candidate` 候选术语（不参与校验）、`keep` 保留术语、`fixed` 固定译法术语 |
+| `channel` | 来源渠道 | `imported` 导入 / `reused` 复用 / `manual` 人工 / `retranslated` 重译恢复 |
+| `state` | 条目状态 | `translated` 已译 / `untranslated` 未译 / `needs_retranslate` 需重译 / `no_translation` 无需翻译 / `kept_original` 保留原文 / `gate_failed` 门禁未过 |
+| `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `keep_original`、`manual_keep`、`skipReason` 值等 |
+| `skipReason` | 跳过原因 | 文本分流命中项：`code` 代码 / `numeric` 纯数字 / `id` 标识 / `command` 命令形态 |
+| `classifyEntryText` | 文本分流分类 | 按注册表（R1）判定条目是否属于无需翻译形态 |
+| `isUntranslatableShape` | 无可译形态判定 | R2：译文与原文相同且源文无可译形态 |
+| `checkTermGate` | 术语门禁 | R3：保留术语与固定译法校验（仅 `keep`/`fixed` 参与） |
+| `structureChecks` | 结构检查 | R4：空译文、占位符、长度比、特殊字符串、标签序列、含下划线词等 6 项 |
+| `semanticChecks` | 语义检查 | R5：`translated` 已译、`english-residue` 英文残留、固定术语命中等 |
+| `validate-all` | 全量校验 | 对整任务全部条目逐条复判的动作（接口 `POST /ledger/validate-all`） |
+| `queue` | 待译队列 | `untranslated` / `needs_retranslate` 条目入队待译 |
+| `idx` | 词条序号 | 条目在导入包中的序号 |
+| `byReason` | 按原因分组 | 校验结果的 `term`/`qa`/`term+qa` 三维计数（兼容口径） |
+| `byCheck` | 按检查项分组 | 校验结果按失败检查项名计数（可重叠、不可与条目数相加） |
+| `byDisposition` | 按分流处置分组 | 校验中 R1 转无需翻译条数、R2 转保留原文条数 |

@@ -138,4 +138,29 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(q1).toBe(0);
     expect(q4).toBe(1);
   });
+
+  it('validate-all applies text-rule dispositions (R1 no-translation / R2 kept-original) and records failed checks', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    // R1 命中（dollar-ref 代码）→ no_translation；R2 同文无可译形态（重复词元）→ kept_original
+    ins.run('T5', 1, '', '$gold', '$gold', 'imported', 'translated', null, now);
+    ins.run('T5', 2, '', 'WOW WOW WOW!', 'WOW WOW WOW!', 'imported', 'translated', null, now);
+    // 真实英文残留 → needs_retranslate/qa，error 列记录失败检查项名
+    ins.run('T5', 3, '', 'Hello brave new world', 'Hello brave new world', 'imported', 'translated', null, now);
+    ins.run('T5', 4, '', 'Hello World', '你好世界', 'imported', 'translated', null, now);
+    const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T5' } });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.payload);
+    expect(body).toMatchObject({ ok: true, total: 4, needsRetranslate: 1 });
+    expect(body.byDisposition).toMatchObject({ toNoTranslation: 1, toKeptOriginal: 1 });
+    expect(body.byCheck).toMatchObject({ translated: 1 });
+    const rows = db.prepare("SELECT idx, state, state_reason, error FROM ledger WHERE task_id='T5' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null; error: string | null }>;
+    const byIdx = new Map(rows.map((r) => [r.idx, r]));
+    expect(byIdx.get(1)).toMatchObject({ state: 'no_translation', state_reason: 'code' });
+    expect(byIdx.get(2)).toMatchObject({ state: 'kept_original', state_reason: 'keep_original' });
+    expect(byIdx.get(3)).toMatchObject({ state: 'needs_retranslate', state_reason: 'qa' });
+    expect(String(byIdx.get(3)?.error ?? '')).toContain('english-residue');
+    expect(byIdx.get(4)?.state).toBe('translated');
+  });
 });

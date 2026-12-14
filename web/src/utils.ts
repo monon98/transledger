@@ -50,6 +50,7 @@ function importStageZh(stage: unknown) {
     terms: '术语分析',
     ledger: '写入账本',
     file: '写入文件',
+    validate: '质量校验',
     imported: '导入完成',
     'import-error': '导入失败',
   };

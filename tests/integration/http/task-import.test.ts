@@ -468,7 +468,7 @@ describe('async task import (POST /tasks)', () => {
     trackFile(baseId);
     trackFile(id);
     const db = storage.db as any;
-    const baseEntries = [0, 1, 2].map((i) => ({ idx: i, source: `base entry ${i} Zephyr`, target: `基译 ${i}` }));
+    const baseEntries = [0, 1, 2].map((i) => ({ idx: i, source: i === 0 ? 'base entry 0 InheritedKeep' : `base entry ${i} Zephyr`, target: `基译 ${i}` }));
     await callPost({ id: baseId, entries: baseEntries, skipTermAnalysis: true });
     await ctx.whenImportSettled(baseId);
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm')").run(baseId, Date.now());
@@ -480,7 +480,7 @@ describe('async task import (POST /tasks)', () => {
     db.prepare("UPDATE ledger SET node_id='bing', attempts=2, duration_ms=1234 WHERE task_id=? AND idx=0").run(baseId);
     db.prepare("INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,0,'基译 0','bing',1,978307200000)").run(baseId);
 
-    const entries = [0, 1, 2].map((i) => ({ idx: i, source: `base entry ${i} Zephyr` }));
+    const entries = [0, 1, 2].map((i) => ({ idx: i, source: i === 0 ? 'base entry 0 InheritedKeep' : `base entry ${i} Zephyr` }));
     await callPost({ id, entries, baseTaskId: baseId });
     await ctx.whenImportSettled(id);
 
@@ -496,7 +496,7 @@ describe('async task import (POST /tasks)', () => {
     expect(reused).toBe(3);
     // 复用行须带原文（检查翻译/导出按原文展示，否则原文为空）
     const reusedRow0 = db.prepare("SELECT source, node_id, attempts, duration_ms FROM ledger WHERE task_id=? AND idx=0").get(id);
-    expect(reusedRow0.source).toBe('base entry 0 Zephyr');
+    expect(reusedRow0.source).toBe('base entry 0 InheritedKeep');
     // 原词条状态透传：翻译节点/次数/耗时与历史版本一并继承
     expect(reusedRow0.node_id).toBe('bing');
     expect(reusedRow0.attempts).toBe(2);
@@ -505,6 +505,7 @@ describe('async task import (POST /tasks)', () => {
     expect(copiedVers.length).toBe(1);
     expect(copiedVers[0].node_id).toBe('bing');
     // 重译标记透传：retranslate/retranslated 与基任务一致，无标记条目保持 0
+    // idx0 原文含 keep 术语 InheritedKeep 而译文缺失，导入自动全量校验判术语门禁失败，维持 needs_retranslate/term
     const r0 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
     expect(r0.state).toBe('needs_retranslate');
     expect(r0.state_reason).toBe('term');
@@ -856,5 +857,37 @@ describe('async task import (POST /tasks)', () => {
       await app.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('fresh import auto-runs full validation: dispositions, needs_retranslate and checkpoint summary', async () => {
+    const id = `imp-autoval-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [
+      { idx: 0, source: 'Hello World', target: '你好世界' },
+      { idx: 1, source: 'Hello brave new world', target: 'Hello brave new world' },
+      { idx: 2, source: '$gold', target: '$gold' },
+      { idx: 3, source: 'WOW WOW WOW!', target: 'WOW WOW WOW!' },
+      { idx: 4, source: 'Untranslated line here' },
+    ];
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    const rows = db.prepare('SELECT idx, state, state_reason, error FROM ledger WHERE task_id=? ORDER BY idx').all(id);
+    const byIdx = new Map(rows.map((r: any) => [r.idx, r]));
+    expect(byIdx.get(0)?.state).toBe('translated');
+    expect(byIdx.get(1)).toMatchObject({ state: 'needs_retranslate', state_reason: 'qa' });
+    expect(String(byIdx.get(1)?.error ?? '')).toContain('english-residue');
+    expect(byIdx.get(2)).toMatchObject({ state: 'no_translation', state_reason: 'code' });
+    expect(byIdx.get(3)).toMatchObject({ state: 'kept_original', state_reason: 'keep_original' });
+    expect(byIdx.get(4)?.state).toBe('untranslated');
+    const ckpt = JSON.parse(db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id).data);
+    expect(ckpt.pending).toBe(2);
+    expect(ckpt.noTranslation).toBe(1);
+    expect(ckpt.validation).toMatchObject({ needsRetranslate: 1 });
+    expect(ckpt.validation.byDisposition).toMatchObject({ toNoTranslation: 1, toKeptOriginal: 1 });
+    const task = db.prepare('SELECT status FROM tasks WHERE id=?').get(id);
+    expect(task.status).toBe('pending');
+    const audit = db.prepare("SELECT result, meta FROM audit_log WHERE task_id=? AND action='ledger.validate-all' ORDER BY CAST(meta AS TEXT)").all(id);
+    expect(audit.length).toBeGreaterThanOrEqual(1);
   });
 });

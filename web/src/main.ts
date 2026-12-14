@@ -894,11 +894,18 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
               const termMsg = (terms === 0)
                 ? '术语分析完成（0 条候选；纯中文源可能无候选，属预期）'
                 : (terms != null ? ('术语分析完成（候选 ' + terms + ' 条）') : '术语分析完成');
+              const v = (msg as { validation?: { checked?: number; passed?: number; needsRetranslate?: number; byCheck?: Record<string, number>; byDisposition?: { toNoTranslation?: number; toKeptOriginal?: number } } }).validation;
+              const vErr = (msg as { validationError?: unknown }).validationError;
+              const validationMsg = v
+                ? '；自动质量校验完成：通过 ' + (v.passed ?? 0) + '/' + (v.checked ?? 0) + '，需重译 ' + (v.needsRetranslate ?? 0)
+                  + ((v.byCheck && Object.keys(v.byCheck).length) ? '（失败检查项：' + Object.entries(v.byCheck).map(([k, n]) => esc(k) + ' ' + n).join('、') + '）' : '')
+                  + (((v.byDisposition?.toNoTranslation ?? 0) + (v.byDisposition?.toKeptOriginal ?? 0)) > 0 ? '；转无需翻译 ' + (v.byDisposition?.toNoTranslation ?? 0) + ' 条、转保留原文 ' + (v.byDisposition?.toKeptOriginal ?? 0) + ' 条' : '')
+                : (vErr ? '；自动质量校验失败（' + esc(String(vErr)) + '），任务数据已导入，请手动全量校验' : '');
               setImportProgress({
                 stage: '导入完成',
                 pct: 100,
                 detail: '后端导入完成（任务 ' + msg.id + '）。' + (state.importJob.autoRun ? ' 正在启动翻译…' : ' 请在任务列表点击该任务的「开始翻译」。'),
-                termStatus: '<span class="status-badge status-done">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : '') + (typeof state.importJob?.zipReportHtml === 'string' && state.importJob.zipReportHtml ? '<br>' + state.importJob.zipReportHtml : ''),
+                termStatus: '<span class="status-badge status-done">术语已就绪</span> ' + esc(termMsg) + (msg.noTranslation ? ('；无需翻译 ' + msg.noTranslation + ' 条') : '') + validationMsg + (typeof state.importJob?.zipReportHtml === 'string' && state.importJob.zipReportHtml ? '<br>' + state.importJob.zipReportHtml : ''),
                 done: true,
                 failed: false,
                 showRetry: false,
