@@ -31,7 +31,7 @@ import {
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
-import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags } from './send-text.js';
+import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, termPlaceholdersOk, restoreTermPlaceholders, type TermPlaceholder } from './send-text.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
 
@@ -177,7 +177,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           } catch {}
           return null;
         };
-        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[] }[], reuse?: ReadonlyMap<number, { target: string; nodeId: string }>) => {
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[], reuse?: ReadonlyMap<number, { target: string; nodeId: string }>) => {
           if (batch.length === 0) return { ok: false };
           const first = batchFirst(batch);
           const firstText = first.sourceText ?? first.text;
@@ -227,6 +227,19 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               const tgt = bb.hadHashEscape ? restoreHashEscape(text) : text;
               return structureChecks(src, tgt).some((c) => !c.passed);
             };
+            // 术语占位符严格计数（原始回包上判：缺失/重复/游离 ⟦T{n}⟧ 即本条失败，口径同结构失败逐条隔离）
+            const entryPlaceholderFailedNodes = new Map<number, Set<string>>();
+            const entryPlaceholderFailedNow = (pos: number, text: string): boolean => {
+              const bb = batch[pos];
+              if (!bb?.termPlaceholders?.length) return false;
+              return !termPlaceholdersOk(text, bb.termPlaceholders);
+            };
+            const markEntryPlaceholder = (pos: number, failed: boolean, onNode: string): void => {
+              if (!failed) return;
+              const s = entryPlaceholderFailedNodes.get(pos) ?? new Set<string>();
+              s.add(onNode);
+              entryPlaceholderFailedNodes.set(pos, s);
+            };
             const failedAttempts: Array<{ nodeId: string; failureType: string; lastError: string | null }> = [];
             const fixedProxyArg = first.proxyArg ?? undefined;
             const fixedUsedProxy = first.usedProxy ?? null;
@@ -269,16 +282,21 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   finalFailureType = failureType;
                   lastError = r.error ?? null;
                   if (r.ok && !allFailed) {
-                    // t13 F1（批路径同逐条路径）：全部已译条目结构失败 -> 换节点重试，批内逐条记录结构失败节点
+                    // t13 F1（批路径同逐条路径）：全部已译条目结构或占位符严格计数失败 -> 换节点重试，批内逐条记录失败节点
                     let anyStructurePass = false;
+                    let anyPf = false; let anySf = false;
                     results.forEach((x, pos) => {
                       if (!x.ok) return;
                       const sf = entryStructureFailedNow(pos, x.text ?? '');
+                      const pf = entryPlaceholderFailedNow(pos, x.text ?? '');
                       markEntryStructure(pos, sf, nodeId);
-                      if (!sf) anyStructurePass = true;
+                      markEntryPlaceholder(pos, pf, nodeId);
+                      if (sf) anySf = true;
+                      if (pf) anyPf = true;
+                      if (!sf && !pf) anyStructurePass = true;
                     });
                     if (anyStructurePass) { batchSuccess = true; }
-                    else { failureType = 'structure_failed'; finalFailureType = failureType; lastError = 'structure check failed on all entries'; }
+                    else { failureType = anyPf && !anySf ? 'term_placeholder' : 'structure_failed'; finalFailureType = failureType; lastError = anyPf && !anySf ? 'term placeholder strict count failed on all entries' : 'structure check failed on all entries'; }
                     break;
                   }
                   break;
@@ -296,16 +314,21 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   finalFailureType = failureType;
                   lastError = firstFail?.error ?? null;
                   if (!allFailed) {
-                    // t8c（逐条路径同批合并路径）：全部已译条目结构失败 -> 换节点重试
+                    // t8c（逐条路径同批合并路径）：全部已译条目结构或占位符严格计数失败 -> 换节点重试
                     let anyStructurePass = false;
+                    let anyPf = false; let anySf = false;
                     results.forEach((x, pos) => {
                       if (!x.ok) return;
                       const sf = entryStructureFailedNow(pos, x.text ?? '');
+                      const pf = entryPlaceholderFailedNow(pos, x.text ?? '');
                       markEntryStructure(pos, sf, nodeId);
-                      if (!sf) anyStructurePass = true;
+                      markEntryPlaceholder(pos, pf, nodeId);
+                      if (sf) anySf = true;
+                      if (pf) anyPf = true;
+                      if (!sf && !pf) anyStructurePass = true;
                     });
                     if (anyStructurePass) { batchSuccess = true; }
-                    else { failureType = 'structure_failed'; finalFailureType = failureType; lastError = 'structure check failed on all entries'; }
+                    else { failureType = anyPf && !anySf ? 'term_placeholder' : 'structure_failed'; finalFailureType = failureType; lastError = anyPf && !anySf ? 'term placeholder strict count failed on all entries' : 'structure check failed on all entries'; }
                     break;
                   }
                   break;
@@ -357,6 +380,13 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             if (!reuseHit && rr.ok && rr.text && b.hadHashEscape) {
               rr.text = restoreHashEscape(rr.text);
             }
+            // 术语占位符还原（在标签/换行还原之后，固定译文/术语原文原样入文）：严格计数失败整条判负
+            let placeholderFailed = false;
+            if (!reuseHit && rr.ok && rr.text && b.termPlaceholders && b.termPlaceholders.length > 0) {
+              const restoredPh = restoreTermPlaceholders(rr.text, b.termPlaceholders);
+              placeholderFailed = !restoredPh.ok;
+              rr.text = restoredPh.text;
+            }
             // 先读取结算前状态与现行译文：needs_retranslate/retranslated 且保留旧译文时本次同构成重译，
             // 即使尚无 entry_versions 行（否则重译后只剩 1 个版本行，版本列表看不到旧译文）
             let priorState: EntryState | undefined;
@@ -372,16 +402,18 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             
             // 术语门禁（含保留原文/固定译文）对重译结果同样生效：不通过则标记需重译
             let termGateOk = true;
+            if (placeholderFailed) { termGateOk = false; }
             let fixedTermsForQa: Record<string, string[]> = {};
             let coverageTermsForQa: string[] = [];
             let allowedResidueWords: string[] = [];
             try {
               const rows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id));
               if (rows.length > 0) {
-                const terms: TermEntry[] = rows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'keep' || x.kind === 'fixed' ? x.kind : 'candidate') as TermEntry['kind'] }));
+                const terms: TermEntry[] = rows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] }));
                 const { checkTermGate } = await import('../../application/term/term-service.js');
                 const gate = checkTermGate(sourceText, rr.text ?? '', terms);
                 if (!gate.ok) { termGateOk = false; }
+                if (placeholderFailed) { termGateOk = false; }
                 // t8e 真实固定术语喂入语义门禁（fixed 必含子串 + keep/fixed 覆盖判定）
                 // t13 F3：translation===term 的 fixed 同样喂入 contains-fixed（与 term-service 门禁对齐），仅排除空译文
                 fixedTermsForQa = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
@@ -403,7 +435,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               qaStructureFailed = structureResults.some(c => !c.passed);
               qaSemanticFailed = semanticResults.some(c => !c.passed);
               // 失败项名与全量校验同口径：术语门禁失败记 term-gate 置首，其后结构+语义失败项名
-              gateFailNames = [...(!termGateOk ? ['term-gate'] : []), ...[...structureResults, ...semanticResults].filter(c => !c.passed).map(c => c.name)];
+              gateFailNames = [...(placeholderFailed ? ['term-placeholder'] : []), ...(!termGateOk ? ['term-gate'] : []), ...[...structureResults, ...semanticResults].filter(c => !c.passed).map(c => c.name)];
               // t8c 耗尽判定逐条：本条在最终节点仍结构失败、且批内换节点循环已耗尽（去除旧 entrySuccess 批级污染）
               qaStructureExhausted = qaStructureFailed && nodeLoopExhausted && (entryStructureFailedNodes.get(i)?.has(nodeId) ?? false);
             } catch {}
@@ -412,7 +444,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             let keepOriginalHit = false;
             try {
               const { containsKeepTerm } = await import('../../application/term/term-service.js');
-              if (rr.ok && !termGateOk) {
+              if (rr.ok && !termGateOk && !placeholderFailed) {
                 const grow = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id));
                 const keepHit = grow.filter((g) => containsKeepTerm(String(sourceText), String(g.term ?? '')));
                 if (keepHit.length) {
@@ -626,29 +658,36 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const node = schedNodes.find(n => n.id === nodeId);
           const maxChars = node?.maxChars ?? 5000;
           const target = Math.floor(maxChars * TARGET_RATIO);
-          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[] }[] = [];
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[] = [];
           // §4.1 发送预处理（send-text 一处）：字面 \# → 真实换行；原文存 sourceText
           // §4.2 预检只检候选批：先按发送后文本字符预算（含每界 6 字符分隔符）与 cap 30 算候选，
           // 候选内任一条含字面 #### 则该批改单发第一条（不拼 ####，避免假边界/吞后文）
           const BATCH_CAP = 30;
           const SEP_LEN = 6; // '\n####\n'
-          const candidates: { r: (typeof rows)[number]; text: string; sendT: string; protectedTags: string[] }[] = [];
+          // 术语占位符（常开）：本批适用术语（任务级优先于全局；candidate 存量按 keep）
+          let batchTerms: { term: string; kind: 'keep' | 'fixed'; translation: string }[] = [];
+          try {
+            const trows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC").all(id, id));
+            batchTerms = trows.map((x) => ({ term: String(x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as 'keep' | 'fixed', translation: String(x.target ?? x.term ?? '') }));
+          } catch {}
+          const candidates: { r: (typeof rows)[number]; text: string; sendT: string; protectedTags: string[]; termPlaceholders: TermPlaceholder[] }[] = [];
           let chars = 0;
           for (const r of rows) {
             const text = byIdx.get(r.idx ?? 0)?.source ?? '';
             // t8f：空源文永不入批（认领时过滤并删队列行，残留空源不会被反复领取）
             if (!text.trim()) { try { deleteQueueEntry(storage.db, id, r.idx ?? 0); } catch {} continue; }
-            const prot = protectTags(toSendText(text));
+            const ph = applyTermPlaceholders(text, batchTerms);
+            const prot = protectTags(toSendText(ph.text));
             const sendT = prot.text;
             const addLen = candidates.length === 0 ? sendT.length : SEP_LEN + sendT.length;
             if (candidates.length > 0 && chars + addLen > target) break;
-            candidates.push({ r, text, sendT, protectedTags: prot.tags });
+            candidates.push({ r, text, sendT, protectedTags: prot.tags, termPlaceholders: ph.placeholders });
             chars += addLen;
             if (chars >= target || candidates.length >= BATCH_CAP) break;
           }
           const claimOne = (c: (typeof candidates)[number]) => {
             storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, c.r.idx ?? 0);
-            batch.push({ idx: c.r.idx ?? 0, sourceHash: c.r.source_hash ?? '', preferredNode: c.r.preferred_node ?? nodeId, avoidNode: c.r.avoid_node ?? null, text: c.sendT, sourceText: c.text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy, hadHashEscape: entryHasHashEscape(c.text), protectedTags: c.protectedTags });
+            batch.push({ idx: c.r.idx ?? 0, sourceHash: c.r.source_hash ?? '', preferredNode: c.r.preferred_node ?? nodeId, avoidNode: c.r.avoid_node ?? null, text: c.sendT, sourceText: c.text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy, hadHashEscape: entryHasHashEscape(c.text), protectedTags: c.protectedTags, termPlaceholders: c.termPlaceholders });
           };
           const firstCand = candidates[0];
           if (firstCand && candidates.some((c) => c.text.includes('####'))) claimOne(firstCand);

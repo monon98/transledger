@@ -103,18 +103,16 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
     <section>
       <h2>术语管理</h2>
       <details class="help"><summary>术语管理说明</summary>
-      <p class="hint">本页管理术语（按任务范围或全局）：改为「保留原文」的词条译文须保留原文词，改为「固定译文」须使用指定译文，候选术语仅在门禁校验时提示。删除固定译文会自动标记受影响词条需重译；「标记需重译」按钮可把引用该术语的词条批量标记。导入时自动提取候选术语：连续大写开头的短语（如 Machine Learning、New York），按频次自适应过滤（多词短语门槛更低、单个词更高，含停用词的再提高）。</p>
+      <p class="hint">本页管理术语（按任务范围或全局）：「保留原文」的词条译文须保留原文词，「固定译文」须使用指定译文；翻译时命中的术语会先替换为占位符送译、译后还原。新增术语、删除术语、切换类型或修改固定译文都会自动把引用该术语的已译词条重置为需重译（译文保留，可重新翻译）。导入时自动提取术语（默认保留原文）：连续大写开头的短语（如 Machine Learning、New York），按频次自适应过滤（多词短语门槛更低、单个词更高，含停用词的再提高）。</p>
       </details>
       <div class="row toolbar">
         <label>范围 <select id="termScopeSelect"><option value="global">全局</option></select></label>
-        <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
+        <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
          <button id="translateAllTermsBtn" class="btn">一键翻译</button>
          <button id="glossaryRetermsBtn" class="btn">重新术语分析</button>
         <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" class="w100"></label>
-        <select id="newTermKind"><option value="candidate">候选术语</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
+        <select id="newTermKind"><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
         <button id="addTermBtn" class="btn">加入术语</button>
-        <label>频次 ≤ <input id="batchDeleteMaxCount" type="text" inputmode="numeric" value="20" min="0" class="w64"></label>
-        <button id="batchDeleteTermsBtn" class="btn-danger">批量删除低频</button>
       </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
       <div id="glossaryPager"></div>
@@ -135,6 +133,7 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
         <button id="reviewLoadBtn">搜索</button>
         <button id="reviewMarkPageBtn">本页全部置为需重译</button>
         <button id="reviewKeepPageBtn">本页全部保留原文</button>
+        <button id="reviewTranslatedPageBtn">本页全部置为翻译完成</button>
         <button id="reviewValidateBtn">全量校验</button>
         <button id="reviewRunBtn" class="btn-primary">开始翻译</button>
         <button id="reviewPauseBtn">暂停翻译</button>

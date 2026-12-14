@@ -55,7 +55,6 @@ export async function loadGlossary(ctx: AppContext) {
         <select data-term="${esc(x.term)}" data-field="kind" class="w90">
           <option value="keep" ${x.kind==='keep'?'selected':''}>保留原文</option>
           <option value="fixed" ${x.kind==='fixed'?'selected':''}>固定译文</option>
-          <option value="candidate" ${x.kind==='candidate'?'selected':''}>候选术语</option>
         </select>
       </td>
       <td>${esc(x.target || '-')}</td>
@@ -63,7 +62,7 @@ export async function loadGlossary(ctx: AppContext) {
       <td>
         <button data-action="edit-target" data-term="${esc(x.term)}">译文</button>
         <button data-action="translate-term" data-term="${esc(x.term)}">翻译</button>
-        ${(x.kind === 'keep' || x.kind === 'fixed') ? '<button data-action="force-retranslate" data-term="' + esc(x.term) + '">强制重译</button>' : ''}
+        <button data-action="force-retranslate" data-term="${esc(x.term)}">强制重译</button>
         <button data-action="delete-term" data-term="${esc(x.term)}">删除</button>
       </td>`;
     tbody.appendChild(tr);
@@ -74,26 +73,19 @@ export async function loadGlossary(ctx: AppContext) {
       const term = btn.dataset.term;
       const row = btn.closest('tr')!;
       const kindSel = row.querySelector('select[data-field=kind]')!;
-      const kind = kindSel ? kindSel.value : 'candidate';
-      if (!confirm('确定删除术语「' + term + '」？' + (kind === 'fixed' ? ' 受影响词条将标记需重译。' : ''))) return;
+      const kind = kindSel ? kindSel.value : 'keep';
+      void kind;
+      if (!confirm('确定删除术语「' + term + '」？引用该术语的已译词条将重置为需重译（译文保留）。')) return;
       const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : '';
       const params = new URLSearchParams();
       params.set('taskId', scope);
-      // 固定译文删除需要重译受影响词条；候选术语/保留原文删除不需要
-      if (kind === 'fixed') { params.set('retranslateAffected','1'); params.set('async','1'); }
       try {
-        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' }) as { resetKept?: number } | null;
-        if (kind === 'keep') {
-          const rk = Number(res?.resetKept ?? 0);
-          showToast('术语已删除' + (rk > 0 ? `，已重置 ${rk} 条保留原文词条为需重译（译文未修改）` : ''), 'ok');
-          row.remove();
-          ctx.loadGlossary();
-          return;
-        }
-      } catch (e) { showToast('删除失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); return; }
-      row.remove();
-      showToast(kind === 'fixed' ? '术语已删除，受影响词条正在后台标记重译' : '术语已删除', 'ok');
-      ctx.loadGlossary();
+        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' }) as { reset?: number; resetKept?: number } | null;
+        const rk = Number(res?.reset ?? res?.resetKept ?? 0);
+        showToast('术语已删除' + (rk > 0 ? `，已重置 ${rk} 条相关词条为需重译（译文保留）` : ''), 'ok');
+        row.remove();
+        ctx.loadGlossary();
+      } catch (e) { showToast('删除失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); }
     });
   });
   // 保留原文：强制重新翻译相关词条
@@ -119,10 +111,11 @@ export async function loadGlossary(ctx: AppContext) {
       const target = row.querySelector('td:nth-child(3)')!.textContent.trim();
       const targetVal = target === '-' ? null : target;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+      let resK: { reset?: number } | null = null;
       try {
-        await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) });
+        resK = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) }) as { reset?: number } | null;
       } catch (e) { showToast('更新失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); return; }
-      showToast('类型已更新', 'ok');
+      showToast('类型已更新' + (Number(resK?.reset ?? 0) > 0 ? `，已重置 ${Number(resK?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
     });
   });
 
@@ -136,10 +129,11 @@ export async function loadGlossary(ctx: AppContext) {
       const target = val.trim() || null;
       const kind = row.querySelector('select[data-field=kind]')!.value;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+      let resT: { reset?: number } | null = null;
       try {
-        await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) });
+        resT = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }) as { reset?: number } | null;
       } catch (e) { showToast('保存失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); return; }
-      showToast('译文已更新', 'ok');
+      showToast('译文已更新' + (Number(resT?.reset ?? 0) > 0 ? `，已重置 ${Number(resT?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
       ctx.loadGlossary();
     });
   });

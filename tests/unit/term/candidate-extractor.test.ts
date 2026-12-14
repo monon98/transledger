@@ -45,9 +45,9 @@ describe('candidate extraction frequency threshold', () => {
   it('frequencies are unfiltered; filtering is a separate step driven by total size', () => {
     const freqs = extractCandidateTermFrequencies(['the Zephyr flies once']);
     expect(freqs.find((f) => f.term === 'Zephyr')?.count).toBe(1);
-    const single = [{ term: 'Zephyr', count: 1, kind: 'candidate' as const }];
+    const single = [{ term: 'Zephyr', count: 1, kind: 'keep' as const }];
     expect(filterCandidateTermsByFrequency(single, 8000, 0)).toHaveLength(0);
-    expect(filterCandidateTermsByFrequency([{ term: 'Zephyr', count: 10, kind: 'candidate' as const }], 8000, 0)).toHaveLength(1);
+    expect(filterCandidateTermsByFrequency([{ term: 'Zephyr', count: 10, kind: 'keep' as const }], 8000, 0)).toHaveLength(1);
   });
 });
 
@@ -57,7 +57,7 @@ describe('cross-chunk frequency aggregation', () => {
     const chunks = Array.from({ length: 40 }, (_, c) =>
       Array.from({ length: 200 }, (_, i) => (i < 3 ? `the Zephyr chunk ${c} entry ${i}` : `filler entry ${c} ${i}`)),
     );
-    const merged = new Map<string, { term: string; count: number; kind: 'candidate' }>();
+    const merged = new Map<string, { term: string; count: number; kind: 'keep' }>();
     for (const chunk of chunks) {
       for (const f of collectCandidateFrequencies(chunk)) {
         const key = f.term.toLowerCase();
@@ -181,10 +181,16 @@ describe('case consistency: words must always appear capitalized', () => {
 
   it('filter step drops candidates whose words appear in the lowercase cache', () => {
     const freqs = [
-      { term: 'Zephyr', count: 50, kind: 'candidate' as const },
-      { term: 'Sitting', count: 50, kind: 'candidate' as const },
+      { term: 'Zephyr', count: 50, kind: 'keep' as const },
+      { term: 'Sitting', count: 50, kind: 'keep' as const },
     ];
     const kept = filterCandidateTermsByFrequency(freqs, 100, 0, new Set(['sitting']));
     expect(kept.map((t) => t.term)).toEqual(['Zephyr']);
+  });
+
+  it('extracted terms default to keep (two-state model: no candidate kind)', () => {
+    const ts = extractCandidateTerms(['the Zephyr flies with Quantum Leap daily']);
+    expect(ts.length).toBeGreaterThan(0);
+    expect(ts.every((t) => t.kind === 'keep')).toBe(true);
   });
 });

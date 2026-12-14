@@ -1,15 +1,14 @@
 /**
- * 应用层：术语服务，管理 keep/fixed/candidate 术语与门禁检查。
+ * 应用层：术语服务，管理 keep（保留原文）/fixed（固定译文）两态术语与门禁检查。
  */
 
 /** 术语条目。 */
-export interface TermEntry { term: string; translation: string; kind: 'keep' | 'fixed' | 'candidate'; }
+export interface TermEntry { term: string; translation: string; kind: 'keep' | 'fixed'; }
 
 /** 术语服务。 */
 export interface TermService {
   keepTerms: TermEntry[];
   fixedTerms: TermEntry[];
-  candidates: TermEntry[];
   applyToText(text: string): string;
   isTerm(text: string): boolean;
 }
@@ -25,7 +24,6 @@ export function createTermService(terms: TermEntry[]): TermService {
   return {
     keepTerms: keep,
     fixedTerms: fixed,
-    candidates: terms.filter(t => t.kind === 'candidate'),
     applyToText(text) {
       let out = text;
       // 应用固定术语替换
@@ -61,7 +59,7 @@ export function containsKeepTerm(text: string, term: string): boolean {
 
 /**
  * 术语门禁：校验翻译保留 keep 术语与 fixed 译文。
- * - 仅 fixed/keep 参与；candidate 不参与。
+ * - 仅 fixed/keep 两态参与（candidate 已收敛：存量行按 keep 处理，见各调用方映射）。
  * - 原文精确匹配（词条不转义）；长术语优先于其子术语。
  * - fixed 仅在 translation != term 且未被 keep 覆盖时生效。
  * @param source 源文本。

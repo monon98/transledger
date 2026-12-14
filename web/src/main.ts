@@ -88,21 +88,11 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
   const input = document.getElementById('newTermText')!;
   const term = (input?.value || '').trim();
   if (!term) { showToast('请输入术语', 'error'); return; }
-  const kind = document.getElementById('newTermKind')?.value || 'candidate';
+  const kind = document.getElementById('newTermKind')?.value || 'keep';
   const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
   const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId, source: 'manual' }) }).catch(()=>null);
   if (r && r.ok) { showToast('已加入术语：' + term, 'ok'); input.value = ''; state.pageState.terms = 1; loadGlossary(); }
   else showToast('加入术语失败', 'error');
-});
-// 批量删除低频候选术语（当前范围、kind=candidate 且频次 ≤ 上限）
-document.getElementById('batchDeleteTermsBtn')?.addEventListener('click', async () => {
-  const maxCount = Number(document.getElementById('batchDeleteMaxCount')?.value);
-  if (!Number.isFinite(maxCount) || maxCount < 0) { showToast('频次上限无效', 'error'); return; }
-  if (!confirm(`确定批量删除当前范围频次 ≤ ${maxCount} 的候选术语？此操作不可恢复。`)) return;
-  const scope = (state.termScopeFilter && state.termScopeFilter !== 'all') ? state.termScopeFilter : 'global';
-  const r = await api('/glossary/batch-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, maxCount }) }).catch(()=>null);
-  if (r && r.ok) { showToast('已批量删除 ' + (r.deleted ?? 0) + ' 条低频术语', 'ok'); state.pageState.terms = 1; loadGlossary(); }
-  else showToast('批量删除失败', 'error');
 });
 document.getElementById('translateAllTermsBtn')!.addEventListener('click', async () => {
   const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;

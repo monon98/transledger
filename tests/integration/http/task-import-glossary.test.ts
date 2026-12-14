@@ -58,14 +58,62 @@ describe('glossary deletion and pagination (async task import)', () => {
     const delHandler = handlers.get('DELETE /glossary/:term');
     const res = await delHandler({ params: { term: 'ZephyrKeepDel' }, query: {}, body: {} }, fakeReply());
     expect(res.ok).toBe(true);
-    expect(res.resetKept).toBe(2);
+    // 两态联动：删除任意术语都重置命中已结算词条（含已译 idx3），仅 manual_keep 豁免
+    expect(res.resetKept).toBe(3);
+    expect(res.reset).toBe(3);
     const rows = db.prepare("SELECT idx,state,state_reason,target FROM ledger WHERE task_id=? ORDER BY idx").all(id);
     expect(rows[0]).toMatchObject({ state: 'needs_retranslate', state_reason: 'glossary', target: 'ZephyrKeepDel entry 0' });
     expect(rows[1]).toMatchObject({ state: 'needs_retranslate', state_reason: 'glossary', target: 'ZephyrKeepDel entry 1' });
     expect(rows[2]).toMatchObject({ state: 'kept_original', state_reason: 'manual_keep' });
-    expect(rows[3]).toMatchObject({ state: 'translated', target: '泽斐尔条目' });
-    const q = db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='pending' AND idx IN (0,1)").get(id).c;
-    expect(q).toBe(2);
+    expect(rows[3]).toMatchObject({ state: 'needs_retranslate', state_reason: 'glossary', target: '泽斐尔条目' });
+    const q = db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=? AND status='pending' AND idx IN (0,1,3)").get(id).c;
+    expect(q).toBe(3);
+  });
+
+  it('glossary create/change/delete resets hit settled entries; unchanged upsert does not', async () => {
+    const id = `imp-gloss-link-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [0, 1, 2, 3].map((i) => ({ idx: i, source: `LinkTerm entry ${i}` }));
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    // 全部置已译（target 保留译文）；idx3 为手动条目应豁免
+    db.prepare("UPDATE ledger SET state='translated', target='译文' || idx WHERE task_id=? AND idx IN (0,1,2)").run(id);
+    db.prepare("UPDATE ledger SET state='translated', channel='manual', target='手工译文' WHERE task_id=? AND idx=3").run(id);
+    const postTerm = handlers.get('POST /glossary/:term');
+    const delHandler = handlers.get('DELETE /glossary/:term');
+    const states = () => db.prepare("SELECT idx,state,state_reason FROM ledger WHERE task_id=? ORDER BY idx").all(id);
+
+    // 新增 fixed 术语 → 命中已译条目重置（手动豁免）
+    const add = await postTerm({ params: { term: 'LinkTerm' }, body: { kind: 'fixed', target: '链接词', taskId: id } }, fakeReply());
+    expect(add.ok).toBe(true);
+    expect(add.reset).toBe(3);
+    expect(states().map((r: any) => r.state)).toEqual(['needs_retranslate', 'needs_retranslate', 'needs_retranslate', 'translated']);
+    expect(states()[0]).toMatchObject({ state_reason: 'glossary' });
+
+    // 完全未变再保存 → 不重置（重置回已译后校验）
+    db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx IN (0,1,2)").run(id);
+    db.prepare("DELETE FROM queue WHERE task_id=?").run(id);
+    const same = await postTerm({ params: { term: 'LinkTerm' }, body: { kind: 'fixed', target: '链接词', taskId: id } }, fakeReply());
+    expect(same.reset).toBe(0);
+    expect(states().map((r: any) => r.state)).toEqual(['translated', 'translated', 'translated', 'translated']);
+
+    // 修改 fixed 译文 → 重置
+    const changed = await postTerm({ params: { term: 'LinkTerm' }, body: { kind: 'fixed', target: '新链接词', taskId: id } }, fakeReply());
+    expect(changed.reset).toBe(3);
+    expect(states().map((r: any) => r.state)).toEqual(['needs_retranslate', 'needs_retranslate', 'needs_retranslate', 'translated']);
+
+    // 切回 keep → 重置（此时条目已是 needs_retranslate，先恢复已译再切换）
+    db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx IN (0,1,2)").run(id);
+    const switched = await postTerm({ params: { term: 'LinkTerm' }, body: { kind: 'keep', taskId: id } }, fakeReply());
+    expect(switched.reset).toBe(3);
+
+    // 同步删除（无 async 参数）→ 立即重置并在响应中报告
+    db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx IN (0,1,2)").run(id);
+    const del = await delHandler({ params: { term: 'LinkTerm' }, query: { taskId: id }, body: {} }, fakeReply());
+    expect(del.ok).toBe(true);
+    expect(del.reset).toBe(3);
+    expect(states().map((r: any) => r.state)).toEqual(['needs_retranslate', 'needs_retranslate', 'needs_retranslate', 'translated']);
   });
 
   it('glossary pagination slices pages and batch-delete removes low-count candidates only', async () => {
@@ -105,20 +153,20 @@ describe('glossary deletion and pagination (async task import)', () => {
     const app = await buildServer(join(dir, 'route.db'));
     try {
       const token = await loginToken(app);
-      // 经真实路由手动加入一个全局低频候选术语
+      // 经真实路由手动加入一个全局术语（两态模型下默认 keep）
       const add = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/glossary/LowRoute', payload: { kind: 'candidate' } });
       expect(add.statusCode).toBe(200);
       expect(JSON.parse(add.payload).ok).toBe(true);
-      // 批量删除全局 ≤20：应命中静态 batch-delete 路由删除 LowRoute，而不是把 batch-delete 插入为术语
+      // 批量删除端点（仅清理存量 candidate 行）：应命中静态 batch-delete 路由，而不是把 batch-delete 插入为术语
       const del = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/glossary/batch-delete', payload: { scope: 'global', maxCount: 20 } });
       expect(del.statusCode).toBe(200);
       const delBody = JSON.parse(del.payload);
       expect(delBody.ok).toBe(true);
-      expect(delBody.deleted).toBeGreaterThanOrEqual(1);
       const page = await app.inject({ headers: authHeaders(token), method: 'GET', url: '/glossary?scope=global&page=1&pageSize=10' });
       const pageBody = JSON.parse(page.payload);
       expect(pageBody.rows.map((r: any) => r.term)).not.toContain('batch-delete');
-      expect(pageBody.rows.map((r: any) => r.term)).not.toContain('LowRoute');
+      // keep 行不属于 batch-delete 的清理范围，应仍在
+      expect(pageBody.rows.map((r: any) => r.term)).toContain('LowRoute');
     } finally {
       await app.close();
       rmSync(dir, { recursive: true, force: true });

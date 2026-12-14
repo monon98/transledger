@@ -2,23 +2,15 @@
  * 应用层：候选术语提取。
  */
 
-/** 候选术语及出现次数。 */
-export interface CandidateTerm { term: string; count: number; kind: 'keep' | 'fixed' | 'candidate'; }
+/** 提取术语及出现次数（两态收敛后，术语分析默认一律 keep=保留原文）。 */
+export interface CandidateTerm { term: string; count: number; kind: 'keep' | 'fixed'; }
 
 /**
- * 初步分类启发式：
- *  - 全大写或含数字 → 保留原文 (keep)
- *  - 含中文/非 ASCII → 候选术语 (candidate)
- *  - 其余 → 候选术语 (candidate)
+ * 术语分析默认分类：提取出的术语一律 keep（保留原文）。
+ * fixed 只由用户在术语页显式设置类型/译文产生。
  */
-function classifyKind(term: string): 'keep' | 'fixed' | 'candidate' {
-  if (/^[A-Z0-9][A-Z0-9\s\-_]*$/.test(term) && /[0-9]/.test(term) === false && term === term.toUpperCase()) {
-    return 'keep';
-  }
-  if (/[A-Z0-9]/.test(term) && !/[a-z]/.test(term)) {
-    return 'keep';
-  }
-  return 'candidate';
+function classifyKind(_term: string): 'keep' | 'fixed' {
+  return 'keep';
 }
 
 /**

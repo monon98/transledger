@@ -115,9 +115,9 @@ describe('route body schemas (Fastify validation)', () => {
   });
 
   it('rejects numeric glossary target but accepts string|null target', async () => {
-    const bad = await app.inject({ method: 'POST', url: '/glossary/SchemaProbe', headers, payload: { kind: 'candidate', target: { value: 123 } } });
+    const bad = await app.inject({ method: 'POST', url: '/glossary/SchemaProbe', headers, payload: { kind: 'keep', target: { value: 123 } } });
     expect(bad.statusCode).toBe(400);
-    const ok = await app.inject({ method: 'POST', url: '/glossary/SchemaProbe', headers, payload: { kind: 'candidate', target: null } });
+    const ok = await app.inject({ method: 'POST', url: '/glossary/SchemaProbe', headers, payload: { kind: 'keep', target: null } });
     expect(ok.statusCode).toBe(200);
   });
 

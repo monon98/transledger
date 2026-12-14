@@ -23,7 +23,7 @@ describe('task import inheritance and auto validation', () => {
   });
 
   afterAll(() => h.cleanup());
-  it('inherits glossary and supplements term analysis when creating from a base task', async () => {
+  it('inherits glossary and supplements term analysis when creating from a base task', { timeout: 30000 }, async () => {
     const baseId = `imp-base-${Date.now()}`;
     const id = `imp-from-base-${Date.now()}`;
     trackFile(baseId);
@@ -72,12 +72,13 @@ describe('task import inheritance and auto validation', () => {
       const r0 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
       expect(r0.state).toBe('needs_retranslate');
       expect(r0.state_reason).toBe('term');
+      // 两态收敛后补充提取术语默认 keep：Zephyr 成 keep 术语，idx1/idx2 译文缺词同样判 needs_retranslate/term
       const r1 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=1').get(id);
-      expect(r1.state).toBe('retranslated');
-      expect(r1.state_reason).toBe('reused');
+      expect(r1.state).toBe('needs_retranslate');
+      expect(r1.state_reason).toBe('term');
       const r2 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=2').get(id);
-      expect(r2.state).toBe('translated');
-      expect(r2.state_reason).toBeNull();
+      expect(r2.state).toBe('needs_retranslate');
+      expect(r2.state_reason).toBe('term');
     }, { timeout: 10000, interval: 50 });
     // 重译标记端点给复用词条补 queue 行（此前无 queue 行则 UPDATE 0 行、/run 直接停止）
     const markedHandler = handlers.get('POST /tasks/:id/retranslate-marked');

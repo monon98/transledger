@@ -54,6 +54,11 @@ export function glossaryTermExists(db: DatabaseSync, term: string): boolean {
   return !!cachedPrepare(db, 'SELECT 1 FROM glossary WHERE term=? LIMIT 1').get(term);
 }
 
+/** 某术语在全部范围的行（kind/target/task_id），供译文变更前快照比对。 */
+export function listGlossaryRowsByTerm(db: DatabaseSync, term: string): Array<{ kind?: unknown; target?: unknown; task_id?: unknown }> {
+  return cachedAll<{ kind?: unknown; target?: unknown; task_id?: unknown }>(db, 'SELECT kind, target, task_id FROM glossary WHERE term=?', term);
+}
+
 export function insertGlossaryRow(db: DatabaseSync, g: {
   term: string;
   kind: string;

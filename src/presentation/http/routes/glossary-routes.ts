@@ -10,8 +10,8 @@ import { childLogger } from '../../../infrastructure/logging/logger.js';
 import { createHash } from 'node:crypto';
 import { Scheduler } from '../../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../../application/scheduler/types.js';
-import { getGlossaryKindTarget, upsertGlossary, updateGlossaryTargetByTerm, updateGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
-import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike, listKeptOriginalEntries } from '../../../infrastructure/storage/repositories/ledger.js';
+import { getGlossaryKindTarget, upsertGlossary, updateGlossaryTargetByTerm, updateGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
+import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike, findLedgerEntriesBySourceLike } from '../../../infrastructure/storage/repositories/ledger.js';
 import { containsKeepTerm } from '../../../application/term/term-service.js';
 import { insertQueuePending, updateQueuePendingPreferred } from '../../../infrastructure/storage/repositories/queue.js';
 import { listAllTaskIds, setTaskStatusFrom } from '../../../infrastructure/storage/repositories/tasks.js';
@@ -38,6 +38,35 @@ export interface GlossaryRouteDeps {
 }
 
 export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop }: GlossaryRouteDeps): void {
+  // 两态归一：fixed 原样，其余（含存量 candidate）按 keep
+  const normKind = (k: unknown): 'keep' | 'fixed' => (k === 'fixed' ? 'fixed' : 'keep');
+  /**
+   * 术语变更联动重置：源文命中该术语的已结算词条（translated/retranslated/kept_original/
+   * gate_failed/failed，由 markLedgerRetranslate 状态门禁把关）置 needs_retranslate(reason=glossary)
+   * 并入队，译文保留在台账 target。手动条目（channel=manual / manual_keep）豁免；
+   * 全局范围时仍保有同名任务级术语行的任务跳过（由任务级术语管辖）。
+   * matchKinds：命中判定口径——keep 词边界、fixed 子串；类型切换时两口径都跑。
+   */
+  const resetEntriesForGlossaryChange = (term: string, matchKinds: Array<'keep' | 'fixed'>, taskScope: string, opts?: { skipTasksWithTaskLevel?: boolean }): number => {
+    let total = 0;
+    try {
+      const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
+      const rows = findLedgerEntriesBySourceLike(storage.db, like, taskScope);
+      for (const r of rows) {
+        const tid = String(r.task_id ?? '');
+        const idx = Number(r.idx);
+        if (!tid || !Number.isFinite(idx)) continue;
+        if (String(r.channel ?? '') === 'manual' || String(r.state_reason ?? '') === 'manual_keep') continue;
+        const src = String(r.source ?? '');
+        const hit = matchKinds.some((k) => (k === 'keep' ? containsKeepTerm(src, term) : src.includes(term)));
+        if (!hit) continue;
+        if (!taskScope && opts?.skipTasksWithTaskLevel !== false && getGlossaryKindTarget(storage.db, term, tid)) continue;
+        if (markLedgerRetranslate(storage.db, tid, idx, 'glossary') > 0) total++;
+      }
+    } catch (e) { log.warn({ term, error: errMsg(e) }, 'glossary change reset failed'); }
+    return total;
+  };
+
   // 批量删除低频候选术语：仅 kind=candidate 且 count<=maxCount，按 scope（global/任务id/all）限定。
   // 注册在 /glossary/:term 之前，避免参数路由捕获 batch-delete。
   app.post('/glossary/batch-delete', { schema: { body: { type: 'object', properties: { maxCount: { type: 'number' }, max_count: { type: 'number' }, scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
@@ -56,13 +85,24 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const taskIdNorm = taskId ? String(taskId) : '';
     const g = getGlossaryKindTarget(storage.db, term, taskIdNorm);
-    const kind = body?.kind ?? g?.kind ?? 'candidate';
+    const kind = normKind(body?.kind ?? g?.kind ?? 'keep');
     const target = body?.target !== undefined ? body.target : (g?.target ?? null);
     // 保留原文类型不保存译文（选择保留原文时删除对应译文）
     const finalTarget = kind === 'keep' ? null : target;
+    const finalTargetStr = finalTarget != null ? String(finalTarget) : null;
+    const prevKind = g ? normKind(g.kind) : null;
+    const prevTarget = g ? (g.target != null ? String(g.target) : null) : null;
+    // 变更检测：新增、类型切换、fixed 译文修改才触发联动重置；完全未变不动
+    const changed = !g || prevKind !== kind || prevTarget !== finalTargetStr;
     const sourceIn = body?.source === 'manual' ? 'manual' : 'extracted';
     upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: Number(body?.count ?? 1), createdAt: Date.now(), source: sourceIn });
-    return { ok: true };
+    let reset = 0;
+    if (changed) {
+      const matchKinds = prevKind && prevKind !== kind ? [prevKind, kind] : [kind];
+      reset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm);
+      if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed: reset affected entries to needs_retranslate');
+    }
+    return { ok: true, reset };
   });
   app.post('/glossary/:term/translate', { schema: { body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
@@ -72,7 +112,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const nodeId = nodeIdRaw != null ? String(nodeIdRaw) : null;
     const taskIdNormTr = taskId ? String(taskId) : '';
     const g = getGlossaryKindTarget(storage.db, term, taskIdNormTr);
-    const kind = g?.kind ?? 'candidate';
+    const kind = normKind(g?.kind ?? 'keep');
     const target = g?.target ?? term;
     // 找出包含该术语的词条
     const tasks: string[] = taskId ? [String(taskId)] : listAllTaskIds(storage.db);
@@ -135,13 +175,18 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const r = await adapter.translate({ text: term, targetLang: 'zh-CN' });
       if (!r.ok) return { ok: false, error: r.error ?? 'translate failed' };
       const translated = (r.text ?? '').trim() || term;
+      // 变更检测（快照须在回填前取）：新建 fixed 行或既有 fixed 行译文变化才联动重置
+      const beforeRows = listGlossaryRowsByTerm(storage.db, term);
+      const fixedChanged = beforeRows.length === 0 || beforeRows.some((r) => normKind(r.kind) === 'fixed' && (r.target != null ? String(r.target) : null) !== translated);
       // 回填译文到所有范围（全局 + 各任务）的该术语行，不修改类型
       updateGlossaryTargetByTerm(storage.db, term, translated);
       // 若不存在任何行，则插入全局行
       if (!glossaryTermExists(storage.db, term)) {
         insertGlossaryRow(storage.db, { term, kind: 'fixed', target: translated, taskId: '', retranslate: 0, count: 1, createdAt: Date.now(), source: 'extracted' });
       }
-      return { ok: true, translated, nodeId: wanted };
+      const reset = fixedChanged ? resetEntriesForGlossaryChange(term, ['fixed'], '', { skipTasksWithTaskLevel: false }) : 0;
+      if (reset > 0) log.info({ term, reset }, 'glossary translate-single: reset affected entries to needs_retranslate');
+      return { ok: true, translated, nodeId: wanted, reset };
     } catch (e) {
       return { ok: false, error: errMsg(e) };
     }
@@ -164,6 +209,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       sched.setNodes(schedNodes);
     } catch {}
     let okCount = 0, failCount = 0;
+    let resetTotal = 0;
     const results: { term: string; ok: boolean; translated?: string; error?: string | undefined }[] = [];
     for (const r of rows) {
       try {
@@ -183,7 +229,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         if (!tr) tr = { ok: false, error: 'no adapter' };
         if (tr.ok) {
           const translated = (tr.text ?? '').trim() || r.term;
+          const prevTargetAll = getGlossaryKindTarget(storage.db, r.term, scopeNorm)?.target;
+          const prevTargetStr = prevTargetAll != null ? String(prevTargetAll) : null;
           updateGlossaryTargetByTermTask(storage.db, r.term, scopeNorm, translated);
+          if (normKind(r.kind) === 'fixed' && prevTargetStr !== translated) {
+            resetTotal += resetEntriesForGlossaryChange(r.term, ['fixed'], scopeNorm);
+          }
           okCount++;
           results.push({ term: r.term, ok: true, translated });
         } else {
@@ -195,7 +246,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         results.push({ term: r.term, ok: false, error: errMsg(e) });
       }
     }
-    return { ok: true, total: rows.length, okCount, failCount, results };
+    if (resetTotal > 0) log.info({ reset: resetTotal, scope: scopeNorm || 'all' }, 'glossary translate-all: reset affected entries to needs_retranslate');
+    return { ok: true, total: rows.length, okCount, failCount, results, reset: resetTotal };
   });
 
   app.delete('/glossary/:term', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, retranslateAffected: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; retranslateAffected?: string }; Body: { taskId?: unknown; retranslateAffected?: unknown } | null }>) => {
@@ -206,24 +258,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const existingKind = getGlossaryKindTarget(storage.db, term, taskId)?.kind;
       if (taskId) deleteGlossaryByTermTask(storage.db, term, taskId);
       else deleteGlossaryByTermGlobal(storage.db, term);
-      if (existingKind === 'keep') {
-        // 保留原文术语被删除：因该术语被自动保留的词条重置为需重译并入队（译文不修改，target 仍为原文）；
-        // 手动 manual_keep 不动；全局删除时仍保有同名任务级 keep 术语的任务不重置
-        let resetKept = 0;
-        try {
-          const keptRows = listKeptOriginalEntries(storage.db, taskId || undefined);
-          for (const r of keptRows) {
-            const tid = String(r.task_id ?? '');
-            if (!taskId && getGlossaryKindTarget(storage.db, term, tid)?.kind === 'keep') continue;
-            if (!containsKeepTerm(String(r.source ?? ''), term)) continue;
-            if (markLedgerRetranslate(storage.db, tid, Number(r.idx), 'glossary') > 0) {
-              try { insertQueuePending(storage.db, { taskId: tid, idx: Number(r.idx), sourceHash: createHash('sha256').update(String(r.source ?? '')).digest('hex'), preferredNode: null, priority: 1 }); } catch {}
-              resetKept++;
-            }
-          }
-          if (resetKept > 0) log.info({ term, resetKept, taskId: taskId || 'all' }, 'keep term deleted: reset kept entries to needs_retranslate');
-        } catch (e) { log.warn({ term, error: errMsg(e) }, 'keep term delete reset failed'); }
-        return { ok: true, resetKept };
+      if (existingKind) {
+        // 两态术语删除都联动重置：命中词条（已结算各态，手动条目豁免）置 needs_retranslate 并入队，
+        // 译文保留在台账 target；全局删除时仍保有同名任务级术语行的任务不重置
+        const reset = resetEntriesForGlossaryChange(term, [normKind(existingKind)], taskId);
+        if (reset > 0) log.info({ term, kind: normKind(existingKind), reset, taskId: taskId || 'all' }, 'glossary deleted: reset affected entries to needs_retranslate');
+        return { ok: true, reset, resetKept: reset };
       }
       if (retranslateAffected) {
         // 异步标记受影响词条：SQL 侧 LIKE 过滤 + 分片让出事件循环，避免大 ledger 全表同步扫描阻塞删除响应（此前删除卡顿主因）

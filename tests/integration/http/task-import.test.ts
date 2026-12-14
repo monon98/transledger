@@ -150,7 +150,7 @@ describe('async task import (POST /tasks)', () => {
     trackFile(id);
     const db = storage.db as any;
     db.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`)
-      .run('alpha term', 'candidate', '阿尔法', '', 0, 1, Date.now(), 'alpha term');
+      .run('alpha term', 'fixed', '阿尔法', '', 0, 1, Date.now(), 'alpha term');
     const entries = [0, 1, 2].map((i) => ({ idx: i, source: `alpha term model ${i} training pipeline` }));
     await callPost({ id, entries }); // 不带 skipTerm：走后台术语阶段
     await ctx.whenImportSettled(id);
@@ -389,7 +389,7 @@ describe('async task import (POST /tasks)', () => {
     db.prepare('DELETE FROM checkpoint WHERE task_id=?').run(id);
     db.prepare('DELETE FROM glossary WHERE task_id=?').run(id);
     db.prepare(
-      "INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('SomeTerm','candidate',NULL,?,0,3,?,'someterm')",
+      "INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('SomeTerm','keep',NULL,?,0,3,?,'someterm')",
     ).run(id, Date.now());
     const progressHandler = handlers.get('GET /tasks/:id/progress');
     const prog = await progressHandler({ params: { id } }, fakeReply());

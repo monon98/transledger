@@ -124,7 +124,7 @@ export function processTermsClusterOnly(
   return clustered.map(c => ({
     term: c.term,
     count: c.count,
-    kind: 'candidate' as const,
+    kind: 'keep' as const,
     normalizedKey: normalizeTermKey(c.term),
     clusterId: c.clusterId,
     variants: c.variants,

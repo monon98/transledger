@@ -179,6 +179,14 @@ export function findLedgerBySourceLike(db: DatabaseSync, like: string, taskId: s
   return cachedAll<{ task_id: unknown; idx: unknown }>(db, "SELECT task_id, idx FROM ledger WHERE source LIKE ? ESCAPE '\\'", like);
 }
 
+/** 术语变更联动重置用：按源文 LIKE 预筛并带状态/渠道/原因全字段（JS 侧再按语义匹配器过滤）。 */
+export function findLedgerEntriesBySourceLike(db: DatabaseSync, like: string, taskId: string): Array<{ task_id: unknown; idx: unknown; source?: unknown; state?: unknown; channel?: unknown; state_reason?: unknown }> {
+  if (taskId) {
+    return cachedAll(db, "SELECT task_id, idx, source, state, channel, state_reason FROM ledger WHERE task_id=? AND source LIKE ? ESCAPE '\\'", taskId, like);
+  }
+  return cachedAll(db, "SELECT task_id, idx, source, state, channel, state_reason FROM ledger WHERE source LIKE ? ESCAPE '\\'", like);
+}
+
 /** 删除条目全部译文版本行（进入需重译/未翻译时只保留台账原文与译文）。 */
 export function deleteEntryVersions(db: DatabaseSync, taskId: string, idx: number): void {
   cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, idx);
@@ -249,6 +257,14 @@ export function listFailedLedgerRows(db: DatabaseSync, taskId: string): FailedLe
 
 export function clearLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number): void {
   cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
+}
+
+/** 批量置为翻译完成专用：与逐行取消重译标记同语义（仅 needs_retranslate 生效，空译文降 untranslated），并清失败原因与队列行。 */
+export function markLedgerTranslated(db: DatabaseSync, taskId: string, idx: number): number {
+  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL, error=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
+  const n = Number(info?.changes ?? 0);
+  if (n > 0) cachedPrepare(db, 'DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, idx);
+  return n;
 }
 
 /** 列出自动保留原文（kept_original/keep_original）的词条，供保留术语删除后定向重置。 */

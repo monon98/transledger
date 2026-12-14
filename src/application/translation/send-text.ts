@@ -48,3 +48,104 @@ export function protectTags(text: string): { text: string; tags: string[] } {
 export function restoreTags(text: string, tags: readonly string[]): string {
   return text.replace(/\u27E6(\d+)\u27E7/g, (m, n) => tags[Number(n)] ?? m);
 }
+
+/**
+ * 术语占位符（docs/design/28 两轮探针结论：⟦T{n}⟧ 三家存活 92/96，失败集中单节点长复杂文本，
+ * 严格计数失败后换节点重试）：发送前把命中术语替换为独立编号的 ⟦T{n}⟧，收方还原为
+ * keep 术语原文 / fixed 固定译文。与 protectTags 的 ⟦n⟧ 命名空间隔离（T 前缀）。
+ */
+export interface TermPlaceholder { token: string; restore: string; }
+
+/** 占位符 token 形态（不带 g：供单次 test 用；计数一律走 matchAll 克隆）。 */
+const TERM_TOKEN_RE = /\u27E6T\d+\u27E7/;
+const TERM_TOKEN_SPLIT_RE = /(\u27E6T\d+\u27E7)/;
+
+export function termPlaceholderToken(n: number): string { return `\u27E6T${n}\u27E7`; }
+
+/** 是否已含 ⟦T{n}⟧ 形态（原文碰撞 → 整条跳过占位替换，走门禁兜底）。 */
+export function hasTermPlaceholders(text: string): boolean { return TERM_TOKEN_RE.test(text); }
+
+function escapeRegExp(s: string): string { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+/**
+ * 发送前术语占位替换：按术语长度降序逐个替换（长术语优先，与 checkTermGate 同口径过滤）：
+ * - keep：纯 ASCII 词条用词边界匹配（同 containsKeepTerm），其余子串匹配；还原值=术语原文。
+ * - fixed：子串匹配；还原值=固定译文；同名（小写）被 keep 覆盖或译文为空时跳过（同门禁）。
+ * 每处命中独立编号（⟦T0⟧、⟦T1⟧…只增不复用），已插入的 token 段不再被后续术语命中。
+ * 原文已含 ⟦T{n}⟧ 形态（碰撞）时整条跳过，返回原文与空列表。
+ */
+export function applyTermPlaceholders(
+  text: string,
+  terms: readonly { term: string; kind: 'keep' | 'fixed'; translation: string }[],
+): { text: string; placeholders: TermPlaceholder[] } {
+  if (!text || terms.length === 0 || hasTermPlaceholders(text)) return { text, placeholders: [] };
+  const keepSet = new Set(terms.filter(t => t.kind === 'keep').map(t => t.term.toLowerCase()));
+  const active = terms
+    .filter(t => !!t.term && (t.kind === 'keep' || (!!t.translation && !keepSet.has(t.term.toLowerCase()))))
+    .filter(t => text.includes(t.term))
+    .sort((a, b) => b.term.length - a.term.length);
+  if (active.length === 0) return { text, placeholders: [] };
+  const placeholders: TermPlaceholder[] = [];
+  let nextId = 0;
+  let out = text;
+  for (const t of active) {
+    const restore = t.kind === 'keep' ? t.term : t.translation;
+    const boundary = t.kind === 'keep' && /^[A-Za-z0-9_]+$/.test(t.term);
+    const segments = out.split(TERM_TOKEN_SPLIT_RE);
+    for (let si = 0; si < segments.length; si += 2) {
+      const seg = segments[si];
+      if (!seg || !seg.includes(t.term)) continue;
+      if (boundary) {
+        const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(t.term)}(?![A-Za-z0-9_])`, 'g');
+        segments[si] = seg.replace(re, () => {
+          const token = termPlaceholderToken(nextId++);
+          placeholders.push({ token, restore });
+          return token;
+        });
+      } else {
+        const parts = seg.split(t.term);
+        if (parts.length > 1) {
+          let rebuilt = parts[0] ?? '';
+          for (let pi = 1; pi < parts.length; pi++) {
+            const token = termPlaceholderToken(nextId++);
+            placeholders.push({ token, restore });
+            rebuilt += token + (parts[pi] ?? '');
+          }
+          segments[si] = rebuilt;
+        }
+      }
+    }
+    out = segments.join('');
+  }
+  return { text: out, placeholders };
+}
+
+/** 文本中全部 ⟦T{n}⟧ token 的计数表。 */
+export function countTermPlaceholders(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const m of String(text ?? '').matchAll(/\u27E6T\d+\u27E7/g)) {
+    counts.set(m[0], (counts.get(m[0]) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** 严格计数：每个预期 token 恰出现一次，且无计划外的游离 token。 */
+export function termPlaceholdersOk(text: string, placeholders: readonly TermPlaceholder[]): boolean {
+  if (placeholders.length === 0) return true;
+  const counts = countTermPlaceholders(text);
+  const expected = new Set<string>();
+  for (const p of placeholders) {
+    expected.add(p.token);
+    if (counts.get(p.token) !== 1) return false;
+  }
+  for (const token of counts.keys()) if (!expected.has(token)) return false;
+  return true;
+}
+
+/** 收方还原：把每个 token 换回还原值（失败时尽力还原已到 token，ok=false 由调用方判负）。 */
+export function restoreTermPlaceholders(text: string, placeholders: readonly TermPlaceholder[]): { text: string; ok: boolean } {
+  const ok = termPlaceholdersOk(text, placeholders);
+  let out = text;
+  for (const p of placeholders) out = out.split(p.token).join(p.restore);
+  return { text: out, ok };
+}
