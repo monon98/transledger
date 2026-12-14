@@ -107,6 +107,16 @@ export function listLedgerEntriesByTask(db: DatabaseSync, taskId: string): Ledge
   return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, state, state_reason, source_hash, channel FROM ledger WHERE task_id=?', taskId);
 }
 
+/**
+ * 流式扫描分页：按 idx 稳定排序分批读取（直查不走整表缓存），
+ * 供全量校验等长扫描场景边读边处理，避免一次性载入整个任务行集压爆内存。
+ * 总数用已有的 countLedgerByTask。
+ */
+export function listLedgerEntriesByTaskPage(db: DatabaseSync, taskId: string, offset: number, limit: number): LedgerEntryScanRow[] {
+  return db.prepare('SELECT idx, source, target, state, state_reason, source_hash, channel FROM ledger WHERE task_id=? ORDER BY idx LIMIT ? OFFSET ?')
+    .all(taskId, limit, offset) as unknown as LedgerEntryScanRow[];
+}
+
 export function listLedgerSourcesByTask(db: DatabaseSync, taskId: string): { source?: unknown }[] {
   return cachedAll<{ source?: unknown }>(db, "SELECT source FROM ledger WHERE task_id=? AND source IS NOT NULL AND TRIM(source) <> ''", taskId);
 }

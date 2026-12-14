@@ -55,7 +55,7 @@ export interface RunTranslationServiceDeps {
   runningTasks: Set<string>;
   importingTasks: Set<string>;
   taskStopFlags: Map<string, 'paused' | 'cancelled'>;
-  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; byNode: Record<string, number> }>;
+  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; rampAllowed?: number; byNode: Record<string, number> }>;
   broadcast: (msg: unknown) => void;
   log: Logger;
   errMsg: (e: unknown) => string;
@@ -150,7 +150,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           return null;
         };
         const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[] }[], reuse?: ReadonlyMap<number, { target: string; nodeId: string }>) => {
-          if (batch.length === 0) return;
+          if (batch.length === 0) return { ok: false };
           const first = batchFirst(batch);
           const firstText = first.sourceText ?? first.text;
           const item = { idx: first.idx, kind: 'plain' as const, text: firstText };
@@ -490,6 +490,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             }
           }
           try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','retranslated','needs_retranslate') AND target IS NOT NULL AND target != ''").get(id) as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
+          // 结算层结果信号（供并发爬坡）：entrySuccess = 至少一个节点成功且至少一条结构通过；整批全失败为 false
+          return { ok: entrySuccess };
         };
         
         // 条目进入队列按优先级选一个翻译节点（单次选定写入批次）；全局条数 = 同时在飞批次数上限（默认5，全局公用）
@@ -501,10 +503,44 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           broadcast({ type: 'concurrency-capped', id, totalSlots: globalConcurrency, activeProxies });
         }
         const effectiveConcurrency = Math.max(1, Math.min(globalConcurrency, proxyPool?.enabled ? activeProxies : globalConcurrency));
-        runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, byNode: {} });
+        runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, rampAllowed: 1, byNode: {} });
         let inFlightBatches = 0;
+        // 并发渐进爬坡（AIMD）：全局并发只是上限，不是启动目标。初始仅放行 1 批，
+        // 每批成功按 +1/limit 加性扩张（约 limit 次成功后 +1），任一批失败折半收缩，
+        // 避免启动瞬间满并发领取/发送打爆内存上限（PM2 512MB 曾把进程杀掉）。
+        let rampLimit = 1;
+        let rampInUse = 0;
+        const rampAcquire = async (): Promise<boolean> => {
+          while (true) {
+            if (taskStopFlags.get(id)) return false;
+            if (rampInUse < Math.max(1, Math.floor(rampLimit))) { rampInUse++; return true; }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+        };
+        const rampSuccess = () => {
+          const before = Math.floor(rampLimit);
+          // 慢启动：limit<=4 时每批成功 +1 快速爬升；之后加性扩张 +1/limit
+          const inc = rampLimit <= 4 ? 1 : 1 / Math.max(1, rampLimit);
+          rampLimit = Math.min(effectiveConcurrency, rampLimit + inc);
+          const after = Math.floor(rampLimit);
+          if (after !== before) {
+            const st = runStats.get(id); if (st) st.rampAllowed = after;
+            log.debug({ taskId: id, rampAllowed: after, cap: effectiveConcurrency }, 'concurrency ramp up');
+          }
+        };
+        const rampFailure = () => {
+          const before = Math.floor(rampLimit);
+          rampLimit = Math.max(1, rampLimit / 2);
+          const after = Math.floor(rampLimit);
+          if (after !== before) {
+            const st = runStats.get(id); if (st) st.rampAllowed = after;
+            log.warn({ taskId: id, rampAllowed: after, cap: effectiveConcurrency }, 'concurrency ramp down after batch failure');
+          }
+        };
+        log.info({ taskId: id, cap: effectiveConcurrency, rampStart: 1 }, 'concurrency ramp start (cap is a maximum, not a target)');
         const claimBatch = () => {
-          const rows = QueueRowSchema.partial().array().parse(storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx").all(id));
+          // 只预读有限窗口（组批最多 30 条）：避免每批认领都全量解析 pending 队列行
+          const rows = QueueRowSchema.partial().array().parse(storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 200").all(id));
           if (rows.length === 0) return [];
           const firstRow = rows[0];
           if (!firstRow) return [];
@@ -589,20 +625,30 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           while (true) {
             const stopReq = taskStopFlags.get(id);
             if (stopReq) { log.info({ taskId: id, stop: stopReq }, 'run worker stopping at batch boundary'); break; }
+            // 爬坡门控：先拿到放行名额再认领（名额不足时在此等待，等待期间响应停止标志）
+            const acquired = await rampAcquire();
+            if (!acquired) { log.info({ taskId: id, stop: taskStopFlags.get(id) }, 'run worker stopping at batch boundary'); break; }
             const batch = claimBatch();
             if (batch.length === 0) {
+              rampInUse = Math.max(0, rampInUse - 1);
               if (inFlightBatches > 0) { await new Promise((r) => setTimeout(r, 50)); continue; }
               break;
             }
             const nid = String(batchFirst(batch).preferredNode ?? '');
+            let batchFailed = false;
+            let batchSettledOk = false;
+            let rampMeasured = false;
             try {
               const part = partitionReuse(batch);
-              if (part.send.length > 0) await processOne(part.send);
-              if (part.reuseItems.length > 0) await processOne(part.reuseItems, part.reuse);
+              if (part.send.length > 0) { rampMeasured = true; const r = await processOne(part.send); if (r?.ok) batchSettledOk = true; }
+              if (part.reuseItems.length > 0) { const r = await processOne(part.reuseItems, part.reuse); if (r?.ok) batchSettledOk = true; }
             }
-            catch (e) { log.error({ taskId: id, error: String(e) }, 'batch failed'); }
+            catch (e) { batchFailed = true; log.error({ taskId: id, error: String(e) }, 'batch failed'); }
             finally {
               inFlightBatches = Math.max(0, inFlightBatches - 1);
+              rampInUse = Math.max(0, rampInUse - 1);
+              // 结算层信号：抛异常或整批全失败才折半收缩；至少一条结算成功才扩张；纯复用批（无发送）不计量
+              if (rampMeasured) { if (batchFailed || !batchSettledOk) rampFailure(); else rampSuccess(); }
               const st = runStats.get(id); if (st) { st.inFlight = Math.max(0, st.inFlight - 1); st.byNode[nid] = Math.max(0, (st.byNode[nid] ?? 1) - 1); }
             }
           }

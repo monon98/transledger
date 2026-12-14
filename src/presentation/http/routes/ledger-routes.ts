@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, settleNoTranslationEntry, restoreLedgerTranslated, resetLedgerToUntranslated, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerEntriesByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, markLedgerNeedsRetranslate, clearLedgerRetranslate, keepOriginalLedgerEntry, applyLedgerTranslation, resetLedgerTargetForRetry, settleNoTranslationEntry, restoreLedgerTranslated, resetLedgerToUntranslated, getLedgerSource, getLedgerState, listLedgerByTask, countLedgerByTask, listLedgerEntriesByTaskPage, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry, insertQueuePending } from '../../../infrastructure/storage/repositories/queue.js';
 import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
@@ -88,9 +88,10 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
       const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
       const allowedResidueWords = allowedResidueWordsFromTerms(terms);
-      const rows = listLedgerEntriesByTask(db, taskId);
-      log.info({ taskId, total: rows.length, terms: terms.length }, 'validate-all started');
-      auditLedger(db, taskId, 'ledger.validate-all', 'started', { total: rows.length, terms: terms.length });
+      // 流式分批扫描：总数先取计数，逐页读取逐条判定，避免一次性载入整个任务行集（15 万行级）压爆内存上限
+      const total = countLedgerByTask(db, taskId);
+      log.info({ taskId, total, terms: terms.length }, 'validate-all started');
+      auditLedger(db, taskId, 'ledger.validate-all', 'started', { total, terms: terms.length });
       let checked = 0; let passed = 0; let skipped = 0;
       let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
       let releasedToNoTranslation = 0;
@@ -98,9 +99,12 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
       let processed = 0;
       const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
       const byReason = { term: 0, qa: 0, term_qa: 0 };
-      for (const row of rows) {
+      const VALIDATE_PAGE_SIZE = 1000;
+      for (let pageOffset = 0; pageOffset < total; pageOffset += VALIDATE_PAGE_SIZE) {
+      const pageRows = listLedgerEntriesByTaskPage(db, taskId, pageOffset, VALIDATE_PAGE_SIZE);
+      for (const row of pageRows) {
         processed++;
-        if (processed % 10000 === 0) log.debug({ taskId, processed, total: rows.length, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
+        if (processed % 10000 === 0) log.debug({ taskId, processed, total, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
         const idx = Number(row.idx);
         const state = String(row.state ?? '');
         if (!Number.isFinite(idx)) { skipped++; continue; }
@@ -186,9 +190,10 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
           else byReason.term_qa++;
         }
       }
-      log.info({ taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart }, 'validate-all done');
-      auditLedger(db, taskId, 'ledger.validate-all', 'ok', { total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart });
-      return { ok: true, taskId, total: rows.length, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped };
+      }
+      log.info({ taskId, total, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart }, 'validate-all done');
+      auditLedger(db, taskId, 'ledger.validate-all', 'ok', { total, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs: Date.now() - validateStart });
+      return { ok: true, taskId, total, checked, passed, needsRetranslate: byReason.term + byReason.qa + byReason.term_qa, byReason, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log.error({ taskId, error: msg, err: e }, 'validate-all failed');
