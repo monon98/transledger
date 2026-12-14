@@ -1,4 +1,4 @@
-﻿# 翻译过滤与质量门禁（统一文档）
+# 翻译过滤与质量门禁（统一文档）
 
 > 本文是过滤与门禁的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§6 详细）按代码事实逐层展开。
 > 状态定义与转移表的完整定义在 [34-entry-state-management.md](34-entry-state-management.md) §1–§2，本文 §3 只做结算摘要。
@@ -13,7 +13,7 @@ flowchart TD
     B -- 是 --> C1[继承译文与状态<br/>channel=reused]
     B -- 否 --> C2{自带译文?}
     C2 -- 是 --> C3[落 translated<br/>不判跳过]
-    C2 -- 否 --> D{命中跳过规则?<br/>8 类谓词, 见 §1}
+    C2 -- 否 --> D{命中跳过规则?<br/>11 类谓词, 见 §1}
     D -- 是 --> C4[no_translation<br/>target=原文, 不入队]
     D -- 否 --> E[untranslated 入队]
     E --> F{运行复用?<br/>同 hash 已有已译兄弟}
@@ -37,11 +37,11 @@ flowchart TD
 | 跳过分类 | 这条根本不用译吗？ | `src/domain/text/rules.ts` + `special.ts` | §1 |
 | 运行复用 | 本任务内同原文译过吗？ | `run-translation.ts` 批次分区 | §5 |
 | QA/术语门禁 | 候选译文能采纳吗？ | `src/application/quality/qa-gate.ts`、`src/application/term/term-service.ts` | §2 |
-| 结算状态机 | 落哪个状态？ | `src/infrastructure/storage/ledger.ts` `resolveEntryState` | §3（权威表见 26 §3） |
+| 结算状态机 | 落哪个状态？ | `src/infrastructure/storage/ledger.ts` `resolveEntryState` | §3（权威转移表见 34 号 §2） |
 | 保留原文链路 | 何时保留原文、删术语后怎么办？ | keep 判定 / 删除联动 / 全量校验释放 | §4 |
 | 全量校验 | 存量误判怎么纠正？ | `POST /ledger/validate-all` | §4.3 |
 
-关键计数口径：进度分母为总词条；`no_translation`/`kept_original`/`gate_failed` 的 target 都是原文，导出时带出原文，但恢复路径不同（见 26 §2）。
+关键计数口径：进度分母为总词条；`no_translation`/`kept_original`/`gate_failed` 的 target 都是原文，导出时带出原文，但恢复路径不同（见 34 号 §1）。
 
 ## 1. 详细：导入跳过规则
 
@@ -54,14 +54,17 @@ flowchart TD
 | 3 | `call-expression` | code | `$对象.方法(参数)` 单行调用（调用前无空格，参数内无正文词） |
 | 4 | `control-sequence` | code | `\N[..]`/`\C[..]` 等控制码开头行，剥离转义与方括号后无 ≥3 字母词 |
 | 5 | `dollar-ref` | code | 纯变量链 `$gameVariables.value` 或纯 $ 表达式（剥离变量链后只剩数字/运算符） |
-| 6 | `id-token` | id | 字母+数字后缀的资源编号、含数字蛇形键名、≥2 下划线的纯小写键名、长字母数字交错串 |
-| 7 | `pascal-command` | command | 大驼峰指令名：无空白、长度 ≥4、≥2 大写 + ≥1 小写（如 `ShowMessage`） |
-| 8 | `notetag-line` | command | 单个 `<...>` 整行（参数为数字/短词、无句末标点、词 ≤6），或多标签以 `\#` 串联的复合链（段内词 ≤4） |
+| 6 | `colon-number` | code | 「标识符: 数字」编号标签整行，后续可跟冒号数字组（如 `potion: 176`；冒号后非纯数字不命中） |
+| 7 | `id-token` | id | 字母+数字后缀的资源编号、含数字蛇形键名、≥2 下划线的纯小写键名、长字母数字交错串 |
+| 8 | `resource-path` | id | 无空白资源路径：末尾斜杠、或最后一段带扩展名、或三段以上（如 `img/doodads/`、`data/enemies.json`；普通单词斜杠组合如 and/or 不命中） |
+| 9 | `pascal-command` | command | 大驼峰指令名：无空白、长度 ≥4、≥2 大写 + ≥1 小写（如 `ShowMessage`） |
+| 10 | `single-capital-word` | command | 单个大写开头词整行（总长 ≥4，如 `Frame`、`Patch`）；常见应答/感叹词（Hello、Thanks、Wait 等）除外 |
+| 11 | `notetag-line` | command | 单个 `<...>` 整行（参数为数字/短词、无句末标点、词 ≤6），或多标签以 `\#` 串联的复合链（段内词 ≤4） |
 
 打标（不跳过）：`in-game-name` —— IN-GAME 前缀词条打标，格式内语义保留译文前缀。
 
 设计要点：
-- 谓词只看原文文本（+ txt 的 inGame 上下文），不查术语表；正文提及 `$` 变量、带空格的短语、单个大写普通词（如 Hello）刻意不命中，避免误伤真文本。
+- 谓词只看原文文本（+ txt 的 inGame 上下文），不查术语表；正文提及 `$` 变量、带空格的短语刻意不命中；单大写词仅整行单列时命中（应答感叹词除外），避免误伤真文本。
 - 这些规则的历史背景与逐类正反例见 `tests/unit/text/special.test.ts`、`rules.test.ts`。
 
 ## 2. 详细：QA 与术语门禁
@@ -107,7 +110,7 @@ stateDiagram-v2
     needs_retranslate --> kept_original: 保留原文判定/无可译形态
     untranslated --> gate_failed: 门禁未过且重试耗尽
     gate_failed --> needs_retranslate: 全量校验释放/手动置重译
-    untranslated --> no_translation: 导入跳过分类
+    untranslated --> no_translation: 导入跳过分类/全量校验重分类
     no_translation --> untranslated: 全量校验重判不再命中
     needs_retranslate --> no_translation: 全量校验重分类命中跳过
     gate_failed --> no_translation: 全量校验重分类命中跳过
@@ -131,7 +134,7 @@ stateDiagram-v2
 ### 4.3 删除联动与全量校验释放
 
 - **删 keep 术语**（`DELETE /glossary/:term`）：因该术语被自动保留的词条（`keep_original` 且源文命中该词）重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级 keep 术语的任务除外。
-- **全量校验**（`POST /ledger/validate-all`）：自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`gate_failed` 与 manual 标记行现命中跳过规则 → 转 `no_translation` 结算；gate_failed 其余统一释放重译；`no_translation` 重判不命中 → 转待译入队；同时对 translated/retranslated 重过术语+QA 门禁。计数分开返回（`releasedKept/releasedGate/releasedNoTranslation/releasedToNoTranslation`）。
+- **全量校验**（`POST /ledger/validate-all`）：自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`gate_failed`、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；gate_failed 其余统一释放重译；`no_translation` 重判不命中 → 转待译入队；同时对 translated/retranslated 重过术语+QA 门禁。计数分开返回（`releasedKept/releasedGate/releasedNoTranslation/releasedToNoTranslation`）。
 
 ## 5. 详细：复用（增量 + 运行）
 

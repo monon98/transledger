@@ -62,7 +62,7 @@ stateDiagram-v2
 | 事件 | 前置 state | 结果 state | target | queue |
 | --- | --- | --- | --- | --- |
 | 导入·待译词条 | — | `untranslated` | NULL | 入队 pending |
-| 导入·命中跳过规则（30 号 §1 八类） | — | `no_translation`（reason=规则原因） | 原文 trim | 不入队 |
+| 导入·命中跳过规则（30 号 §1 十一类） | — | `no_translation`（reason=规则原因） | 原文 trim | 不入队 |
 | 导入·自带译文 | — | `translated`，channel=imported | 导入译文 | 不入队 |
 | 增量复用命中 | 旧行 state ∈ translated/retranslated/no_translation/kept_original/gate_failed | **原样继承** | 旧 target | 不入队 |
 | 增量复用命中 | 旧行 needs_retranslate | `needs_retranslate`（继承 reason） | 旧 target | 入队 pending |
