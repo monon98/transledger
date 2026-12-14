@@ -112,5 +112,5 @@
 
 ### 20. 跨运行全局并发预算（共享放行计数）
 
-- **状态**：已实现（2026-12-14）。模块级共享门控 `GlobalBatchBudget`（`src/application/translation/global-budget.ts`）：全局在飞计数 + 跨运行 FIFO 等待队列，上限实时取条目并发设置与代理可用数较小者（设置变更即时生效）；放行顺序为先过本运行 AIMD 爬坡、再过全局预算、后认领批次，结算释放处同位置释放两道门；排队期间轮询任务停止标志，停止即放弃排队不消耗名额；运行统计含 `globalInFlight`/`globalCap`，排队入队打 debug 日志。此前现状是每运行各一份爬坡与上限，多任务并行时在飞可达 N×上限、内存总账无人管（512MB 硬杀史），现任意时刻全局在飞批次数 ≤ 上限。单测见 `tests/unit/translation/global-budget.test.ts`。后续可选项：按同时运行数均分公平名额（fair-share），待观察到多任务争抢再启动。
+- **状态**：已实现（2026-12-14）。模块级共享门控 `GlobalBatchBudget`（`src/application/translation/global-budget.ts`）：全局在飞计数 + 跨运行 FIFO 等待队列，上限实时取条目并发设置与代理可用数较小者（设置变更即时生效）；放行顺序为先过本运行 AIMD 爬坡、再过全局预算、后认领批次，结算释放处同位置释放两道门；排队期间轮询任务停止标志，停止即放弃排队不消耗名额；运行统计含 `globalInFlight`/`globalCap`，排队入队打 debug 日志。此前现状是每运行各一份爬坡与上限，多任务并行时在飞可达 N×上限、内存总账无人管（512MB 硬杀史），现任意时刻全局在飞批次数 ≤ 上限。单测见 `tests/unit/translation/global-budget.test.ts`。后续可选项：按同时运行数均分公平名额（fair-share），待观察到多任务争抢再启动。补充（2026-12-14）：计数预算之上再加资源压力门（`resource-pressure.ts` 采样器以 RSS 占内存上限基准的百分比三级判定——80% 进入高压暂停新放行、65% 滞后解除、60% 中压时爬坡不递增；事件循环 p95 延迟 >100ms 同样判高压）——原爬坡只看批次成败会持续递增直至进程被内存上限杀掉。压力状态变化落 `resource pressure transition` 观测日志（warn 记高压进出，含 RSS/占比/p95/在飞数），阈值三线由 env `TRANSLATE_MEM_PRESSURE_PCT/RELEASE_PCT/HOLD_PCT` 调，后续按观测事件频次与时长调参。
 - **优先级**：中（内存稳定性；单任务运行场景下不触发）。

@@ -31,3 +31,7 @@ process.env.DB_PATH ??= join(tmpRoot, 'test.db');
 // 夹具随环境漂移、且每个 HTTP 请求都写 debug 行拖慢集成测试；需要 debug 的用例
 // 应在用例内显式 setLogLevel，不要依赖环境默认。
 process.env.LOG_LEVEL ??= 'info';
+
+// 钉死内存上限基准为大值：真实采样器以进程 RSS 占上限百分比判压力，测试机负载波动
+// 可能误触发高压排队导致用例时序漂移；压力门逻辑由单测以假采样源覆盖，不依赖真实水位。
+process.env.TRANSLATE_MEM_LIMIT_MB ??= '8192';

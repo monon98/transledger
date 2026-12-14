@@ -4,6 +4,11 @@
 // 不超过实时上限（条目并发设置与代理可用数取较小者，设置变更即时生效）。
 // 与各运行自身的 AIMD 串联使用：先过本运行爬坡，再过全局预算，最后认领批次。
 
+export interface BudgetPressureSource {
+  isPressured: () => boolean;
+  subscribe: (cb: () => void) => unknown;
+}
+
 export interface GlobalBudgetSnapshot {
   globalInFlight: number;
   globalCap: number;
@@ -22,10 +27,18 @@ export class GlobalBatchBudget {
   constructor(
     private readonly capFn: () => number,
     private readonly onWait?: (info: { taskId: string; globalInFlight: number; globalCap: number; waiting: number }) => void,
-  ) {}
+    private readonly pressure?: BudgetPressureSource,
+  ) {
+    // 压力解除时复查队列（高压期间的等待者由此放行，无需等下一次 release）
+    this.pressure?.subscribe(() => this.wake());
+  }
 
   private capacity(): number {
     return Math.max(1, Math.floor(this.capFn()));
+  }
+
+  private pressuredNow(): boolean {
+    return this.pressure?.isPressured() ?? false;
   }
 
   snapshot(): GlobalBudgetSnapshot {
@@ -33,10 +46,11 @@ export class GlobalBatchBudget {
   }
 
   // 申请一个全局在飞名额。队列非空时新申请必须排队尾（FIFO 防饿死）；
-  // 排队期间以 25ms 轮询停止谓词，任务停止时立即放弃排队且不消耗名额。
+  // 高压期间不放行新名额（已在飞的批次不受影响地跑完）；排队期间轮询停止谓词，
+  // 任务停止时立即放弃排队且不消耗名额。
   acquire(taskId: string, isStopped: () => boolean = () => false): Promise<boolean> {
     if (isStopped()) return Promise.resolve(false);
-    if (this.waiters.length === 0 && this.inFlight < this.capacity()) {
+    if (this.waiters.length === 0 && this.inFlight < this.capacity() && !this.pressuredNow()) {
       this.inFlight++;
       return Promise.resolve(true);
     }
@@ -66,7 +80,7 @@ export class GlobalBatchBudget {
   }
 
   private wake(): void {
-    while (this.waiters.length > 0 && this.inFlight < this.capacity()) {
+    while (this.waiters.length > 0 && this.inFlight < this.capacity() && !this.pressuredNow()) {
       const next = this.waiters.shift();
       if (!next) break;
       next.grant();

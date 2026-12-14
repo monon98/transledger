@@ -18,6 +18,8 @@ import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
 import { classifyTranslationFailure } from '../../application/translation/failure-classifier.js';
 import { GlobalBatchBudget } from '../../application/translation/global-budget.js';
+import { ResourcePressureMonitor } from '../../application/translation/resource-pressure.js';
+import { env } from '../../config/env.js';
 import {
   LedgerRowSchema,
   QueueRowSchema,
@@ -56,7 +58,7 @@ export interface RunTranslationServiceDeps {
   runningTasks: Set<string>;
   importingTasks: Set<string>;
   taskStopFlags: Map<string, 'paused' | 'cancelled'>;
-  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; rampAllowed?: number; globalInFlight?: number; globalCap?: number; byNode: Record<string, number> }>;
+  runStats: Map<string, { inFlight: number; cap: number; totalSlots: number; rampAllowed?: number; globalInFlight?: number; globalCap?: number; resourceLevel?: string; rssPct?: number; loopP95Ms?: number; byNode: Record<string, number> }>;
   broadcast: (msg: unknown) => void;
   log: Logger;
   errMsg: (e: unknown) => string;
@@ -71,11 +73,30 @@ export interface RunTranslationServiceDeps {
 
 export const createRunTranslationService = (deps: RunTranslationServiceDeps) => {
   const { storage, runningTasks, importingTasks, taskStopFlags, runStats, broadcast, log, errMsg, rowCount, proxyPool, applyProxySettingsSnapshot, getEntryConcurrency, getTermAnalysisState, sanitizeName, getRetentionDays } = deps;
+  // 资源压力采样器：内存占比三级（80% 进入高压/65% 解除/60% 中压）+ 事件循环延迟。
+  // 状态变化落观测日志（resource pressure transition），后续按频次/时长调 env 百分比阈值。
+  let resourceSampleCount = 0;
+  const resourceMonitor = new ResourcePressureMonitor({
+    limitMb: env.TRANSLATE_MEM_LIMIT_MB,
+    pressurePct: env.TRANSLATE_MEM_PRESSURE_PCT,
+    releasePct: env.TRANSLATE_MEM_RELEASE_PCT,
+    holdPct: env.TRANSLATE_MEM_HOLD_PCT,
+    onTransition: (s) => {
+      if (s.level === 'high' || s.pressured) log.warn(s, 'resource pressure transition');
+      else log.debug(s, 'resource pressure transition');
+    },
+    onSample: (s) => {
+      resourceSampleCount++;
+      if (resourceSampleCount % 25 === 0) log.debug(s, 'resource sample');
+    },
+  });
+  resourceMonitor.start();
   // 跨运行全局预算：上限实时取条目并发设置与代理可用数较小者（设置变更即时生效），
   // 与各运行自身 AIMD 串联（先爬坡、再全局预算、后认领），保证多任务并行时在飞总数有界。
   const globalBudget = new GlobalBatchBudget(
     () => Math.min(getEntryConcurrency(), proxyPool?.enabled ? proxyPool.activeCount() : Number.POSITIVE_INFINITY),
     (info) => log.debug(info, 'global budget wait'),
+    resourceMonitor,
   );
   const buildExportMap = (rows: ExportRow[]): Record<string, string> => {
     const map: Record<string, string> = {};
@@ -527,6 +548,22 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           }
         };
         const rampSuccess = () => {
+          // 资源门控递增：高压时成功也收缩，中压不递增——只涨不看资源的旧逻辑会把进程推到被杀边缘
+          const rLevel = resourceMonitor.level();
+          if (rLevel === 'high') {
+            const before = Math.floor(rampLimit);
+            rampLimit = Math.max(1, rampLimit / 2);
+            const after = Math.floor(rampLimit);
+            if (after !== before) {
+              const st = runStats.get(id); if (st) st.rampAllowed = after;
+              log.warn({ taskId: id, rampAllowed: after, cap: effectiveConcurrency, ...resourceMonitor.snapshot() }, 'concurrency ramp down under resource pressure');
+            }
+            return;
+          }
+          if (rLevel === 'medium') {
+            log.debug({ taskId: id, cap: effectiveConcurrency, ...resourceMonitor.snapshot() }, 'concurrency ramp up skipped under medium resource pressure');
+            return;
+          }
           const before = Math.floor(rampLimit);
           // 慢启动：limit<=4 时每批成功 +1 快速爬升；之后加性扩张 +1/limit
           const inc = rampLimit <= 4 ? 1 : 1 / Math.max(1, rampLimit);
@@ -548,7 +585,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         };
         const refreshGlobalStats = () => {
           const st = runStats.get(id);
-          if (st) { const s = globalBudget.snapshot(); st.globalInFlight = s.globalInFlight; st.globalCap = s.globalCap; }
+          if (st) {
+            const s = globalBudget.snapshot(); st.globalInFlight = s.globalInFlight; st.globalCap = s.globalCap;
+            const r = resourceMonitor.snapshot(); st.resourceLevel = r.level; st.rssPct = r.rssPct; st.loopP95Ms = r.loopP95Ms;
+          }
         };
         log.info({ taskId: id, cap: effectiveConcurrency, rampStart: 1, globalInFlight: globalBudget.snapshot().globalInFlight, globalCap: globalBudget.snapshot().globalCap }, 'concurrency ramp start (cap is a maximum, not a target)');
         const claimBatch = () => {
