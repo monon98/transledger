@@ -36,7 +36,7 @@ function statusZh(s: unknown) {
     untranslated: '未翻译',
     translated: '翻译完成',
     needs_retranslate: '需重译',
-    retranslated: '已重译',
+    retranslated: '待选择',
     no_translation: '无需翻译',
     kept_original: '保留原文',
     gate_failed: '门禁未过',
@@ -84,7 +84,7 @@ function reviewStatusZh(status: unknown) {
   const m = {
     untranslated: '未翻译',
     needs_retranslate: '需重译',
-    retranslated: '已重译',
+    retranslated: '待选择',
     failed: '翻译失败',
     translated: '翻译完成',
     no_translation: '无需翻译',

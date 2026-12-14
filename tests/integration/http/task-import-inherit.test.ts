@@ -34,9 +34,9 @@ describe('task import inheritance and auto validation', () => {
     await ctx.whenImportSettled(baseId);
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm')").run(baseId, Date.now());
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedKeep','keep',NULL,?,0,2,?,'inheritedkeep')").run(baseId, Date.now());
-    // 基任务条目重译标记应透传到复用行，而不是清零（idx0 待重译、idx1 已重译）
+    // 基任务条目重译标记应透传到复用行，而不是清零（idx0 待重译、idx1 已采纳翻译完成）
     db.prepare("UPDATE ledger SET state='needs_retranslate', state_reason='term' WHERE task_id=? AND idx=0").run(baseId);
-    db.prepare("UPDATE ledger SET state='retranslated', state_reason='reused' WHERE task_id=? AND idx=1").run(baseId);
+    db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx=1").run(baseId);
     // 基任务原词条状态：翻译节点/次数/耗时与历史版本应透传到复用行
     db.prepare("UPDATE ledger SET node_id='bing', attempts=2, duration_ms=1234 WHERE task_id=? AND idx=0").run(baseId);
     db.prepare("INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,0,'基译 0','bing',1,978307200000)").run(baseId);
@@ -65,7 +65,7 @@ describe('task import inheritance and auto validation', () => {
     const copiedVers = db.prepare('SELECT target, node_id, selected FROM entry_versions WHERE task_id=? AND idx=0').all(id);
     expect(copiedVers.length).toBe(1);
     expect(copiedVers[0].node_id).toBe('bing');
-    // 重译标记透传：retranslate/retranslated 与基任务一致，无标记条目保持 0
+    // 重译标记透传：需重译状态与基任务一致
     // idx0 原文含 keep 术语 InheritedKeep 而译文缺失，导入自动全量校验判术语门禁失败，维持 needs_retranslate/term
     // 轮询等待自动校验收尾后的终态（settle 后个别状态仍可能在收敛，重载下直读会假阴性）
     await vi.waitFor(() => {

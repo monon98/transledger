@@ -119,7 +119,7 @@ export function countGlossaryFiltered(db: DatabaseSync, opts: { scope: string; k
 
 export function listGlossaryPage(db: DatabaseSync, opts: { scope: string; kind: string; limit: number; offset: number }): GlossaryRow[] {
   const { whereSql, params } = listWhere(opts.scope, opts.kind);
-  return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary${whereSql} ORDER BY COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`, ...params, opts.limit, opts.offset);
+  return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary${whereSql} ORDER BY CASE WHEN source='manual' THEN 0 ELSE 1 END, COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`, ...params, opts.limit, opts.offset);
 }
 
 export function listGlossaryDedupCandidates(db: DatabaseSync, kind: string): GlossaryRow[] {

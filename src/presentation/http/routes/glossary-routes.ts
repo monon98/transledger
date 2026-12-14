@@ -95,7 +95,15 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     // 变更检测：新增、类型切换、fixed 译文修改才触发联动重置；完全未变不动
     const changed = !g || prevKind !== kind || prevTarget !== finalTargetStr;
     const sourceIn = body?.source === 'manual' ? 'manual' : 'extracted';
-    upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: Number(body?.count ?? 1), createdAt: Date.now(), source: sourceIn });
+    // 手动新增术语时按作用域统计一次频次（源文子串命中数）作为原始记录；编辑既有行不重算
+    let countIn = Number(body?.count ?? 1);
+    if (sourceIn === 'manual' && !g && body?.count == null) {
+      try {
+        const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
+        countIn = Math.max(1, findLedgerEntriesBySourceLike(storage.db, like, taskIdNorm).length);
+      } catch { countIn = 1; }
+    }
+    upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: countIn, createdAt: Date.now(), source: sourceIn });
     let reset = 0;
     if (changed) {
       const matchKinds = prevKind && prevKind !== kind ? [prevKind, kind] : [kind];

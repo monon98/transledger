@@ -58,6 +58,7 @@ export async function loadGlossary(ctx: AppContext) {
         </select>
       </td>
       <td>${esc(x.target || '-')}</td>
+      <td>${x.source === 'manual' ? '手动' : '自动提取'}</td>
       <td>${esc(x.count ?? 1)}</td>
       <td>
         <button data-action="edit-target" data-term="${esc(x.term)}">译文</button>

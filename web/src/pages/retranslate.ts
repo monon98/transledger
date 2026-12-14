@@ -16,7 +16,7 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
   });
   if (cur) sel.value = String(cur);
   const tid = (sel as HTMLSelectElement).value || '';
-  // F1: 展示“需重译或已有重译版本”的词条（含已重译）
+  // F1: 展示“待选择或需重译”的词条（retranslated 现为待选择语义）
   const data = tid ? await api('/tasks/' + encodeURIComponent(String(tid)) + '/versions').catch(() => ({ entries: [] })) : { entries: [] };
   const entries = (Array.isArray(data.entries) ? data.entries : []).filter((e: Record<string, unknown>) => {
     const hasVersions = Array.isArray(e.versions) && e.versions.length >= 2;

@@ -53,8 +53,8 @@ describe('resolveEntryState (t8 failure semantics)', () => {
     expect(r).toMatchObject({ state: 'kept_original', stateReason: 'keep_original' });
   });
 
-  it('(h) retranslation adopt -> retranslated; first translation -> translated', () => {
-    expect(resolveEntryState('needs_retranslate', { ...base, isRetranslation: true }).state).toBe('retranslated');
+  it('(h) retranslation adopt -> translated (待选择由结算层改判); first translation -> translated', () => {
+    expect(resolveEntryState('needs_retranslate', { ...base, isRetranslation: true }).state).toBe('translated');
     expect(resolveEntryState(undefined, base).state).toBe('translated');
   });
 

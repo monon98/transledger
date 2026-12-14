@@ -107,11 +107,8 @@ export function resolveEntryState(
     return { state: 'gate_failed', stateReason: 'gate' };
   }
 
-  // 4. 成功且可采纳（重译采纳 -> retranslated 标记）
+  // 4. 成功且可采纳：重译采纳同样落 translated；retranslated 改作「待选择」语义（重译未过门禁，由调用方改判）
   if (outcome.ok) {
-    if (outcome.isRetranslation || outcome.hasHistoryVersions) {
-      return { state: 'retranslated' };
-    }
     return { state: 'translated' };
   }
 

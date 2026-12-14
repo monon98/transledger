@@ -85,8 +85,10 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
 
       const id = sanitizeName(req.params?.id);
       const rows = listLedgerExportRows(storage.db, id);
-      // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target
-      const resolveTarget = (idx: number, fallback: string) => {
+      // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target；
+      // 待选择（retranslated）/需重译未采纳时一律以源文展示，不用任何版本行
+      const resolveTarget = (idx: number, fallback: string, state?: string, source?: string) => {
+        if (state === 'retranslated' || state === 'needs_retranslate') return source ?? fallback;
         try {
           const sel = getSelectedVersionTarget(storage.db, id, idx);
           if (sel) return sel;
@@ -117,7 +119,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const targets = new Map<number, string>();
         for (const r of rows) {
           if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
-          targets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''))));
+          targets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? ''))));
         }
         const rendered = renderZipFiles(zipManifest, (rec: ZipFileRecord) => {
           const fn = rec.templateFile ?? rec.skeletonFile;
@@ -153,7 +155,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const targets = new Map<number, string>();
         for (const r of rows) {
           if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
-          targets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''))));
+          targets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? ''))));
         }
         let text: string | null = null;
         try {
@@ -185,7 +187,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const stargets = new Map<number, string>();
         for (const r of rows) {
           if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
-          stargets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''))));
+          stargets.set(Number(r.idx ?? 0), String(resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? ''))));
         }
         const stext = renderJsonSkeletonText(shaped.kind, shaped.text, stargets);
         try {
@@ -204,7 +206,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
         return reply.send(stext);
       }
-      const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? '')) })));
+      const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? '')) })));
       try {
         const fsPromises = await import('node:fs/promises');
         await fsPromises.mkdir('data/output', { recursive: true });
@@ -325,14 +327,14 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           selectedTarget: selected ? selected.target : r.target,
         };
       });
-      // 重译词条管理：展示已有重译版本（>=2）或已完成/标记需重译的词条，避免重译完成后消失
+      // 重译词条管理：只展示待选择（retranslated）与需重译词条；已采纳的translated不再出现
       if (managed) {
-        entries = entries.filter((e) => (Array.isArray(e.versions) && e.versions.length >= 2) || e.state === 'retranslated' || e.state === 'needs_retranslate');
+        entries = entries.filter((e) => e.state === 'retranslated' || e.state === 'needs_retranslate');
       }
       return { entries };
     });
 
-    // 重译词条管理：仅返回 entry_versions 计数 >= 2 的 idx
+    // 重译词条管理：仅返回待选择（retranslated）与需重译词条
     app.get('/tasks/:id/retranslate-entries', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { includePendingDelete: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { includePendingDelete?: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const includePendingDelete = req.query?.includePendingDelete === 'true' || req.query?.includePendingDelete === '1';
@@ -361,7 +363,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             versions: vs,
           };
         })
-        .filter((e) => e.versionCount >= 2 || e.state === 'retranslated' || e.state === 'needs_retranslate');
+        .filter((e) => e.state === 'retranslated' || e.state === 'needs_retranslate');
       return { entries };
     });
 
@@ -370,11 +372,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const { id, versionId } = req.params;
       const v = getEntryVersionById(storage.db, Number(versionId), id);
       if (!v) return { ok: false, error: 'version not found' };
-      // 状态事件：版本数>=2 或前置 needs_retranslate/retranslated -> retranslated，否则 translated；选版本后删队列行防再领取
-      const versionCount = countEntryVersions(storage.db, id, v.idx);
-      const priorRow = listLedgerVersionRows(storage.db, id).find((r) => r.idx === v.idx);
-      const priorState = priorRow?.state != null ? String(priorRow.state) : '';
-      const newState = (versionCount >= 2 || priorState === 'needs_retranslate' || priorState === 'retranslated') ? 'retranslated' : 'translated';
+      // 选版即采纳：落 translated（待选择/需重译/首译任一版本选择后均为翻译完成）；选版本后删队列行防再领取
+      const newState = 'translated';
       applySelectedVersionToLedger(storage.db, id, v.idx, v.target != null ? String(v.target) : null, newState as typeof ENTRY_STATES[number]);
       try { deleteQueueEntry(storage.db, id, v.idx); } catch {}
       // 清除同 idx 其他版本的 selected，设置当前为 selected

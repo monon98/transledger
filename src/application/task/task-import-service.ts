@@ -13,7 +13,7 @@ import { insertAudit } from '../../infrastructure/storage/repositories/audit.js'
 import { validateAllEntries, type ValidateAllSummary } from '../quality/validate-all.js';
 
 type Row = Record<string, unknown>;
-type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown };
+type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown };
 type IncrementalOldRow = { source_hash?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
 type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
 type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?: unknown };
@@ -122,7 +122,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     let derivedCount = 0;
     try {
       const globalRows = importDb.prepare(
-        "SELECT term, kind, target, normalized_key FROM glossary WHERE task_id IS NULL OR task_id=''",
+        "SELECT term, kind, target, normalized_key, source FROM glossary WHERE task_id IS NULL OR task_id=''",
       ).all();
       if (globalRows.length) {
         const tokenSet = new Set<string>();
@@ -146,10 +146,10 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           if (appears) matched.push(g);
         }
         if (matched.length) {
-          const deriveStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,0,1,?,?)`);
+          const deriveStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source) VALUES (?,?,?,?,0,1,?,?,?)`);
           runInTransaction(() => {
             for (const g of matched) {
-              const r = deriveStmt.run(String(g.term ?? ''), String(g.kind ?? ''), g.target != null ? String(g.target) : null, id, Date.now(), g.normalized_key != null ? String(g.normalized_key) : null);
+              const r = deriveStmt.run(String(g.term ?? ''), String(g.kind ?? ''), g.target != null ? String(g.target) : null, id, Date.now(), g.normalized_key != null ? String(g.normalized_key) : null, String(g.source ?? 'extracted'));
               derivedCount += Number((r as { changes?: unknown }).changes ?? 0);
             }
           });
@@ -221,8 +221,8 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         // 基于已有翻译任务创建：先继承基任务的术语行（含其全局派生行），再按下方决定是否补跑提取
         try {
           importDb.prepare(
-            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key)
-             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key FROM glossary WHERE task_id=?`,
+            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source)
+             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key, COALESCE(source,'extracted') FROM glossary WHERE task_id=?`,
           ).run(id, Date.now(), String(baseTaskIdEarly));
           termCount = countGlossaryForTask();
         } catch (e) {

@@ -120,7 +120,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         const target = String(row.target ?? '');
         // 手动调整到最终状态的词条不参与复核（手动录入译文 channel=manual / 手动保留原文 manual_keep）；
         // 非终态的 needs_retranslate 即使渠道为 manual 也不豁免，仍走下方各释放/复检段
-        if ((state === 'translated' || state === 'retranslated' || state === 'no_translation' || state === 'kept_original') && (String(row.channel ?? '') === 'manual' || String(row.state_reason ?? '') === 'manual_keep')) { skipped++; continue; }
+        if ((state === 'translated' || state === 'no_translation' || state === 'kept_original') && (String(row.channel ?? '') === 'manual' || String(row.state_reason ?? '') === 'manual_keep')) { skipped++; continue; }
         // 复核释放一：自动判定的 kept_original 源文不再命中当前 keep 术语 → 置需重译（reason=revalidate），
         // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可手动置重译）
         if (state === 'kept_original') {
@@ -186,7 +186,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           if (settleByTextRules(idx, source, target)) continue;
           const gate = runGateChecks(source, target);
           if (gate.termOk && gate.qaOk) {
-            const restoredState = hasEntryVersions(db, taskId, idx) ? 'retranslated' : 'translated';
+            const restoredState = 'translated';
             if (restoreLedgerTranslated(db, taskId, idx, restoredState) > 0) { restoredNeeds++; passed++; }
             else skipped++;
           } else {
@@ -196,7 +196,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           }
           continue;
         }
-        if (state !== 'translated' && state !== 'retranslated') { skipped++; continue; }
+        // retranslated 现为待选择语义（未采纳），不按采纳译文复核
+        if (state !== 'translated') { skipped++; continue; }
         if (!source.trim()) { skipped++; continue; }
         checked++;
         // 有译文行全规则判定：R1 跳过形态 → no_translation；R2 同文无可译形态 → kept_original；其余跑 R3+R4+R5 门禁

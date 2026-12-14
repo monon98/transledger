@@ -11,5 +11,6 @@ export interface ExportedTranslation { idx: number; source: string; target: stri
  * @returns 已翻译条目列表。
  */
 export function exportTranslated(entries: { idx: number; source: string; target?: string; state?: string | undefined; sourceHash: string }[]): ExportedTranslation[] {
-  return entries.filter(e => !!e.target && e.state !== 'failed' && e.state !== 'untranslated').map(e => ({ idx: e.idx, source: e.source, target: e.target!, sourceHash: e.sourceHash }));
+  // 待选择（retranslated）/需重译未采纳时以源文展示，不导出未采纳译文
+  return entries.filter(e => !!e.target && e.state !== 'failed' && e.state !== 'untranslated').map(e => ({ idx: e.idx, source: e.source, target: (e.state === 'retranslated' || e.state === 'needs_retranslate') ? e.source : e.target!, sourceHash: e.sourceHash }));
 }
