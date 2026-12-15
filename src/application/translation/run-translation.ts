@@ -394,6 +394,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           for (let i = 0; i < batch.length; i++) {
             const b = batch[i];
             if (!b) continue;
+            // 结算逐条同步门禁：大批合并时每 25 条让出事件循环，避免结算段长时间占住 HTTP
+            if (i > 0 && i % 25 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
             const rr = results[i] ?? { ok: false, text: '', error: 'no result' };
             const reuseHit = reuse?.get(i);
             const itemNodeId = reuseHit?.nodeId || nodeId;

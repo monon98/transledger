@@ -63,6 +63,11 @@ function auditValidate(db: DatabaseSync, taskId: string, result: string, meta: R
 export async function validateAllEntries(deps: ValidateAllDeps): Promise<ValidateAllSummary> {
   const { db, taskId, log, shouldAbort, yieldToLoop, onProgress } = deps;
   const validateStart = Date.now();
+  // 按 100 行分块事务：块内写入合并提交（减少逐行 autocommit 的 fsync)，让步点提交并释放写锁；BEGIN 失败（外部写事务中）降级 autocommit
+  let txnOpen = false;
+  const beginTxn = (): void => { if (txnOpen) return; for (let attempt = 0; attempt < 10; attempt++) { try { db.exec('BEGIN IMMEDIATE'); txnOpen = true; return; } catch { txnOpen = false; } } };
+  const commitTxn = (): void => { if (!txnOpen) return; try { db.exec('COMMIT'); } catch {} txnOpen = false; };
+  const rollbackTxn = (): void => { if (!txnOpen) return; try { db.exec('ROLLBACK'); } catch {} txnOpen = false; };
   try {
     const grows = GlossaryRowSchema.partial().array().parse(db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(taskId));
     const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] }));
@@ -83,18 +88,37 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const byCheck: Record<string, number> = {};
     const byDisposition = { toNoTranslation: 0, toKeptOriginal: 0 };
 
-    const runGateChecks = (source: string, target: string): { termOk: boolean; qaOk: boolean; failedCheckNames: string[] } => {
+    // 本次校验内缓存：游戏文本同原文/同译文行大量重复，classify 与门禁结果按文本确定性复用（上限防内存膨胀）
+    const classifyCache = new Map<string, string | null>();
+    const classifyCached = (source: string): { skipReason: string | null } => {
+      let v = classifyCache.get(source);
+      if (v === undefined) {
+        v = classifyEntryText(source).skipReason;
+        if (classifyCache.size > 10000) classifyCache.clear();
+        classifyCache.set(source, v);
+      }
+      return { skipReason: v };
+    };
+    type GateResult = { termOk: boolean; qaOk: boolean; failedCheckNames: string[] };
+    const gateCache = new Map<string, GateResult>();
+    const runGateChecks = (source: string, target: string): GateResult => {
+      const cacheKey = source + '\u0000' + target;
+      const hit = gateCache.get(cacheKey);
+      if (hit) return hit;
       const termOk = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
       const qaResults = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })];
       const failedQa = qaResults.filter((c) => !c.passed).map((c) => c.name);
       const failedCheckNames = [...(termOk ? [] : ['term-gate']), ...failedQa];
-      return { termOk, qaOk: failedQa.length === 0, failedCheckNames };
+      const result = { termOk, qaOk: failedQa.length === 0, failedCheckNames };
+      if (gateCache.size > 10000) gateCache.clear();
+      gateCache.set(cacheKey, result);
+      return result;
     };
     const countFailedChecks = (names: string[]): void => { for (const n of names) byCheck[n] = (byCheck[n] ?? 0) + 1; };
     /** 有译文行的前置分流：R1 命中转 no_translation、R2 命中转 kept_original；返回 true 表示已结算、跳过后续门禁。 */
     const settleByTextRules = (idx: number, source: string, target: string): boolean => {
       if (source.trim()) {
-        const cls = classifyEntryText(source);
+        const cls = classifyCached(source);
         if (cls.skipReason !== null) {
           try { settleNoTranslationEntry(db, taskId, idx, cls.skipReason); byDisposition.toNoTranslation++; return true; } catch { skipped++; return true; }
         }
@@ -110,11 +134,12 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     for (let pageOffset = 0; pageOffset < total; pageOffset += VALIDATE_PAGE_SIZE) {
       shouldAbort?.();
       const pageRows = listLedgerEntriesByTaskPage(db, taskId, pageOffset, VALIDATE_PAGE_SIZE);
+      beginTxn();
       for (const row of pageRows) {
         processed++;
         if (processed % 10000 === 0) log?.debug({ taskId, processed, total, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
         // 每 100 行让出事件循环：逐行门禁为同步 CPU 工作，大任务整页连跑会把 HTTP 卡 1s+（2026-12-15 实测全量校验期间界面无反应）
-        if (processed % 100 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+        if (processed % 100 === 0) { commitTxn(); await new Promise<void>((resolve) => setImmediate(resolve)); beginTxn(); }
         const idx = Number(row.idx);
         const state = String(row.state ?? '');
         if (!Number.isFinite(idx)) { skipped++; continue; }
@@ -128,7 +153,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         if (state === 'kept_original') {
           if (String(row.state_reason ?? '') === 'manual_keep' || keepTerms.some((t) => containsKeepTerm(source, t))) { skipped++; continue; }
           // R1 跳过形态现命中（命令序列等规则新增后存量）→ 转无需翻译，与 translated 来态同口径
-          const clsK = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          const clsK = source.trim() ? classifyCached(source) : { skipReason: null };
           if (clsK.skipReason) {
             try { settleNoTranslationEntry(db, taskId, idx, clsK.skipReason); releasedToNoTranslation++; } catch { skipped++; }
             continue;
@@ -141,7 +166,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         }
         // 复核释放二：gate_failed 统一置需重译（reason=revalidate），由重译运行重新过门禁；不再永久卡终态
         if (state === 'gate_failed') {
-          const clsG = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          const clsG = source.trim() ? classifyCached(source) : { skipReason: null };
           if (clsG.skipReason) {
             try { settleNoTranslationEntry(db, taskId, idx, clsG.skipReason); releasedToNoTranslation++; } catch { skipped++; }
           } else if (markLedgerRetranslate(db, taskId, idx, 'revalidate') > 0) releasedGate++;
@@ -150,7 +175,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         }
         // 复核释放三：no_translation 按当前跳过规则重判，不再命中 → 转待译并入队；仍命中则保持跳过
         if (state === 'no_translation') {
-          if (!source.trim() || classifyEntryText(source).skipReason !== null) { skipped++; continue; }
+          if (!source.trim() || classifyCached(source).skipReason !== null) { skipped++; continue; }
           try {
             resetLedgerTargetForRetry(db, taskId, idx);
             insertQueuePending(db, { taskId, idx, sourceHash: String(row.source_hash ?? ''), preferredNode: null, priority: 0 });
@@ -160,7 +185,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         }
         // 复核释放四：manual 标记的 needs_retranslate 若源文现命中跳过规则（notetag/控制码/调用代码等新规则）→ 转 no_translation 结算并删队列行
         if (state === 'needs_retranslate' && String(row.state_reason ?? '') === 'manual') {
-          const clsM = source.trim() ? classifyEntryText(source) : { skipReason: null };
+          const clsM = source.trim() ? classifyCached(source) : { skipReason: null };
           if (clsM.skipReason) {
             try { settleNoTranslationEntry(db, taskId, idx, clsM.skipReason); releasedToNoTranslation++; } catch { skipped++; }
           } else skipped++;
@@ -170,7 +195,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         if (state === 'untranslated') {
           if (!source.trim()) { skipped++; continue; }
           checked++;
-          const clsU = classifyEntryText(source);
+          const clsU = classifyCached(source);
           if (clsU.skipReason) {
             try { settleNoTranslationEntry(db, taskId, idx, clsU.skipReason); releasedToNoTranslation++; } catch { skipped++; }
           }
@@ -216,6 +241,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           else byReason.term_qa++;
         }
       }
+      commitTxn();
       onProgress?.(processed, total);
       // 默认每页让步事件循环（setImmediate）：调用方未传 yieldToLoop 时全量校验也不整段占住循环（手动接口即此路径）
       await (yieldToLoop ? yieldToLoop() : new Promise<void>((r) => setImmediate(r)));
@@ -226,6 +252,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     auditValidate(db, taskId, 'ok', { total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs });
     return { ok: true, taskId, total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs };
   } catch (e) {
+    rollbackTxn();
     // 导入中止信号（IMPORT_ABORTED）不是校验失败：不写 failed 审计、原样上抛由导入协程处置
     if (deps.shouldAbort) throw e;
     const msg = e instanceof Error ? e.message : String(e);

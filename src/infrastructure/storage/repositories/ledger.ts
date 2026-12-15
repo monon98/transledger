@@ -104,11 +104,20 @@ export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]
     if (st === 'no_translation') agg.noTranslation += c;
     if (st === 'translated' || st === 'needs_retranslate') agg.done += ct;
   }
-  // 重译历史口径需版本表，逐任务补计数（与逐项函数一致）
-  for (const [tid, agg] of result) {
-    if (agg.total === 0) continue;
-    agg.retranslateTotal = countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND (l.state IN ('needs_retranslate','retranslated') OR ${RETRANSLATE_HISTORY_EXISTS})`, tid);
-    agg.retranslateDone = countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND l.state='translated' AND ${RETRANSLATE_HISTORY_EXISTS}`, tid);
+  // 重译历史口径：版本数>=2 的词条一次性聚合（替代逐任务两次 EXISTS 子查询 COUNT），与逐项函数口径一致：
+  // retranslateTotal = 状态需重译/待选择数 + 历史词条数 - 两者交集；retranslateDone = 历史词条中已 translated 数
+  const histRows = cachedAll<{ task_id?: unknown; total_h?: unknown; done_h?: unknown; overlap_h?: unknown }>(db, `SELECT hist.task_id AS task_id, COUNT(*) AS total_h, SUM(CASE WHEN l.state='translated' THEN 1 ELSE 0 END) AS done_h, SUM(CASE WHEN l.state IN ('needs_retranslate','retranslated') THEN 1 ELSE 0 END) AS overlap_h FROM (SELECT task_id, idx FROM entry_versions WHERE task_id IN (${ph}) GROUP BY task_id, idx HAVING COUNT(*) >= 2) hist JOIN ledger l ON l.task_id = hist.task_id AND l.idx = hist.idx GROUP BY hist.task_id`, ...taskIds);
+  for (const row of histRows) {
+    const agg = result.get(String(row.task_id ?? ''));
+    if (!agg) continue;
+    const pending = (agg.stateCounts['needs_retranslate'] ?? 0) + (agg.stateCounts['retranslated'] ?? 0);
+    agg.retranslateTotal = pending + num(row.total_h) - num(row.overlap_h);
+    agg.retranslateDone = num(row.done_h);
+  }
+  for (const agg of result.values()) {
+    if (agg.retranslateTotal === 0 && agg.retranslateDone === 0) {
+      agg.retranslateTotal = (agg.stateCounts['needs_retranslate'] ?? 0) + (agg.stateCounts['retranslated'] ?? 0);
+    }
   }
   return result;
 }
