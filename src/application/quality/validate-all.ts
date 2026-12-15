@@ -8,7 +8,7 @@
  * 失败时把失败检查项名写入 ledger.error 列（逗号拼接，术语门禁记为 term-gate），
  * 并在 summary.byCheck 中按检查项名计数（可重叠）；state_reason 维持 term/qa/term+qa 三维兼容口径。
  */
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Logger } from 'pino';
 import { GlossaryRowSchema } from '../../domain/translation/api-schemas.js';
@@ -16,7 +16,7 @@ import { classifyEntryText } from '../../domain/text/rules.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { checkTermGate, containsKeepTerm, type TermEntry } from '../term/term-service.js';
 import { structureChecks, semanticChecks, allowedResidueWordsFromTerms } from './qa-gate.js';
-import { countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, markLedgerNeedsRetranslate, updateLedgerNeedsRetranslateReason, restoreLedgerTranslated, resetLedgerToUntranslated, settleNoTranslationEntry, settleKeptOriginalEntry, resetLedgerTargetForRetry } from '../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, markLedgerNeedsRetranslate, updateLedgerNeedsRetranslateReason, restoreLedgerTranslated, resetLedgerToUntranslated, settleNoTranslationEntry, settleKeptOriginalEntry, resetLedgerTargetForRetry, setLedgerValidateSig } from '../../infrastructure/storage/repositories/ledger.js';
 import { insertQueuePending } from '../../infrastructure/storage/repositories/queue.js';
 import { hasEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
@@ -74,6 +74,11 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
     const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
     const allowedResidueWords = allowedResidueWordsFromTerms(terms);
+    // 增量校验签名：via source+target+术语集摘要+规则版本；签名一致的已译行跳过全部门禁（口径 checked/passed 不变）。
+    // 规则/门禁逻辑变更时必须递增 RULES_VERSION，否则存量行会被旧签名误跳过。
+    const RULES_VERSION = 'rv1';
+    const termsDigest = createHash('sha256').update(terms.map((x) => `${x.term.length}:${x.term}${x.kind}${x.translation.length}:${x.translation}`).sort().join('|')).digest('hex').slice(0, 16);
+    const sigOf = (source: string, target: string): string => createHash('sha256').update(`${source.length}:${source}${target.length}:${target}${termsDigest}${RULES_VERSION}`).digest('hex').slice(0, 32);
     // 流式分批扫描：总数先取计数，逐页读取逐条判定，避免一次性载入整个任务行集（15 万行级）压爆内存上限
     const total = countLedgerByTask(db, taskId);
     log?.info({ taskId, total, terms: terms.length }, 'validate-all started');
@@ -227,14 +232,17 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         if (state !== 'translated') { skipped++; continue; }
         if (!source.trim()) { skipped++; continue; }
         checked++;
+        // 增量跳过：签名一致（source/target/术语集/规则版本未变）直接计通过，跳过 R1/R2 与全部门禁
+        const sig = sigOf(source, target);
+        if (String(row.validate_sig ?? '') === sig) { passed++; continue; }
         // 有译文行全规则判定：R1 跳过形态 → no_translation；R2 同文无可译形态 → kept_original；其余跑 R3+R4+R5 门禁
         if (settleByTextRules(idx, source, target)) continue;
         const gate = runGateChecks(source, target);
-        if (gate.termOk && gate.qaOk) { passed++; continue; }
+        if (gate.termOk && gate.qaOk) { passed++; try { setLedgerValidateSig(db, taskId, idx, sig); } catch {} continue; }
         const reason = !gate.termOk && !gate.qaOk ? 'term+qa' : !gate.termOk ? 'term' : 'qa';
         countFailedChecks(gate.failedCheckNames);
         let marked = 0;
-        try { marked = markLedgerNeedsRetranslate(db, taskId, idx, reason, gate.failedCheckNames.join(',')); } catch { skipped++; }
+        try { marked = markLedgerNeedsRetranslate(db, taskId, idx, reason, gate.failedCheckNames.join(',')); if (marked > 0) setLedgerValidateSig(db, taskId, idx, ''); } catch { skipped++; }
         if (marked > 0) {
           if (reason === 'term') byReason.term++;
           else if (reason === 'qa') byReason.qa++;

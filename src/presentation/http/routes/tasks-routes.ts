@@ -3,8 +3,8 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
-import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
-import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
+import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
+import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
@@ -314,11 +314,20 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     // 版本管理：列出任务各词条的翻译版本（前后对比）
-    app.get('/tasks/:id/versions', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { managed: { type: 'string' }, includePendingDelete: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { managed?: string } }>) => {
+    app.get('/tasks/:id/versions', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { managed: { type: 'string' }, includePendingDelete: { type: 'string' }, paged: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { managed?: string; paged?: string; page?: string; pageSize?: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const managed = req.query?.managed === '1' || req.query?.managed === 'true';
-      const ledgerRows = listLedgerVersionRows(storage.db, id);
-      const versions = listEntryVersionsByTask(storage.db, id);
+      const q = req.query;
+      const paged = q.paged === '1' || q.paged === 'true';
+      const pageSize = Math.min(500, Math.max(1, Number(q.pageSize ?? 100) || 100));
+      const page = Math.max(1, Number(q.page ?? 1) || 1);
+      const managedStates = managed ? ['retranslated', 'needs_retranslate'] : null;
+      let ledgerRows: ReturnType<typeof listLedgerVersionRows>;
+      let pagedTotal: number | null = null;
+      if (paged) { const r = listLedgerVersionRowsPaged(storage.db, id, managedStates, (page - 1) * pageSize, pageSize); ledgerRows = r.rows; pagedTotal = r.total; }
+      else if (managed) ledgerRows = listLedgerVersionRowsByStates(storage.db, id, ['retranslated', 'needs_retranslate']);
+      else ledgerRows = listLedgerVersionRows(storage.db, id);
+      const versions = listEntryVersionsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
       type VersionRow = { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
       const byIdx = new Map<number, VersionRow[]>();
       for (const v of versions) {
@@ -343,6 +352,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       if (managed) {
         entries = entries.filter((e) => e.state === 'retranslated' || e.state === 'needs_retranslate');
       }
+      if (pagedTotal !== null) return { entries, total: pagedTotal, page, pageSize };
       return { entries };
     });
 
@@ -355,8 +365,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const task = taskStatus !== undefined ? { status: taskStatus } : undefined;
         if (!includePendingDelete && (task?.status === 'pending_delete' || !task)) return { entries: [] };
       } catch {}
-      const ledgerRows = listLedgerVersionRows(storage.db, id);
-      const versions = listEntryVersionsByTask(storage.db, id);
+      const ledgerRows = listLedgerVersionRowsByStates(storage.db, id, ['retranslated', 'needs_retranslate']);
+      const versions = listEntryVersionsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
       type VersionRow = { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
       const byIdx = new Map<number, VersionRow[]>();
       for (const v of versions) {

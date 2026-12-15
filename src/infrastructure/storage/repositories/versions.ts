@@ -41,6 +41,17 @@ export function listEntryVersionsByTask(db: DatabaseSync, taskId: string): Entry
   return cachedAll<EntryVersionRow>(db, 'SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at', taskId);
 }
 
+/** 仅取指定 idx 集的版本（分页/状态过滤页避免整表版本载入）；每 500 个 idx 一发查询。 */
+export function listEntryVersionsByTaskIdxs(db: DatabaseSync, taskId: string, idxs: number[]): EntryVersionRow[] {
+  const out: EntryVersionRow[] = [];
+  for (let k = 0; k < idxs.length; k += 500) {
+    const part = idxs.slice(k, k + 500);
+    if (part.length === 0) continue;
+    out.push(...cachedAll<EntryVersionRow>(db, `SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx IN (${part.map(() => '?').join(',')}) ORDER BY idx, created_at`, taskId, ...part));
+  }
+  return out;
+}
+
 export function getEntryVersionById(db: DatabaseSync, versionId: number, taskId: string): { idx: number; target?: unknown } | undefined {
   return cachedGet<{ idx: number; target?: unknown }>(db, 'SELECT idx, target FROM entry_versions WHERE id=? AND task_id=?', versionId, taskId);
 }

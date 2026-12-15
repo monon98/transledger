@@ -207,13 +207,36 @@ export function listLedgerVersionRows(db: DatabaseSync, taskId: string): LedgerV
   return cachedAll<LedgerVersionRow>(db, 'SELECT idx, source, target, node_id, state FROM ledger WHERE task_id=? ORDER BY idx', taskId);
 }
 
+/** 版本页按状态在库内过滤（重译管理只看待选择/需重译，避免全表载入后内存过滤）。 */
+export function listLedgerVersionRowsByStates(db: DatabaseSync, taskId: string, states: string[]): LedgerVersionRow[] {
+  if (states.length === 0) return [];
+  const ph = states.map(() => '?').join(',');
+  return cachedAll<LedgerVersionRow>(db, `SELECT idx, source, target, node_id, state FROM ledger WHERE task_id=? AND state IN (${ph}) ORDER BY idx`, taskId, ...states);
+}
+
+/** 版本页分页直查（含总数）：states 为 null 时不限状态。 */
+export function listLedgerVersionRowsPaged(db: DatabaseSync, taskId: string, states: string[] | null, offset: number, limit: number): { rows: LedgerVersionRow[]; total: number } {
+  const where = states && states.length > 0 ? ` WHERE task_id=? AND state IN (${states.map(() => '?').join(',')})` : ' WHERE task_id=?';
+  const params: unknown[] = states && states.length > 0 ? [taskId, ...states] : [taskId];
+  const totalRow = db.prepare(`SELECT COUNT(*) AS c FROM ledger${where}`).get(...(params as never[])) as { c?: unknown } | undefined;
+  const total = typeof totalRow?.c === 'number' && Number.isFinite(totalRow.c) ? totalRow.c : Number(totalRow?.c ?? 0) || 0;
+  const rows = db.prepare(`SELECT idx, source, target, node_id, state FROM ledger${where} ORDER BY idx LIMIT ? OFFSET ?`)
+    .all(...(params as never[]), limit, offset) as unknown as LedgerVersionRow[];
+  return { rows, total };
+}
+
+/** 增量校验签名回写（通过时写入、失效时清空）。 */
+export function setLedgerValidateSig(db: DatabaseSync, taskId: string, idx: number, sig: string): void {
+  cachedPrepare(db, 'UPDATE ledger SET validate_sig=? WHERE task_id=? AND idx=?').run(sig, taskId, idx);
+}
+
 export interface RetranslateMarkedRow { idx: number; source_hash?: unknown; target?: unknown; node_id?: unknown }
 
 export function listRetranslateMarked(db: DatabaseSync, taskId: string): RetranslateMarkedRow[] {
   return cachedAll<RetranslateMarkedRow>(db, "SELECT idx, source_hash, target, node_id FROM ledger WHERE task_id=? AND state='needs_retranslate'", taskId);
 }
 
-export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; source_hash?: unknown; channel?: unknown }
+export interface LedgerEntryScanRow { idx: unknown; source?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; source_hash?: unknown; channel?: unknown; validate_sig?: unknown }
 
 export function listLedgerEntriesByTask(db: DatabaseSync, taskId: string): LedgerEntryScanRow[] {
   return cachedAll<LedgerEntryScanRow>(db, 'SELECT idx, source, target, state, state_reason, source_hash, channel FROM ledger WHERE task_id=?', taskId);
@@ -225,7 +248,7 @@ export function listLedgerEntriesByTask(db: DatabaseSync, taskId: string): Ledge
  * 总数用已有的 countLedgerByTask。
  */
 export function listLedgerEntriesByTaskPage(db: DatabaseSync, taskId: string, offset: number, limit: number): LedgerEntryScanRow[] {
-  return db.prepare('SELECT idx, source, target, state, state_reason, source_hash, channel FROM ledger WHERE task_id=? ORDER BY idx LIMIT ? OFFSET ?')
+  return db.prepare('SELECT idx, source, target, state, state_reason, source_hash, channel, validate_sig FROM ledger WHERE task_id=? ORDER BY idx LIMIT ? OFFSET ?')
     .all(taskId, limit, offset) as unknown as LedgerEntryScanRow[];
 }
 

@@ -268,19 +268,19 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
         if (logsCache.size > 32) { const first = logsCache.keys().next().value; if (first !== undefined) logsCache.delete(first); }
         return result;
       };
+      const qRe = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+      const jsonNum = (line: string, key: string, minDigits: number): number => { const i = line.indexOf(key); if (i < 0) return NaN; let j = i + key.length; let v = 0; let n = 0; while (j < line.length) { const c = line.charCodeAt(j); if (c < 48 || c > 57) break; v = v * 10 + (c - 48); j++; n++; } return n >= minDigits ? v : NaN; };
       const matchLine = (line: string): boolean => {
         if (date) {
           if (!line.includes(String(date))) {
-            const m = line.match(/"time":(\d{10,})/);
-            if (!m) return false;
-            const t = Number(m[1]);
+            const t = jsonNum(line, '"time":', 10);
             if (!Number.isFinite(t) || t < dayStart || t >= dayEnd) return false;
           }
         }
-        if (q && !line.toLowerCase().includes(q)) return false;
+        if (qRe && !qRe.test(line)) return false;
         if (Number.isFinite(minLevel)) {
-          const m = line.match(/"level":(\d{1,3})/);
-          if (!m || Number(m[1]) < minLevel) return false;
+          const lv = jsonNum(line, '"level":', 1);
+          if (!Number.isFinite(lv) || lv > 999 || lv < minLevel) return false;
         }
         return true;
       };
@@ -316,19 +316,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
         } catch { continue; }
         try {
         for await (const line of rl) {
-        if (date) {
-          if (!line.includes(String(date))) {
-            const m = line.match(/"time":(\d{10,})/);
-            if (!m) continue;
-            const t = Number(m[1]);
-            if (!Number.isFinite(t) || t < dayStart || t >= dayEnd) continue;
-          }
-        }
-        if (q && !line.toLowerCase().includes(q)) continue;
-        if (Number.isFinite(minLevel)) {
-          const m = line.match(/"level":(\d{1,3})/);
-          if (!m || Number(m[1]) < minLevel) continue;
-        }
+        if (!matchLine(line)) continue;
         const idx = total++;
         if (!hasPaging || tail) {
           ring.push(line);
