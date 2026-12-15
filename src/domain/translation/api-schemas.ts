@@ -15,7 +15,7 @@ export const ENTRY_STATES = [
   'untranslated',     // 从未译成功（待首次翻译）
   'translated',       // 首次翻译成功（或导入/复用带入、手动应用，门禁通过）
   'needs_retranslate',// 有译文但被标记需重译（手动/术语变更/门禁未过）
-  'retranslated',     // 重译已采纳（已被接受的新译文）
+  'retranslated',     // 待选择：重译已生成新译文但未过门禁、尚未采纳（候选版本在 entry_versions 待用户选择；导出按未采纳用源文）
   'no_translation',   // 系统确定性判定无需翻译：纯数字/纯代码/命令词（规则注册表，导入时分类）
   'kept_original',    // 主动保留原文：keep 术语命中或手动「不翻译」决定不译（target=原文，可手动重译改译）
   'gate_failed',      // 节点已回译文但结构/术语/QA 门禁全节点未过，原文顶替结算（target=原文，可手动重译挽回）

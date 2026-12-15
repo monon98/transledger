@@ -54,14 +54,19 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
     retranslate: '待重译（' + retranslateEntries.length + ' 条）：旧译文被判失效，仅作参照、不能回退选版，点「开始重译」生成新译文',
   };
   const nrReasonMap: Record<string, string> = { manual: '手动标记', qa: '校验未过', term: '术语不符', 'term+qa': '术语+校验', glossary: '术语变更', revalidate: '复核释放' };
+  const pageEntries = entries.slice(start, start + rtPs);
+  const pageSelectionIdxs = pageEntries.filter((e) => e.state === 'retranslated').map((e) => Number(e.idx));
   let lastGroup = '';
-  entries.slice(start, start + rtPs).forEach((e: Record<string, unknown>) => {
+  pageEntries.forEach((e: Record<string, unknown>) => {
     const group = e.state === 'retranslated' ? 'selection' : 'retranslate';
     if (group !== lastGroup) {
       lastGroup = group;
       const gr = document.createElement('tr');
       gr.className = 'rt-group-row';
-      gr.innerHTML = '<td colspan="6">' + esc(groupTitles[group]) + '</td>';
+      const bulkBtn = group === 'selection' && pageSelectionIdxs.length > 0
+        ? ' <button class="small-btn" data-action="mark-page-selection">本页全部置为需重译（' + pageSelectionIdxs.length + ' 条）</button>'
+        : '';
+      gr.innerHTML = '<td colspan="6">' + esc(groupTitles[group]) + bulkBtn + '</td>';
       tbody.appendChild(gr);
     }
     const tr = document.createElement('tr');
@@ -129,6 +134,24 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       const side = (want: 'del' | 'ins'): string => parts.filter((p) => p.type === 'eq' || p.type === want).map((p) => p.type === 'eq' ? esc(p.text) : '<span class="' + (want === 'del' ? 'diff-del' : 'diff-ins') + '">' + esc(p.text) + '</span>').join('');
       box.innerHTML = '<div class="ver-compare-cols"><div class="ver-compare-col"><div class="ver-compare-title">当前译文</div>' + (side('del') || esc(cur || '-')) + '</div><div class="ver-compare-col"><div class="ver-compare-title">' + esc(String(ver.node_id ?? ver.nodeId ?? '版本')) + '</div>' + (side('ins') || esc(tgt || '-')) + '</div></div>';
       box.hidden = false;
+    });
+  });
+  tbody.querySelectorAll('button[data-action=mark-page-selection]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!tid || pageSelectionIdxs.length === 0) return;
+      if (!confirm('将本页 ' + pageSelectionIdxs.length + ' 条待选择全部置为需重译？候选版本将清除，随后可开始重译生成新译文。')) return;
+      const btnEl = btn as HTMLButtonElement;
+      btnEl.disabled = true;
+      let okCount = 0; let failCount = 0;
+      for (const idx of pageSelectionIdxs) {
+        try {
+          const r = await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) });
+          if (r && r.error) failCount++; else okCount++;
+        } catch { failCount++; }
+      }
+      showToast('已将 ' + okCount + ' 条待选择置为需重译' + (failCount > 0 ? '，' + failCount + ' 条失败' : ''), failCount > 0 ? 'error' : 'ok');
+      ctx.loadRetranslate(String(tid));
+      ctx.loadReview();
     });
   });
   tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach((btn) => {

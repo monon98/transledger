@@ -91,3 +91,26 @@ export function deleteEntryVersionsByTask(db: DatabaseSync, taskId: string): voi
   cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=?').run(taskId);
 }
 
+/** 尝试期版本入册：节点每次返回文本即以未选中状态入册（重译采纳时结算再自动选中最新，待选择时全部候选可供挑选）。
+ *  无任何版本行时先把重译前旧译文留痕（priorTarget 为真实旧译文且异于新文本与源文时），再入册新文本；
+ *  已有版本且最新版文本相同时不重复入册。空白文本不入册。返回是否新入册至少一行。 */
+export function recordEntryVersionAttempt(db: DatabaseSync, taskId: string, idx: number, text: string, nodeId: string, priorTarget: string, sourceText: string): boolean {
+  const t = text ?? '';
+  if (!t.trim()) return false;
+  const latest = getLatestVersionTarget(db, taskId, idx);
+  const now = Date.now();
+  if (latest === undefined) {
+    const prior = priorTarget ?? '';
+    if (prior && prior !== t && prior !== sourceText) {
+      insertEntryVersion(db, { taskId, idx, target: prior, nodeId, selected: 0, createdAt: now - 1000, sourceHash: '' });
+    }
+    insertEntryVersion(db, { taskId, idx, target: t, nodeId, selected: 0, createdAt: now, sourceHash: '' });
+    return true;
+  }
+  if (String(latest ?? '') !== t) {
+    insertEntryVersion(db, { taskId, idx, target: t, nodeId, selected: 0, createdAt: now, sourceHash: '' });
+    return true;
+  }
+  return false;
+}
+

@@ -29,6 +29,7 @@ import {
   TaskRowSchema,
 } from '../../domain/translation/api-schemas.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
+import { recordEntryVersionAttempt } from '../../infrastructure/storage/repositories/versions.js';
 import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
@@ -224,7 +225,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const cached = siblingReuseCache.get(sourceHash);
           if (cached) return cached;
           try {
-            const row = LedgerRowSchema.partial().nullable().parse(storage.db.prepare("SELECT target, node_id FROM ledger WHERE task_id=? AND source_hash=? AND idx<>? AND state IN ('translated','retranslated') AND target IS NOT NULL AND TRIM(target)<>'' ORDER BY idx DESC LIMIT 1").get(id, sourceHash, selfIdx));
+            const row = LedgerRowSchema.partial().nullable().parse(storage.db.prepare("SELECT target, node_id FROM ledger WHERE task_id=? AND source_hash=? AND idx<>? AND state IN ('translated','retranslated') AND target IS NOT NULL AND TRIM(target)<>'' ORDER BY idx DESC LIMIT 1").get(id, sourceHash, selfIdx) ?? null);
             if (row?.target) {
               const hit = { target: String(row.target), nodeId: row.node_id ? String(row.node_id) : '' };
               siblingReuseCache.set(sourceHash, hit);
@@ -244,10 +245,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             try {
               const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, first.idx);
               if (hasVer) {
-                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, first.idx));
+                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, first.idx) ?? null);
                 avoidNodeId = vr?.node_id ?? null;
               } else {
-                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, state FROM ledger WHERE task_id=? AND idx=?').get(id, first.idx));
+                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, state FROM ledger WHERE task_id=? AND idx=?').get(id, first.idx) ?? null);
                 if (lr?.state === 'needs_retranslate') avoidNodeId = lr?.node_id ?? null;
               }
             } catch {}
@@ -306,27 +307,25 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               if (bb.termPlaceholders && bb.termPlaceholders.length > 0) t = restoreTermPlaceholders(t, bb.termPlaceholders).text;
               if (!t.trim()) return;
               try {
-                const latest = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, bb.idx));
-                if (!latest) {
-                  const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target, source FROM ledger WHERE task_id=? AND idx=?').get(id, bb.idx));
-                  const prior = String(lr?.target ?? '');
-                  if (prior && prior !== t && prior !== String(lr?.source ?? bb.sourceText ?? '')) {
-                    storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, bb.idx, prior, onNode, 0, Date.now() - 1000);
-                  }
-                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, bb.idx, t, onNode, 0, Date.now());
-                } else if (String(latest.target ?? '') !== t) {
-                  storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, bb.idx, t, onNode, 0, Date.now());
-                }
+                // ?? null：无台账行时 .get() 返回 undefined，nullable schema 对 undefined 抛错会被吞、入册永不执行
+                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target, source FROM ledger WHERE task_id=? AND idx=?').get(id, bb.idx) ?? null);
+                recordEntryVersionAttempt(storage.db, id, bb.idx, t, onNode, String(lr?.target ?? ''), String(lr?.source ?? bb.sourceText ?? ''));
               } catch {}
             };
             const failedAttempts: Array<{ nodeId: string; failureType: string; lastError: string | null }> = [];
             const fixedProxyArg = first.proxyArg ?? undefined;
             const fixedUsedProxy = first.usedProxy ?? null;
             let finalFailureType: string | null = null;
+            // 入册快照：结算时 isRetranslation 的「有历史版本」判定只认运行开始前已存在的版本行；
+            // 本次尝试刚入册的版本不得把首译条目误判为重译（待选择）
+            const hadVersionBefore = new Set<number>();
+            for (const bb of batch) { try { if (storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, bb.idx)) hadVersionBefore.add(bb.idx); } catch {} }
             const reuseAll = !!reuse && reuse.size === batch.length;
             if (reuseAll) {
               results = batch.map((_, ri) => ({ ok: true, text: reuse!.get(ri)!.target }));
               entrySuccess = true;
+              // 复用路径同样入册版本（复用文本已还原，直接入册）：否则重译复用命中且门禁失败待选择时候选译文无处留存
+              batch.forEach((_, ri) => { const rv = reuse!.get(ri); if (rv) recordAttemptVersion(ri, rv.target, rv.nodeId || nodeId); });
             }
             while (!reuseAll) {
               const node = schedNodes.find(n => n.id === nodeId);
@@ -483,12 +482,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             let priorState: EntryState | undefined;
             let priorTarget = '';
             try {
-              const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT state, target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx));
+              const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT state, target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) ?? null);
               if (lr?.state) priorState = lr.state as EntryState;
               if (lr?.target) priorTarget = String(lr.target);
             } catch {}
             let isRetranslation = priorState === 'needs_retranslate' || priorState === 'retranslated';
-            if (!isRetranslation) { try { const v = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, b.idx); if (v) isRetranslation = true; } catch {} }
+            if (!isRetranslation && hadVersionBefore.has(b.idx)) isRetranslation = true;
             let hasHistoryVersions = isRetranslation;
             
             // 术语门禁（含保留原文/固定译文）对重译结果同样生效：不通过则标记需重译
@@ -579,7 +578,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 确定要保存的 target
             let targetToSave = rr.text;
             if (!rr.ok) {
-              try { const old = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx)); if (old?.target) targetToSave = String(old.target); } catch {}
+              try { const old = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) ?? null); if (old?.target) targetToSave = String(old.target); } catch {}
             }
             
             // 处理特殊状态的 target
@@ -594,10 +593,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 写入 ledger
             appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: sourceText, target: targetToSave, origin: reuseHit ? 'reused' : 'free', nodeId: itemNodeId, attempts: 1, error: rr.ok ? ((resolved.state === 'gate_failed' || pendingSelection) ? gateFailNames.join(',') : (rr.error ?? '')) : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) }, undefined, sourceText)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, state: resolved.state, stateReason: resolved.stateReason });
             
-            // t13 F2/t8g：仅采纳态（translated）写版本行，且与最新版本 target 相同不重复入册（全部引擎版本已在尝试期入册，此处兜底最终采纳版）
-            if (rr.ok && (rr.text ?? '').trim().length > 0 && resolved.state === 'translated') {
+            // t13 F2/t8g：采纳态（translated）与待选择（pendingSelection）写版本行，且与最新版本 target 相同不重复入册
+            // （全部引擎版本已在尝试期入册，此处兜底最终版；待选择时 rr.text 为候选译文以未选中入册，供重译页选择）
+            if (rr.ok && (rr.text ?? '').trim().length > 0 && (resolved.state === 'translated' || pendingSelection)) {
               try {
-                const latestVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
+                const latestVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) ?? null);
                 if (!latestVer) {
                   // 无任何版本行但重译前保留旧译文（priorTarget）：先把旧译文留痕为 v1，再插入新版本，
                   // 否则重译完成后版本列表只剩新译文 1 条，看不到重译前版本。
@@ -615,7 +615,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             if (resolved.state === 'kept_original') {
               try {
                 storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
-                const latestVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
+                const latestVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) ?? null);
                 if (!latestVer && priorTarget && priorTarget !== sourceText) {
                 storage.db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, b.idx, priorTarget, itemNodeId, 0, Date.now() - 1000);
                 }
@@ -638,7 +638,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 版本自动采纳：重译采纳（translated）时自动选中新版本；待选择不选中
             if (isRetranslation && resolved.state === 'translated') {
               try {
-                const newVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx));
+                const newVer = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, b.idx) ?? null);
                 if (newVer) {
                   storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx);
                   storage.db.prepare('UPDATE entry_versions SET selected=1 WHERE id=?').run(Number(newVer.id));
@@ -739,10 +739,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             try {
               const hasVer = storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, firstRow.idx ?? 0);
               if (hasVer) {
-                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, firstRow.idx ?? 0));
+                const vr = EntryVersionRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(id, firstRow.idx ?? 0) ?? null);
                 avoidNodeId = vr?.node_id ?? null;
               } else {
-                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, state FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx ?? 0));
+                const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, state FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx ?? 0) ?? null);
                 if (lr?.state === 'needs_retranslate') avoidNodeId = lr?.node_id ?? null;
               }
             } catch {}
@@ -923,7 +923,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const stat = await fsPromises.stat(`data/output/${id}.json`);
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
-            const taskRow = TaskRowSchema.partial().nullable().parse(storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id));
+            const taskRow = TaskRowSchema.partial().nullable().parse(storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) ?? null);
             storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
               .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
           } catch {}

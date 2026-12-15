@@ -81,7 +81,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const targets = new Map<string, string | null>();
     for (const c of candidates) {
       let existing: string | null = null;
-      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term, c.normalizedKey)); if (row?.target) existing = String(row.target); } catch {}
+      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term, c.normalizedKey) ?? null); if (row?.target) existing = String(row.target); } catch {}
       targets.set(c.normalizedKey, existing);
     }
 // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
