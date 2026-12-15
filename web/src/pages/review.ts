@@ -126,14 +126,28 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       if (!tid) return;
       if (!confirm('将对当前任务全部条目跑一遍全量校验（手动调整到最终状态的条目除外；未过门禁的置为需重译，复检通过的需重译条目恢复已译）；同时复核释放误保留原文/门禁未过/误跳过条目？')) return;
       validateBtn.disabled = true;
+      const origLabel = validateBtn.textContent;
       try {
-        const res = await api('/ledger/validate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid }), timeoutMs: 10 * 60 * 1000 });
-        if (res && res.error) { showToast('全量校验失败：' + res.error, 'error'); }
+        const start = await api('/ledger/validate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: tid, async: true }) });
+        let jobId = start?.jobId;
+        if (start?.error && !jobId) throw new Error(String(start.error));
+        let res = start?.summary ?? null;
+        for (let i = 0; i < 1200 && !res; i++) {
+          const job = await api('/ledger/validate-all/' + encodeURIComponent(String(jobId)));
+          if (job?.error && !job?.status) throw new Error(String(job.error));
+          if (job?.status === 'done') { res = job.summary; break; }
+          if (job?.status === 'failed') throw new Error(String(job?.error || '校验失败'));
+          const pct = job?.total ? Math.min(99, Math.floor(((job.processed ?? 0) / job.total) * 100)) : 0;
+          validateBtn.textContent = '全量校验中 ' + (job?.processed ?? 0) + '/' + (job?.total ?? '?') + '（' + pct + '%）';
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+        if (!res) { showToast('全量校验仍在后台运行，可稍后刷新查看结果', 'error'); }
         else {
           const br = (res && res.byReason) || {};
           showToast('校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）；复核释放保留原文 ' + ((res && res.releasedKept) ?? 0) + ' 条、门禁未过 ' + ((res && res.releasedGate) ?? 0) + ' 条、无需翻译 ' + ((res && res.releasedNoTranslation) ?? 0) + ' 条' + ((res && res.releasedToNoTranslation) ? '、转无需翻译 ' + res.releasedToNoTranslation + ' 条' : '') + ((res && res.restoredNeeds) ? '、恢复已译 ' + res.restoredNeeds + ' 条' : '') + ((res && res.resetUntranslated) ? '、空译文降待译 ' + res.resetUntranslated + ' 条' : '') + ((res && res.byCheck && Object.keys(res.byCheck).length) ? '；失败检查项：' + Object.entries(res.byCheck).map(([k, n]) => k + ' ' + n).join('、') : '') + ((res && res.byDisposition && ((res.byDisposition.toNoTranslation || 0) + (res.byDisposition.toKeptOriginal || 0)) > 0) ? '；转无需翻译 ' + (res.byDisposition.toNoTranslation || 0) + ' 条、转保留原文 ' + (res.byDisposition.toKeptOriginal || 0) + ' 条' : ''), 'ok');
         }
       } catch (e) { showToast('全量校验失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
+      finally { validateBtn.disabled = false; validateBtn.textContent = origLabel; }
       ctx.loadReview(); ctx.loadRetranslate();
     };
   }

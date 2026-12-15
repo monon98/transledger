@@ -13,6 +13,7 @@ import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 import { validateAllEntries } from '../../../application/quality/validate-all.js';
 import { childLogger } from '../../../infrastructure/logging/logger.js';
+import { randomUUID } from 'node:crypto';
 
 const log = childLogger('daemon');
 
@@ -83,21 +84,53 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
-  // 全量校验为长时同步密集工作：进程内单飞执行（并发两个大任务校验会叠加阻塞事件循环），第二个请求直接拒绝
-  let validateAllRunning = false;
-  app.post('/ledger/validate-all', { schema: { body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
-    const body = (req.body ?? null) as { taskId?: unknown } | null;
+  // 全量校验为长时同步密集工作：进程内单飞执行（并发两个大任务校验会叠加阻塞事件循环），第二个请求直接拒绝；
+  // async=true 时改为后台任务：立即返回 jobId，前端轮询 GET /ledger/validate-all/:jobId 获取进度与结果（默认同步路径保持旧调用方兼容）
+  interface ValidateJob { id: string; taskId: string; status: 'running' | 'done' | 'failed'; startedAt: number; finishedAt: number; processed: number; total: number; summary: Record<string, unknown> | null; error?: string }
+  const validateJobs = new Map<string, ValidateJob>();
+  let runningValidateJob: ValidateJob | null = null;
+  const pruneValidateJobs = (): void => { const finished = [...validateJobs.values()].filter((j) => j.status !== 'running').sort((a, b) => a.startedAt - b.startedAt); while (finished.length > 20) { const j = finished.shift(); if (j) validateJobs.delete(j.id); } };
+  const validateSummaryPayload = (s: Awaited<ReturnType<typeof validateAllEntries>>): Record<string, unknown> => ({ ok: true, taskId: s.taskId, total: s.total, checked: s.checked, passed: s.passed, needsRetranslate: s.needsRetranslate, byReason: s.byReason, byCheck: s.byCheck, byDisposition: s.byDisposition, releasedKept: s.releasedKept, releasedGate: s.releasedGate, releasedNoTranslation: s.releasedNoTranslation, releasedToNoTranslation: s.releasedToNoTranslation, restoredNeeds: s.restoredNeeds, resetUntranslated: s.resetUntranslated, skipped: s.skipped });
+  const runValidateJob = (job: ValidateJob): void => {
+    void (async () => {
+      try {
+        const summary = await validateAllEntries({ db: storage.db, taskId: job.taskId, log, onProgress: (done, total) => { job.processed = done; job.total = total; } });
+        job.status = 'done'; job.summary = validateSummaryPayload(summary); job.processed = summary.total;
+      } catch (e) { job.status = 'failed'; job.error = e instanceof Error ? e.message : String(e); }
+      finally { job.finishedAt = Date.now(); if (runningValidateJob === job) runningValidateJob = null; pruneValidateJobs(); }
+    })();
+  };
+  const jobView = (j: ValidateJob) => ({ jobId: j.id, taskId: j.taskId, status: j.status, processed: j.processed, total: j.total, startedAt: j.startedAt, finishedAt: j.finishedAt || undefined, summary: j.summary, error: j.error });
+  app.get('/ledger/validate-all/current', async () => {
+    const j = runningValidateJob ?? [...validateJobs.values()].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
+    return j ? jobView(j) : { status: 'idle' };
+  });
+  app.get('/ledger/validate-all/:jobId', async (req: import('fastify').FastifyRequest<{ Params: { jobId: string } }>) => {
+    const j = validateJobs.get(String(req.params?.jobId ?? ''));
+    if (!j) return { error: 'job not found' };
+    return jobView(j);
+  });
+  app.post('/ledger/validate-all', { schema: { body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' }, async: { type: 'boolean' } }, additionalProperties: false } } }, async (req: import('fastify').FastifyRequest<{ Body: { taskId?: unknown; async?: unknown } }>, reply: import('fastify').FastifyReply) => {
+    const body = (req.body ?? null) as { taskId?: unknown; async?: unknown } | null;
     const taskId = body?.taskId !== undefined ? String(body.taskId) : '';
     if (!taskId) return { error: 'taskId required' };
-    if (validateAllRunning) return { error: '全量校验正在运行，请等待完成后再试' };
-    validateAllRunning = true;
+    if (runningValidateJob) return { error: '全量校验正在运行，请等待完成后再试', jobId: runningValidateJob.id, status: 'running' };
+    const wantAsync = body?.async === true;
+    const job: ValidateJob = { id: randomUUID(), taskId, status: 'running', startedAt: Date.now(), finishedAt: 0, processed: 0, total: 0, summary: null };
+    runningValidateJob = job;
+    if (wantAsync) {
+      validateJobs.set(job.id, job);
+      try { job.total = countLedgerByTask(storage.db, taskId); } catch {}
+      runValidateJob(job);
+      return reply.code(202).send({ ok: true, jobId: job.id, taskId, status: 'running', total: job.total });
+    }
     try {
       const summary = await validateAllEntries({ db: storage.db, taskId, log });
-      return { ok: true, taskId: summary.taskId, total: summary.total, checked: summary.checked, passed: summary.passed, needsRetranslate: summary.needsRetranslate, byReason: summary.byReason, byCheck: summary.byCheck, byDisposition: summary.byDisposition, releasedKept: summary.releasedKept, releasedGate: summary.releasedGate, releasedNoTranslation: summary.releasedNoTranslation, releasedToNoTranslation: summary.releasedToNoTranslation, restoredNeeds: summary.restoredNeeds, resetUntranslated: summary.resetUntranslated, skipped: summary.skipped };
+      return validateSummaryPayload(summary);
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
     } finally {
-      validateAllRunning = false;
+      if (runningValidateJob === job) runningValidateJob = null;
     }
   });
 

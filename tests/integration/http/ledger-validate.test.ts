@@ -232,4 +232,25 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(paged.total).toBe(50001);
     expect(paged.rows).toHaveLength(2);
   });
+
+  it('validate-all async job runs in background and reports progress/result', async () => {
+    const start = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T', async: true } });
+    expect(start.statusCode).toBe(202);
+    const started = JSON.parse(start.payload);
+    expect(typeof started.jobId).toBe('string');
+    expect(started.status).toBe('running');
+    let job: { status?: string; summary?: { checked?: number; total?: number }; processed?: number; total?: number } = {};
+    for (let i = 0; i < 200; i++) {
+      job = JSON.parse((await app.inject({ method: 'GET', url: '/ledger/validate-all/' + started.jobId })).payload);
+      if (job.status === 'done' || job.status === 'failed') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(job.status).toBe('done');
+    expect(job.summary?.total).toBe(7);
+    expect(typeof job.summary?.checked).toBe('number');
+    const missing = JSON.parse((await app.inject({ method: 'GET', url: '/ledger/validate-all/nope' })).payload);
+    expect(missing.error).toContain('job not found');
+    const current = JSON.parse((await app.inject({ method: 'GET', url: '/ledger/validate-all/current' })).payload);
+    expect(current.jobId).toBe(started.jobId);
+  });
 });

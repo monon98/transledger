@@ -1,6 +1,6 @@
 import { state, pageSizeFor } from '../state';
 import { api } from '../api';
-import { esc, reviewStatusOf, reviewStatusZh } from '../utils';
+import { esc, reviewStatusOf, reviewStatusZh, diffTokens } from '../utils';
 import { showToast, pager } from '../ui';
 
 export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
@@ -55,24 +55,15 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
     const versionsHtml = (Array.isArray(e.versions) ? (e.versions as Record<string, unknown>[]) : []).map((v: Record<string, unknown>, i: number) => {
       const full = String(v.target || '-');
       const label = esc(full.length > 120 ? full.slice(0, 120) + '…' : full);
-      return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span> <button class="small-btn" data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">${v.selected ? '已选' : '选择'}</button></div>`;
+      return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span> <button class="small-btn" data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">${v.selected ? '已选' : '选择'}</button> <button class="small-btn" data-action="compare-version" data-version="${esc(v.id)}" data-idx="${esc(e.idx)}">对比</button></div>`;
     }).join('') || '<span class="empty-note">无历史版本</span>';
-    // diff 对比：原文 vs 重译（第一个版本 vs 最新版本）
-    const firstVer = (Array.isArray(e.versions) ? (e.versions as Record<string, unknown>[])[0] : undefined);
-    const latestVer = Array.isArray(e.versions) && e.versions.length > 1 ? (e.versions as Record<string, unknown>[])[e.versions.length - 1] : null;
-    const diffHtml = (firstVer && latestVer && firstVer.target !== latestVer.target)
-      ? `<details class="ver-diff-box"><summary class="ver-diff-summary">对比 v1 vs v${Array.isArray(e.versions) ? e.versions.length : 0}</summary>
-         <div class="ver-diff">
-           <div class="ver-diff-old">${esc(firstVer.target || '-')}</div>
-           <div class="ver-diff-new">${esc(latestVer.target || '-')}</div>
-         </div></details>` : '';
     const st = reviewStatusOf(e);
     const statusLabel = reviewStatusZh(st);
-    tr.innerHTML = `<td>${esc(tid)}</td><td>${esc(e.idx)}</td><td class="cell-wrap-md">${esc(e.source || '-')}</td><td class="cell-wrap-md">${esc(e.currentTarget || '-')} <span class="note-faint">(${esc(statusLabel)})</span></td><td class="cell-versions">${versionsHtml}${diffHtml}</td>
+    tr.innerHTML = `<td>${esc(tid)}</td><td>${esc(e.idx)}</td><td class="cell-wrap-md">${esc(e.source || '-')}</td><td class="cell-wrap-md">${esc(e.currentTarget || '-')} <span class="note-faint">(${esc(statusLabel)})</span></td><td class="cell-versions">${versionsHtml}<div class="ver-compare" hidden></div></td>
       <td>
         <button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">需重译</button>
         <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">保持原文</button>
-        <span class="note-faint" title="选择后将该版本设为当前译文，其他版本保留">选择即应用</span>
+        <span class="note-faint" title="选择后将该版本设为当前译文并删除其他版本">选择即应用</span>
       </td>`;
     tbody.appendChild(tr);
   });
@@ -88,6 +79,24 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       } catch { showToast('选择失败', 'error'); }
       ctx.loadRetranslate(t);
       ctx.loadReview();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=compare-version]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tr = btn.closest('tr');
+      const box = tr?.querySelector('.ver-compare') as HTMLElement | null;
+      if (!box) return;
+      if (!box.hidden) { box.hidden = true; box.innerHTML = ''; return; }
+      const idx = Number(btn.dataset.idx);
+      const entry = entries.find((x: Record<string, unknown>) => Number(x.idx) === idx);
+      const ver = (Array.isArray(entry?.versions) ? (entry.versions as Record<string, unknown>[]) : []).find((v) => String(v.id) === String(btn.dataset.version));
+      if (!entry || !ver) return;
+      const cur = String(entry.currentTarget ?? '');
+      const tgt = String(ver.target ?? '');
+      const parts = diffTokens(cur, tgt);
+      const side = (want: 'del' | 'ins'): string => parts.filter((p) => p.type === 'eq' || p.type === want).map((p) => p.type === 'eq' ? esc(p.text) : '<span class="' + (want === 'del' ? 'diff-del' : 'diff-ins') + '">' + esc(p.text) + '</span>').join('');
+      box.innerHTML = '<div class="ver-compare-cols"><div class="ver-compare-col"><div class="ver-compare-title">当前译文</div>' + (side('del') || esc(cur || '-')) + '</div><div class="ver-compare-col"><div class="ver-compare-title">' + esc(String(ver.node_id ?? ver.nodeId ?? '版本')) + '</div>' + (side('ins') || esc(tgt || '-')) + '</div></div>';
+      box.hidden = false;
     });
   });
   tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach((btn) => {

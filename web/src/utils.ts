@@ -100,4 +100,35 @@ function statusBadge(status: unknown, text: unknown) {
   return '<span class="status-badge status-' + esc(s) + '">' + esc(label) + '</span>';
 }
 
-export { esc, formatBytes, epStatus, todayStr, statusZh, importStageZh, failureTypeZh, reviewStatusOf, reviewStatusZh, statusBadge };
+interface DiffPart { type: 'eq' | 'del' | 'ins'; text: string }
+
+/** 词元级 LCS 差异：英文词/空白成元、CJK 与符号逐字成元；超大文本退化整串替换。 */
+function diffTokens(aText: string, bText: string): DiffPart[] {
+  const tok = (t: string): string[] => t.match(/[A-Za-z0-9_]+|\s+|./gs) ?? [];
+  const a = tok(aText);
+  const b = tok(bText);
+  if (a.length * b.length > 250000) {
+    const parts: DiffPart[] = [];
+    if (aText) parts.push({ type: 'del', text: aText });
+    if (bText) parts.push({ type: 'ins', text: bText });
+    return parts;
+  }
+  const n = a.length;
+  const m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const parts: DiffPart[] = [];
+  const push = (type: DiffPart['type'], text: string): void => { const last = parts[parts.length - 1]; if (last && last.type === type) last.text += text; else parts.push({ type, text }); };
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { push('eq', a[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { push('del', a[i]); i++; }
+    else { push('ins', b[j]); j++; }
+  }
+  while (i < n) { push('del', a[i]); i++; }
+  while (j < m) { push('ins', b[j]); j++; }
+  return parts;
+}
+
+export { esc, formatBytes, epStatus, todayStr, statusZh, importStageZh, failureTypeZh, reviewStatusOf, reviewStatusZh, statusBadge, diffTokens };
