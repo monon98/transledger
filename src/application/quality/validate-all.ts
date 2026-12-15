@@ -113,6 +113,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
       for (const row of pageRows) {
         processed++;
         if (processed % 10000 === 0) log?.debug({ taskId, processed, total, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
+        // 每 100 行让出事件循环：逐行门禁为同步 CPU 工作，大任务整页连跑会把 HTTP 卡 1s+（2026-12-15 实测全量校验期间界面无反应）
+        if (processed % 100 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
         const idx = Number(row.idx);
         const state = String(row.state ?? '');
         if (!Number.isFinite(idx)) { skipped++; continue; }

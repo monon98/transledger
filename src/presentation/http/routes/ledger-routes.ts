@@ -83,15 +83,21 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
+  // 全量校验为长时同步密集工作：进程内单飞执行（并发两个大任务校验会叠加阻塞事件循环），第二个请求直接拒绝
+  let validateAllRunning = false;
   app.post('/ledger/validate-all', { schema: { body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as { taskId?: unknown } | null;
     const taskId = body?.taskId !== undefined ? String(body.taskId) : '';
     if (!taskId) return { error: 'taskId required' };
+    if (validateAllRunning) return { error: '全量校验正在运行，请等待完成后再试' };
+    validateAllRunning = true;
     try {
       const summary = await validateAllEntries({ db: storage.db, taskId, log });
       return { ok: true, taskId: summary.taskId, total: summary.total, checked: summary.checked, passed: summary.passed, needsRetranslate: summary.needsRetranslate, byReason: summary.byReason, byCheck: summary.byCheck, byDisposition: summary.byDisposition, releasedKept: summary.releasedKept, releasedGate: summary.releasedGate, releasedNoTranslation: summary.releasedNoTranslation, releasedToNoTranslation: summary.releasedToNoTranslation, restoredNeeds: summary.restoredNeeds, resetUntranslated: summary.resetUntranslated, skipped: summary.skipped };
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      validateAllRunning = false;
     }
   });
 
