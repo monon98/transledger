@@ -38,7 +38,7 @@ export class GoogleInternalNode implements TranslationNode {
         },
         body: payload,
       }, req.proxy);
-      if (!res.ok) return { text: '', ok: false, error: `HTTP ${res.status}` };
+      if (!res.ok) return { text: '', ok: false, error: `HTTP ${res.status}`, status: res.status };
       const rawData = await res.json();
       const data: unknown = GoogleInternalTranslateResponseSchema.parse(rawData);
       // 尝试多种响应结构提取译文

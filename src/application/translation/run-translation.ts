@@ -341,7 +341,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                     }
                   }
                   const allFailed = results.every(x => !x.ok);
-                  failureType = classifyTranslationFailure({ ok: r.ok, text: r.text ?? '', ...(r.error ? { error: r.error } : {}) }, undefined, combinedText);
+                  failureType = classifyTranslationFailure({ ok: r.ok, text: r.text ?? '', ...(r.error ? { error: r.error } : {}) }, r.status, combinedText);
                   finalFailureType = failureType;
                   lastError = r.error ?? null;
                   if (r.ok && !allFailed) {
@@ -367,14 +367,14 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 } else {
                   let allFailed = true;
                   results = [];
-                  let firstFail: { ok: boolean; text: string; error?: string | undefined; source?: string | undefined } | undefined;
+                  let firstFail: { ok: boolean; text: string; error?: string | undefined; source?: string | undefined; status?: number | undefined } | undefined;
                   for (const b of batch) {
                     const _t2 = Date.now(); const r = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg }); recordNodeTiming(id, nodeId, Date.now() - _t2, r.ok);
                     results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
                     if (r.ok) allFailed = false;
-                    if (!r.ok && !firstFail) firstFail = { ok: r.ok, text: r.text ?? '', error: r.error, source: b.text };
+                    if (!r.ok && !firstFail) firstFail = { ok: r.ok, text: r.text ?? '', error: r.error, source: b.text, status: r.status };
                   }
-                  failureType = firstFail ? classifyTranslationFailure({ ok: false, text: firstFail.text ?? '', ...(firstFail.error ? { error: firstFail.error } : {}) }, undefined, firstFail.source) : 'unknown';
+                  failureType = firstFail ? classifyTranslationFailure({ ok: false, text: firstFail.text ?? '', ...(firstFail.error ? { error: firstFail.error } : {}) }, firstFail.status, firstFail.source) : 'unknown';
                   finalFailureType = failureType;
                   lastError = firstFail?.error ?? null;
                   if (!allFailed) {
@@ -625,7 +625,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               } catch {}
             }
           }
-          try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','needs_retranslate') AND target IS NOT NULL AND target != ''").get(id) as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
+          try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','no_translation','kept_original') AND target IS NOT NULL AND target != ''").get(id) as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
           // 结算层结果信号（供并发爬坡）：entrySuccess = 至少一个节点成功且至少一条结构通过；整批全失败为 false
           return { ok: entrySuccess };
         };
@@ -725,6 +725,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const batchProxyArg = pickedProxy ? { host: pickedProxy.host, port: pickedProxy.port, protocol: pickedProxy.protocol } : null;
           const batchUsedProxy = pickedProxy ? `${pickedProxy.protocol ?? 'http'}://${pickedProxy.host}:${pickedProxy.port}` : null;
           let nodeId = firstRow.preferred_node || '';
+          if (nodeId && sched.isNodeAtCap(nodeId)) {
+            // 偏好节点已达 max_concurrent：改选未达上限节点（软上限，无替代时仍用偏好节点）
+            const alt = sched.pickNode(firstItem, new Set<string>(), avoidNodeId ?? undefined, batchUsedProxy);
+            if (alt) nodeId = alt.id;
+          }
           if (!nodeId) {
             const picked = sched.pickNode(firstItem, new Set<string>(), avoidNodeId ?? undefined, batchUsedProxy);
             if (!picked) return [];
@@ -733,7 +738,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const node = schedNodes.find(n => n.id === nodeId);
           const maxChars = node?.maxChars ?? 5000;
           const target = Math.floor(maxChars * TARGET_RATIO);
-          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[] = [];
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; proxyId?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[] = [];
           // §4.1 发送预处理（send-text 一处）：字面 \# → 真实换行；原文存 sourceText
           // §4.2 预检只检候选批：先按发送后文本字符预算（含每界 6 字符分隔符）与 cap 30 算候选，
           // 候选内任一条含字面 #### 则该批改单发第一条（不拼 ####，避免假边界/吞后文）
@@ -767,13 +772,24 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           }
           const claimOne = (c: (typeof candidates)[number]) => {
             storage.db.prepare("UPDATE queue SET status='claimed' WHERE task_id=? AND idx=?").run(id, c.r.idx ?? 0);
-            batch.push({ idx: c.r.idx ?? 0, sourceHash: c.r.source_hash ?? '', preferredNode: c.r.preferred_node ?? nodeId, avoidNode: c.r.avoid_node ?? null, text: c.sendT, sourceText: c.text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy, hadHashEscape: entryHasHashEscape(c.text), protectedTags: c.protectedTags, termPlaceholders: c.termPlaceholders });
+            batch.push({ idx: c.r.idx ?? 0, sourceHash: c.r.source_hash ?? '', preferredNode: nodeId, avoidNode: c.r.avoid_node ?? null, text: c.sendT, sourceText: c.text, proxyArg: batchProxyArg, usedProxy: batchUsedProxy, proxyId: pickedProxy?.id ?? null, hadHashEscape: entryHasHashEscape(c.text), protectedTags: c.protectedTags, termPlaceholders: c.termPlaceholders });
           };
           const firstCand = candidates[0];
           if (firstCand && candidates.some((c) => c.text.includes('####'))) claimOne(firstCand);
           else for (const c of candidates) claimOne(c);
           inFlightBatches++;
+          // 节点在飞登记（max_concurrent 软门控）+ 代理端点在飞登记（pick 优先未达上限者）
+          sched.acquireNode(nodeId);
+          if (pickedProxy) proxyPool?.acquireEndpoint(pickedProxy.id);
           { const st = runStats.get(id); if (st) { st.inFlight++; st.byNode[nodeId] = (st.byNode[nodeId] ?? 0) + 1; } }
+          if (batch.length === 0) {
+            // 候选被过滤为空：立即释放登记，避免计数泄漏（工人按空批分支直接返回，不走 finally）
+            inFlightBatches = Math.max(0, inFlightBatches - 1);
+            sched.releaseNode(nodeId);
+            if (pickedProxy) proxyPool?.releaseEndpoint(pickedProxy.id);
+            { const st = runStats.get(id); if (st) { st.inFlight = Math.max(0, st.inFlight - 1); st.byNode[nodeId] = Math.max(0, (st.byNode[nodeId] ?? 1) - 1); } }
+            return batch;
+          }
           log.debug({ taskId: id, batchSize: batch.length, nodeId, proxy: batchUsedProxy, firstIdx: batch[0]?.idx, lastIdx: batch[batch.length - 1]?.idx }, 'batch claimed');
           return batch;
         };
@@ -835,6 +851,9 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               // 结算层信号：抛异常或整批全失败才折半收缩；至少一条结算成功才扩张；纯复用批（无发送）不计量
               if (rampMeasured) { if (batchFailed || !batchSettledOk) rampFailure(); else rampSuccess(); }
               const st = runStats.get(id); if (st) { st.inFlight = Math.max(0, st.inFlight - 1); st.byNode[nid] = Math.max(0, (st.byNode[nid] ?? 1) - 1); }
+              sched.releaseNode(nid);
+              const pid = String((batchFirst(batch) as { proxyId?: unknown })?.proxyId ?? '');
+              if (pid && proxyPool?.enabled) proxyPool.releaseEndpoint(pid);
             }
           }
         });

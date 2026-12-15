@@ -5,6 +5,11 @@ describe('failure classifier', () => {
   it('rate limited by 429', () => {
     expect(classifyTranslationFailure({ ok: false, text: '', error: 'boom' }, 429)).toBe('rate_limited');
   });
+  it('rate limited by HTTP 429 error text without status', () => {
+    expect(classifyTranslationFailure({ ok: false, text: '', error: 'HTTP 429' })).toBe('rate_limited');
+    // 数字串中的 429 子串不应误判（1429 不是状态码）
+    expect(classifyTranslationFailure({ ok: false, text: '', error: 'request 1429 failed' })).not.toBe('rate_limited');
+  });
   it('rate limited by message', () => {
     expect(classifyTranslationFailure({ ok: false, text: '', error: 'Too many requests' })).toBe('rate_limited');
     expect(classifyTranslationFailure({ ok: false, text: '', error: 'rate limit exceeded' })).toBe('rate_limited');

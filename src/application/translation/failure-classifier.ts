@@ -15,7 +15,7 @@ export function classifyTranslationFailure(
   const text = (resp?.text ?? '').trim();
   const sourceText = (typeof sourceOrOpts === 'string' ? sourceOrOpts : (sourceOrOpts?.sourceText ?? sourceOrOpts?.source)) ?? (resp?.sourceText ?? resp?.source) ?? '';
   // 1. rate limited
-  if (httpStatus === 429 || msg.includes('too many requests') || msg.includes('rate limit')) {
+  if (httpStatus === 429 || /\b429\b/.test(msg) || msg.includes('too many requests') || msg.includes('rate limit')) {
     return 'rate_limited';
   }
   // 2. quota exhausted

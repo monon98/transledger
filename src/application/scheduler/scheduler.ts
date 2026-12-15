@@ -15,6 +15,7 @@ export class Scheduler {
   private cooldowns = new Map<string, number>(); // nodeId -> until timestamp
   private pairCooldowns = new Map<string, number>(); // proxyKey::nodeId -> until timestamp（组合限流冷却）
   private failureCounts = new Map<string, number>();
+  private inFlightCounts = new Map<string, number>(); // nodeId -> 在飞批次数（认领登记、结算后释放）
   private rrCounter = 0; // 轮询计数：按优先级排序后的可用节点轮流选，避免最高优先级节点独占
 
   constructor(private config: SchedulerConfig) {}
@@ -39,6 +40,29 @@ export class Scheduler {
     return until !== undefined && Date.now() < until;
   }
 
+  /** 节点在飞批次数（认领时登记、结算后释放）。 */
+  nodeInFlight(nodeId: string): number { return this.inFlightCounts.get(nodeId) ?? 0; }
+
+  /** 节点并发上限：maxConcurrent>0 时生效，未配置/0 表示不限。 */
+  nodeLimit(nodeId: string): number {
+    const n = this.nodes.find((x) => x.id === nodeId);
+    const lim = n?.maxConcurrent ?? 0;
+    return lim > 0 ? lim : Number.POSITIVE_INFINITY;
+  }
+
+  /** 节点在飞数是否已达其 max_concurrent 上限。 */
+  isNodeAtCap(nodeId: string): boolean { return this.nodeInFlight(nodeId) >= this.nodeLimit(nodeId); }
+
+  /** 认领批次时登记在飞。 */
+  acquireNode(nodeId: string): void { if (nodeId) this.inFlightCounts.set(nodeId, this.nodeInFlight(nodeId) + 1); }
+
+  /** 批次结束后释放（计数不为负）。 */
+  releaseNode(nodeId: string): void {
+    if (!nodeId) return;
+    const c = this.nodeInFlight(nodeId) - 1;
+    if (c <= 0) this.inFlightCounts.delete(nodeId); else this.inFlightCounts.set(nodeId, c);
+  }
+
   /** 节点排序：批处理优先、大 maxChars 优先、低失败率优先。 */
   private sortNodes(nodes: SchedulableNode[]): SchedulableNode[] {
     return [...nodes].sort((a, b) => {
@@ -60,6 +84,9 @@ export class Scheduler {
       if (proxyKey !== undefined && this.isPairCoolingDown(proxyKey, n.id)) return false; // 组合冷却只挡该代理下的该节点
       return true;
     });
+    // 并发上限软门控：达 max_concurrent 的节点先退出候选；全部达上限时保留全集防饿死
+    const underCap = elig.filter((n) => !this.isNodeAtCap(n.id));
+    if (underCap.length > 0) elig = underCap;
     if (avoidNodeId) {
       const without = elig.filter(n => n.id !== avoidNodeId);
       if (without.length > 0) elig = without;

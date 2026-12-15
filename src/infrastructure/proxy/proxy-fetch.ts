@@ -19,6 +19,18 @@ interface ProxyRequestInit extends RequestInit {
   agent?: import('http').Agent | import('https').Agent;
 }
 
+// 按代理 URL 复用 Agent（避免每请求新建连接池）；代理数有限，超 64 时整表清理防泄漏
+const agentCache = new Map<string, import('http').Agent | import('https').Agent>();
+function getProxyAgent(protocol: string, proxyUrl: string): import('http').Agent | import('https').Agent {
+  let a = agentCache.get(proxyUrl);
+  if (!a) {
+    a = protocol === 'socks5' ? new SocksProxyAgent(proxyUrl) : new HttpsProxyAgent(proxyUrl);
+    if (agentCache.size > 64) agentCache.clear();
+    agentCache.set(proxyUrl, a);
+  }
+  return a;
+}
+
 // 复用数据库连接，避免每次请求重新打开/关闭 SQLite（热路径性能）
 let cachedProxyDb: DatabaseSync | null = null;
 let cachedProxyDbPath: string | null = null;
@@ -143,9 +155,7 @@ function urlHost(input: string | URL | Request): string {
 export async function proxyFetch(input: string | URL | Request, init?: RequestInit, proxy?: { host: string; port: number; protocol: 'http' | 'socks5' }): Promise<Response> {
   if (proxy) {
     const proxyUrl = `${proxy.protocol}://${proxy.host}:${proxy.port}`;
-    const agent = proxy.protocol === 'socks5'
-      ? new SocksProxyAgent(proxyUrl)
-      : new HttpsProxyAgent(proxyUrl);
+    const agent = getProxyAgent(proxy.protocol, proxyUrl);
     const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
     await acquireIpToken(`${proxy.host}:${proxy.port}`);
     const proxyInit: ProxyRequestInit = { ...init, agent };
@@ -163,9 +173,7 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
     return fetch(input as string, init);
   }
   const proxyUrl = `${ep.protocol}://${ep.host}:${ep.port}`;
-  const agent = ep.protocol === 'socks5'
-    ? new SocksProxyAgent(proxyUrl)
-    : new HttpsProxyAgent(proxyUrl);
+  const agent = getProxyAgent(ep.protocol, proxyUrl);
   const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
   await acquireIpToken(ep.id);
   const proxyInit: ProxyRequestInit = { ...init, agent };

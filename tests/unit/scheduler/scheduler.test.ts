@@ -81,6 +81,38 @@ describe('scheduler', () => {
     expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' }, new Set(), undefined, 'http://p1:8080')?.id).toBe('a');
   });
 
+  it('maxConcurrent excludes capped node while alternatives exist, releases restore eligibility', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    s.setNodes([
+      { id: 'a', priority: 30, batch: true, maxChars: 200, adult: false, enabled: true, failureRate: 0, maxConcurrent: 1 },
+      { id: 'b', priority: 20, batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 },
+    ]);
+    // 未达上限时高优先级 a 优先
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' })?.id).toBe('a');
+    s.acquireNode('a');
+    expect(s.isNodeAtCap('a')).toBe(true);
+    expect(s.nodeInFlight('a')).toBe(1);
+    expect(s.pickNode({ idx: 0, kind: 'plain', text: 'hi' })?.id).toBe('b');
+    s.releaseNode('a');
+    expect(s.isNodeAtCap('a')).toBe(false);
+    expect(s.nodeInFlight('a')).toBe(0);
+    // 释放不为负
+    s.releaseNode('a');
+    expect(s.nodeInFlight('a')).toBe(0);
+  });
+
+  it('maxConcurrent soft fallback: all nodes capped still picks (no starvation)', () => {
+    const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+    s.setNodes([
+      { id: 'a', priority: 30, batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0, maxConcurrent: 1 },
+      { id: 'b', priority: 20, batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0, maxConcurrent: 1 },
+    ]);
+    s.acquireNode('a');
+    s.acquireNode('b');
+    const picked = s.pickNode({ idx: 0, kind: 'plain', text: 'hi' });
+    expect(picked?.id).toBe('a');
+  });
+
   it('pair failure defaults to pairCooldownMs=60000 and direct (null proxy) key works', () => {
     const s = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
     s.setNodes([{ id: 'a', batch: true, maxChars: 100, adult: false, enabled: true, failureRate: 0 }]);

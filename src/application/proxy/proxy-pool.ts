@@ -64,6 +64,9 @@ export interface ProxyPool {
   refreshSubscription(url: string): Promise<number>;
   healthCheck(): Promise<void>;
   pick(): ProxyEndpoint | undefined;
+  acquireEndpoint(id: string): boolean;
+  releaseEndpoint(id: string): void;
+  endpointInFlight(id: string): number;
   deleteEndpoint(id: string): void;
   setActive(id: string, active: boolean): boolean;
   activeCount(): number;
@@ -82,6 +85,7 @@ export function createProxyPool(
   const endpoints: ProxyEndpoint[] = [];
   const subscriptions: ProxySubscription[] = [];
   let rrIndex = 0;
+  const inFlightByEndpoint = new Map<string, number>(); // endpointId -> 在飞请求数（pick 时优先未达上限者）
   let pickStrategy = 'latency_rr';
   let _maxParallel = Math.max(1, maxParallel);
   let _maxActive = Math.max(1, maxActive);
@@ -432,12 +436,25 @@ export function createProxyPool(
       let candidates = endpoints.filter(e => e.healthy && e.active);
       if (candidates.length === 0) candidates = endpoints.filter(e => e.healthy);
       if (candidates.length === 0) return undefined;
+      // 在飞上限软门控：优先未达 maxParallel 的端点，全部达上限时回退全集（不饿死）
+      const underCap = candidates.filter(e => (inFlightByEndpoint.get(e.id) ?? 0) < _maxParallel);
+      if (underCap.length > 0) candidates = underCap;
       if (pickStrategy === 'fastest') { candidates.sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency)); return candidates[0]; }
       if (pickStrategy !== 'round_robin') candidates.sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency));
       const ep = candidates[rrIndex % candidates.length]!;
       rrIndex++;
       return ep;
     },
+    acquireEndpoint(id: string): boolean {
+      const cur = inFlightByEndpoint.get(id) ?? 0;
+      inFlightByEndpoint.set(id, cur + 1);
+      return cur < _maxParallel;
+    },
+    releaseEndpoint(id: string): void {
+      const cur = (inFlightByEndpoint.get(id) ?? 0) - 1;
+      if (cur <= 0) inFlightByEndpoint.delete(id); else inFlightByEndpoint.set(id, cur);
+    },
+    endpointInFlight(id: string): number { return inFlightByEndpoint.get(id) ?? 0; },
     deleteEndpoint(id: string) {
       const idx = endpoints.findIndex(e => e.id === id);
       if (idx >= 0) endpoints.splice(idx, 1);
