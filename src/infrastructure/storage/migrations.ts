@@ -77,6 +77,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_task_idx ON ledger(task_id, idx);
 CREATE INDEX IF NOT EXISTS idx_ledger_task_hash ON ledger(task_id, source_hash);
 CREATE INDEX IF NOT EXISTS idx_queue_task_status ON queue(task_id, status);
 CREATE INDEX IF NOT EXISTS idx_ledger_task_state ON ledger(task_id, state);
+CREATE INDEX IF NOT EXISTS idx_ledger_task_state_done ON ledger(task_id, state, (target IS NOT NULL AND target != ''));
 CREATE TABLE IF NOT EXISTS glossary (
   term TEXT NOT NULL,
   kind TEXT NOT NULL,
@@ -208,6 +209,14 @@ export const MIGRATIONS: Migration[] = [
       const run = (sql: string) => { try { db.exec(sql); } catch {} };
       run("UPDATE ledger SET state='gate_failed' WHERE state='untranslatable' AND COALESCE(state_reason,'') <> 'keep_original'");
       run("UPDATE ledger SET state='kept_original' WHERE state='untranslatable'");
+    },
+  },
+  {
+    version: 4,
+    up: (db) => {
+      // v4 聚合覆盖索引：/tasks 的 GROUP BY 聚合（含译文非空 SUM）原需逐行回表判断 target，
+      // 表达式索引让聚合可全程走索引（幂等，存量库在升级时补齐）。
+      try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_task_state_done ON ledger(task_id, state, (target IS NOT NULL AND target != ''))`); } catch {}
     },
   },
 ];

@@ -125,6 +125,59 @@ export function listLedgerByTask(db: DatabaseSync, taskId: string): LedgerRow[] 
   return cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger WHERE task_id=? ORDER BY idx`, taskId);
 }
 
+export interface LedgerPageQuery {
+  taskId: string;
+  status?: string | undefined;
+  sourceKeyword?: string | undefined;
+  targetKeyword?: string | undefined;
+  sourceRegex?: RegExp | undefined;
+  targetRegex?: RegExp | undefined;
+  offset: number;
+  limit: number;
+}
+
+export interface LedgerPageResult {
+  rows: LedgerRow[];
+  total: number;
+  counts: Record<string, number>;
+}
+
+/**
+ * 台账服务端分页查询（状态/关键词下推 SQL；正则模式在 SQL 过滤结果上再做 JS 正则过滤后切片）。
+ * counts 为该任务全量按状态分组计数（不带过滤条件），供复核页汇总展示。
+ */
+export function listLedgerPage(db: DatabaseSync, q: LedgerPageQuery): LedgerPageResult {
+  const where: string[] = ['task_id=?'];
+  const params: Array<string | number> = [q.taskId];
+  if (q.status && (ENTRY_STATES as readonly string[]).includes(q.status)) {
+    where.push('state=?');
+    params.push(q.status);
+  }
+  const likeParam = (v: string): string => `%${v.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`;
+  if (!q.sourceRegex && q.sourceKeyword) {
+    where.push(`source LIKE ? ESCAPE '\\'`);
+    params.push(likeParam(q.sourceKeyword));
+  }
+  if (!q.targetRegex && q.targetKeyword) {
+    where.push(`target LIKE ? ESCAPE '\\'`);
+    params.push(likeParam(q.targetKeyword));
+  }
+  const whereSql = where.join(' AND ');
+  const counts: Record<string, number> = {};
+  for (const row of cachedAll<{ state?: unknown; c?: unknown }>(db, 'SELECT state, COUNT(*) AS c FROM ledger WHERE task_id=? GROUP BY state', q.taskId)) {
+    counts[String(row.state ?? '')] = typeof row.c === 'number' ? row.c : Number(row.c ?? 0) || 0;
+  }
+  if (q.sourceRegex || q.targetRegex) {
+    let rows = cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger WHERE ${whereSql} ORDER BY idx`, ...params);
+    if (q.sourceRegex) rows = rows.filter((r) => q.sourceRegex!.test(String(r.source ?? '')));
+    if (q.targetRegex) rows = rows.filter((r) => q.targetRegex!.test(String(r.target ?? '')));
+    return { rows: rows.slice(q.offset, q.offset + q.limit), total: rows.length, counts };
+  }
+  const total = countOf(db, `SELECT COUNT(*) AS c FROM ledger WHERE ${whereSql}`, ...params);
+  const rows = cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger WHERE ${whereSql} ORDER BY idx LIMIT ? OFFSET ?`, ...params, q.limit, q.offset);
+  return { rows, total, counts };
+}
+
 export function listLedgerRecent(db: DatabaseSync, limit: number): LedgerRow[] {
   return cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger ORDER BY task_id, idx LIMIT ?`, limit);
 }

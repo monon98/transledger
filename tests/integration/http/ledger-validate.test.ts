@@ -192,4 +192,44 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(String(byIdx.get(3)?.error ?? '')).toContain('english-residue');
     expect(byIdx.get(4)?.state).toBe('translated');
   });
+
+  it('GET /ledger paged applies status/keyword/regex filters server-side with counts', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    ins.run('TP', 1, '', 'Alpha mana', '阿尔法魔力', 'free', 'translated', now);
+    ins.run('TP', 2, '', 'Beta Gamma', 'Beta残留', 'free', 'needs_retranslate', now);
+    ins.run('TP', 3, '', 'alpha beta', '阿尔法贝塔', 'free', 'translated', now);
+
+    const page1 = JSON.parse((await app.inject({ method: 'GET', url: '/ledger?taskId=TP&paged=1&page=1&pageSize=2' })).payload);
+    expect(page1.total).toBe(3);
+    expect(page1.rows.map((r: { idx: number }) => r.idx)).toEqual([1, 2]);
+    expect(page1.counts).toMatchObject({ translated: 2, needs_retranslate: 1 });
+
+    const byStatus = JSON.parse((await app.inject({ method: 'GET', url: '/ledger?taskId=TP&paged=1&status=needs_retranslate' })).payload);
+    expect(byStatus.total).toBe(1);
+    expect(byStatus.rows.map((r: { idx: number }) => r.idx)).toEqual([2]);
+
+    const kw = JSON.parse((await app.inject({ method: 'GET', url: '/ledger?taskId=TP&paged=1&sourceKeyword=alpha&targetKeyword=' + encodeURIComponent('贝塔') })).payload);
+    expect(kw.rows.map((r: { idx: number }) => r.idx)).toEqual([3]);
+
+    const re = JSON.parse((await app.inject({ method: 'GET', url: '/ledger?taskId=TP&paged=1&regex=1&sourceKeyword=' + encodeURIComponent('^Alpha') })).payload);
+    expect(re.rows.map((r: { idx: number }) => r.idx)).toEqual([1]);
+
+    const bad = await app.inject({ method: 'GET', url: '/ledger?taskId=TP&paged=1&regex=1&sourceKeyword=' + encodeURIComponent('(') });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('GET /ledger unpaged rejects oversized tasks with paged hint', async () => {
+    const db = storage.db;
+    db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 50001) INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) SELECT 'BIGP', n, '', 's' || n, 't' || n, 'free', 'translated', 0 FROM seq`);
+    const res = await app.inject({ method: 'GET', url: '/ledger?taskId=BIGP' });
+    expect(res.statusCode).toBe(400);
+    const body = JSON.parse(res.payload);
+    expect(body.total).toBe(50001);
+    expect(String(body.error)).toContain('paged=1');
+    const paged = JSON.parse((await app.inject({ method: 'GET', url: '/ledger?taskId=BIGP&paged=1&page=1&pageSize=2' })).payload);
+    expect(paged.total).toBe(50001);
+    expect(paged.rows).toHaveLength(2);
+  });
 });

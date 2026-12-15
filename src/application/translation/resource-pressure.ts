@@ -35,6 +35,9 @@ export interface ResourcePressureOptions {
   intervalMs?: number;
   onTransition?: (snapshot: ResourceSnapshot) => void;
   onSample?: (snapshot: ResourceSnapshot) => void;
+  /** 单 tick 漂移（事件循环停滞）阈值 ms，默认 3000：超过判停滞 episode 并触发 onStall（每 episode 一次，漂移回落至一半以下重新布防）。 */
+  stallMs?: number;
+  onStall?: (snapshot: ResourceSnapshot, driftMs: number) => void;
 }
 
 const LOOP_SAMPLE_WINDOW = 50;
@@ -45,6 +48,8 @@ export class ResourcePressureMonitor {
   private readonly loopMediumMs: number;
   private readonly loopReleaseMs: number;
   private readonly intervalMs: number;
+  private readonly stallMs: number;
+  private stallActive = false;
   private loopSamples: number[] = [];
   private lastDriftMs = 0;
   private pressured = false;
@@ -59,6 +64,7 @@ export class ResourcePressureMonitor {
     this.loopMediumMs = opts.loopMediumMs ?? 50;
     this.loopReleaseMs = opts.loopReleaseMs ?? this.loopMediumMs;
     this.intervalMs = opts.intervalMs ?? 200;
+    this.stallMs = opts.stallMs ?? 3000;
     this.current = { level: 'low', pressured: false, rssMb: 0, rssPct: 0, loopP95Ms: 0, limitMb: opts.limitMb };
   }
 
@@ -134,6 +140,15 @@ export class ResourcePressureMonitor {
     if (level !== prevLevel) this.opts.onTransition?.(this.snapshot());
     if (wasPressured && !this.pressured) {
       for (const cb of this.subscribers) cb();
+    }
+    // 停滞 episode：单 tick 漂移超阈值触发一次（同步阻塞期间采样本身停摆，漂移在恢复后首样本显现）；
+    // 漂移回落至阈值一半以下重新布防，避免同一 episode 反复触发。
+    const driftMs = Math.max(0, s.loopDelayMs);
+    if (driftMs > this.stallMs && !this.stallActive) {
+      this.stallActive = true;
+      try { this.opts.onStall?.(this.snapshot(), driftMs); } catch { /* 留证失败不影响采样 */ }
+    } else if (driftMs <= this.stallMs / 2) {
+      this.stallActive = false;
     }
     this.opts.onSample?.(this.snapshot());
     return this.snapshot();

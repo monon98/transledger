@@ -5,7 +5,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent, listLedgerPage, countLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
 import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
@@ -95,10 +95,42 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     }
   });
 
-  app.get('/ledger', { schema: { querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { taskId?: string; task_id?: string } }>) => {
+  // 未分页整表拉取护栏：超阈值任务拒绝整表回传（曾单次同步阻塞事件循环约 2.3s 并触发长 GC 停滞），调用方改走 paged=1
+  const LEDGER_LEGACY_MAX_ROWS = 50000;
+  app.get('/ledger', { schema: { querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, paged: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' }, status: { type: 'string' }, sourceKeyword: { type: 'string' }, targetKeyword: { type: 'string' }, regex: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { taskId?: string; task_id?: string; paged?: string; page?: string; pageSize?: string; status?: string; sourceKeyword?: string; targetKeyword?: string; regex?: string } }>, reply: import('fastify').FastifyReply) => {
     const taskId = req.query?.taskId ?? req.query?.task_id;
     try {
-      if (taskId) return listLedgerByTask(storage.db, taskId);
+      if (req.query?.paged === '1' && taskId) {
+        const pageSize = Math.min(200, Math.max(1, Number(req.query?.pageSize ?? 50) || 50));
+        const page = Math.max(1, Number(req.query?.page ?? 1) || 1);
+        const useRegex = req.query?.regex === '1' || req.query?.regex === 'true';
+        let sourceRegex: RegExp | undefined;
+        let targetRegex: RegExp | undefined;
+        try {
+          if (useRegex && req.query?.sourceKeyword) sourceRegex = new RegExp(req.query.sourceKeyword);
+          if (useRegex && req.query?.targetKeyword) targetRegex = new RegExp(req.query.targetKeyword);
+        } catch (e) {
+          return reply.code(400).send({ error: 'invalid regex: ' + (e instanceof Error ? e.message : String(e)) });
+        }
+        const result = listLedgerPage(storage.db, {
+          taskId,
+          status: req.query?.status,
+          sourceKeyword: req.query?.sourceKeyword,
+          targetKeyword: req.query?.targetKeyword,
+          sourceRegex,
+          targetRegex,
+          offset: (page - 1) * pageSize,
+          limit: pageSize,
+        });
+        return { rows: result.rows, total: result.total, page, pageSize, counts: result.counts };
+      }
+      if (taskId) {
+        const total = countLedgerByTask(storage.db, taskId);
+        if (total > LEDGER_LEGACY_MAX_ROWS) {
+          return reply.code(400).send({ error: 'ledger too large for unpaged fetch; use paged=1', total });
+        }
+        return listLedgerByTask(storage.db, taskId);
+      }
       return listLedgerRecent(storage.db, 500);
     } catch { return []; }
   });

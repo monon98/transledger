@@ -215,7 +215,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         }
       }
       onProgress?.(processed, total);
-      await yieldToLoop?.();
+      // 默认每页让步事件循环（setImmediate）：调用方未传 yieldToLoop 时全量校验也不整段占住循环（手动接口即此路径）
+      await (yieldToLoop ? yieldToLoop() : new Promise<void>((r) => setImmediate(r)));
     }
     const durationMs = Date.now() - validateStart;
     const needsRetranslate = byReason.term + byReason.qa + byReason.term_qa;

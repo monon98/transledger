@@ -81,6 +81,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     pressurePct: env.TRANSLATE_MEM_PRESSURE_PCT,
     releasePct: env.TRANSLATE_MEM_RELEASE_PCT,
     holdPct: env.TRANSLATE_MEM_HOLD_PCT,
+    loopMediumMs: env.TRANSLATE_LOOP_MEDIUM_MS,
+    loopHighMs: env.TRANSLATE_LOOP_HIGH_MS,
     onTransition: (s) => {
       if (s.level === 'high' || s.pressured) log.warn(s, 'resource pressure transition');
       else log.debug(s, 'resource pressure transition');

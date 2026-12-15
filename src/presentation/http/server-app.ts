@@ -8,7 +8,7 @@ import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import multipart from '@fastify/multipart';
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createStorage } from '../../infrastructure/storage/storage.js';
 import { registerRoutes } from './routes.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel } from '../../infrastructure/logging/logger.js';
@@ -77,6 +77,33 @@ export async function buildServer(dbPath: string) {
   const cleanupInterval = setInterval(() => { void runCleanup(storage, broadcast, log).catch(() => {}); }, 300000);
 
   const pushInterval = startWsPush(storage, broadcast, env);
+
+  // 守护级资源监控与停滞留证：翻译运行期监控只在运行中存在，导入后/空闲期的事件循环停滞无人采样。
+  // 单 tick 漂移超停滞阈值判 episode，写 process.report（JS 栈/堆/句柄）到日志同级 reports/ 目录，每 episode 一次。
+  try {
+    const { ResourcePressureMonitor } = await import('../../application/translation/resource-pressure.js');
+    const reportDir = join(dirname(env.LOG_PATH), 'reports');
+    const watchdog = new ResourcePressureMonitor({
+      limitMb: env.TRANSLATE_MEM_LIMIT_MB,
+      pressurePct: env.TRANSLATE_MEM_PRESSURE_PCT,
+      releasePct: env.TRANSLATE_MEM_RELEASE_PCT,
+      holdPct: env.TRANSLATE_MEM_HOLD_PCT,
+      loopMediumMs: env.TRANSLATE_LOOP_MEDIUM_MS,
+      loopHighMs: env.TRANSLATE_LOOP_HIGH_MS,
+      onStall: (snap, driftMs) => {
+        let reportPath = '';
+        try {
+          mkdirSync(reportDir, { recursive: true });
+          reportPath = join(reportDir, `stall-${Date.now()}.json`);
+          if (process.report?.writeReport) process.report.writeReport(reportPath);
+          else reportPath = '';
+        } catch { reportPath = ''; }
+        try { logger.warn({ scope: 'daemon', driftMs, ...snap, ...(reportPath ? { reportPath } : {}) }, 'event loop stall detected, diagnostic report written'); } catch {}
+      },
+    });
+    watchdog.start();
+    log('stall watchdog started');
+  } catch { /* 看门狗启动失败不阻断服务 */ }
 
   app.setErrorHandler(async (err, req, reply) => {
     const status = (err as { statusCode?: number })?.statusCode ?? 500;

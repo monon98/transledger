@@ -58,6 +58,27 @@ describe('ResourcePressureMonitor', () => {
     expect(last).toMatchObject({ level: 'low', pressured: false });
   });
 
+  it('fires onStall once per stall episode and re-arms after drift recovers', () => {
+    const drifts: number[] = [];
+    let current = { rssBytes: 10 * MB, loopDelayMs: 0 };
+    const m = new ResourcePressureMonitor({
+      limitMb: 100,
+      pressurePct: 80,
+      releasePct: 65,
+      holdPct: 60,
+      stallMs: 3000,
+      sample: () => current,
+      onStall: (_s, driftMs) => { drifts.push(driftMs); },
+    });
+    const tick = (loopDelayMs: number) => { current = { rssBytes: 10 * MB, loopDelayMs }; m.sampleOnce(); };
+    tick(0);
+    tick(5000);
+    tick(5000);
+    tick(100);
+    tick(4000);
+    expect(drifts).toEqual([5000, 4000]);
+  });
+
   it('notifies subscribers when pressure clears', () => {
     const transitions: ResourceSnapshot[] = [];
     const m = fakeMonitor([{ rssMb: 90 }, { rssMb: 10 }], transitions);

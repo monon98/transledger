@@ -184,3 +184,16 @@ SELECT kind, COUNT(*) FROM glossary WHERE task_id = 'Roundscape-2-261214.170627'
 ```
 
 日志侧：`Select-String -LiteralPath data\daemon.log -Pattern 'Roundscape-2-261214.170627'` 可取回受理、术语提取、导入、校验开始 / 完成关键行（现行导入链内依次为 `validate-all started`、`validate-all done`、`task import done`）。
+
+## 12. 运行稳定性优化注记（2026-12-15）
+
+针对「19 万行任务导入后守护进程事件循环长时阻塞」与「并发爬坡被误压」的实测问题，做了以下与导入校验链无关、但与运行期密切相关的加固（落点行号以当前代码为准）：
+
+- **停滞留证**：守护级资源监控在单 tick 漂移超 3000ms 时写 `process.report` 到 `data/reports/stall-*.json`（JS 栈/堆/句柄），每 episode 一次并落告警日志（`src/presentation/http/server-app.ts`、`src/application/translation/resource-pressure.ts` 的 `onStall`）。
+- **循环延迟阈值放宽**：中压/高压默认由 50/100ms 改为 250/1000ms（可由环境变量 `TRANSLATE_LOOP_MEDIUM_MS`、`TRANSLATE_LOOP_HIGH_MS` 覆盖）；原阈值下常规同步查询即让 P95 常态 55–106ms，爬坡被持续跳过/折半。
+- **内存限额默认 2G（仅应用侧）**：`TRANSLATE_MEM_LIMIT_MB` 未显式设置时默认 2048MB；pm2 生态配置保持静态同值（2048M）不做动态注入（`src/config/env.ts`、`ecosystem.config.cjs`）。
+- **全量校验让步**：校验服务每页默认 `setImmediate` 让步，未传 `yieldToLoop` 的手动校验也不再整段占住事件循环（`src/application/quality/validate-all.ts`）。
+- **台账服务端分页**：`GET /ledger?paged=1` 支持状态、原文/译文关键词（AND）、正则（区分大小写）过滤下推并返回全量状态计数；未分页整表拉取超 5 万行直接拒绝并提示用分页（`src/presentation/http/routes/ledger-routes.ts`、`src/infrastructure/storage/repositories/ledger.ts` 的 `listLedgerPage`）；复核页已改走该通道。
+- **聚合缓存与索引**：`/tasks` 聚合结果 1.5 秒 TTL 缓存（进行中状态仍实时计算）；新增表达式索引 `idx_ledger_task_state_done` 使聚合它的 GROUP BY 全程走索引（迁移 v4，`src/infrastructure/storage/migrations.ts`）。
+- **日志尾窗与缓存**：`GET /logs` 的 tail 模式改尾部窗口展开读取（返回最后 N 条匹配，窗口达文件头时 total 精确）；全部模式按文件 mtime+size 指纹缓存查询结果（`src/presentation/http/routes/ops-routes.ts`）。
+- **堆对齐**：堆上限只能由启动参数设置（运行时改无效，已实测）；pm2 静态配置带 `--max-old-space-size=1536`，pnpm dev 启动时日志打印推荐值（内存限额 ×75%）供人工对齐（`src/runtime/daemon/server.ts`、`ecosystem.config.cjs`）。

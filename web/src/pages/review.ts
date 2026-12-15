@@ -35,24 +35,48 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
   }
   const srcNeedle = srcKw.trim().toLowerCase();
   const tgtNeedle = tgtKw.trim().toLowerCase();
-  const rows = await api('/ledger' + (tid ? '?taskId=' + encodeURIComponent(String(tid)) : '')).catch(() => []);
+  const pg0 = state.pageState.review;
+  const reviewPs0 = pageSizeFor('review');
+  const params = new URLSearchParams({ paged: '1', page: String(pg0), pageSize: String(reviewPs0) });
+  if (tid) params.set('taskId', String(tid));
+  if (statusFilter !== 'all') params.set('status', statusFilter);
+  if (useRegex) params.set('regex', '1');
+  if (srcKw.trim()) params.set('sourceKeyword', srcKw.trim());
+  if (tgtKw.trim()) params.set('targetKeyword', tgtKw.trim());
+  const data = await api('/ledger?' + params.toString()).catch(() => null);
   const tbody = document.getElementById('reviewBody')!;
   tbody.innerHTML = '';
-  const filtered = (Array.isArray(rows) ? rows : []).filter(r => {
-    const st = reviewStatusOf(r);
-    if (statusFilter === 'all') return true;
-    return st === statusFilter;
-  }).filter(r => {
-    const source = String(r.source || '');
-    const target = String(r.target || '');
-    if (srcRe ? !srcRe.test(source) : (srcNeedle && !source.toLowerCase().includes(srcNeedle))) return false;
-    if (tgtRe ? !tgtRe.test(target) : (tgtNeedle && !target.toLowerCase().includes(tgtNeedle))) return false;
-    return true;
-  });
+  let pageEntries: Array<Record<string, unknown>> = [];
+  let totalFiltered = 0;
+  let serverCounts: Record<string, number> | null = null;
+  let summaryRows: Record<string, unknown>[] = [];
+  if (data && !Array.isArray(data) && Array.isArray(data.rows)) {
+    totalFiltered = Number(data.total || 0);
+    serverCounts = (data.counts && typeof data.counts === 'object') ? data.counts : null;
+    const maxPage = Math.max(1, Math.ceil(totalFiltered / reviewPs0));
+    if (pg0 > maxPage && totalFiltered > 0) { state.pageState.review = maxPage; return ctx.loadReview(); }
+    pageEntries = data.rows;
+  } else {
+    // 旧后端回退：整表拉取后前端过滤（新后端恒走 paged 分支，此支仅作版本错配兜底）
+    const rows = (Array.isArray(data) ? data : []) as Record<string, unknown>[];
+    summaryRows = rows;
+    const filtered = rows.filter(r => {
+      const st = reviewStatusOf(r);
+      if (statusFilter === 'all') return true;
+      return st === statusFilter;
+    }).filter(r => {
+      const source = String(r.source || '');
+      const target = String(r.target || '');
+      if (srcRe ? !srcRe.test(source) : (srcNeedle && !source.toLowerCase().includes(srcNeedle))) return false;
+      if (tgtRe ? !tgtRe.test(target) : (tgtNeedle && !target.toLowerCase().includes(tgtNeedle))) return false;
+      return true;
+    });
+    totalFiltered = filtered.length;
+    const start = (pg0 - 1) * reviewPs0;
+    pageEntries = filtered.slice(start, start + reviewPs0);
+  }
   const pg = state.pageState.review;
-  const reviewPs = pageSizeFor('review');
-  const start = (pg - 1) * reviewPs;
-  const pageEntries = filtered.slice(start, start + reviewPs);
+  const reviewPs = reviewPs0;
   const markBtn = document.getElementById('reviewMarkPageBtn')!;
   if (markBtn) {
     markBtn.disabled = !pageEntries.length;
@@ -175,16 +199,22 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     tbody.appendChild(tr);
   });
 
-  pager('reviewPager', filtered.length, pg, (p: number) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
+  pager('reviewPager', totalFiltered, pg, (p: number) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
   const summary = document.getElementById('reviewSummary')!;
   if (summary) {
     const counts: Record<string, number> = { untranslated:0, translated:0, needs_retranslate:0, retranslated:0, no_translation:0, kept_original:0, gate_failed:0, failed:0 };
-    (Array.isArray(rows) ? rows : []).forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
+    let totalAll = 0;
+    if (serverCounts) {
+      for (const [k, v] of Object.entries(serverCounts)) { if (k in counts) counts[k] = Number(v) || 0; totalAll += Number(v) || 0; }
+    } else {
+      summaryRows.forEach(r => { const st = reviewStatusOf(r); counts[st] = (counts[st] || 0) + 1; });
+      totalAll = summaryRows.length;
+    }
     const parts = [
       ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','待选择'],['kept_original','保留原文'],['gate_failed','门禁未过'],['failed','翻译失败']
     ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
     const shown = parts.filter(p => p.n > 0 || p.k === 'no_translation');
-    summary.textContent = `共 ${(Array.isArray(rows)?rows.length:0)} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');
+    summary.textContent = `共 ${totalAll} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');
   }
 
   tbody.querySelectorAll('button[data-action=mark]').forEach((btn) => {

@@ -12,10 +12,15 @@ const schema = z.object({
   LOG_LEVEL: z.string().min(1).optional(),
   // 日志轮转单文件上限（字节）：超过后同步轮转流在下一次写入前切分新文件，默认 10MB
   LOG_MAX_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
-  // 资源压力门阈值：以内存上限基准（对应 PM2 max_memory_restart）的百分比判定三级压力。
-  // 默认上限 512MB：>=80% 进入高压（暂停新放行）、跌破 65% 解除（滞后防抖）、>=60% 中压（爬坡不递增）。
+  // 资源压力门阈值：以内存上限基准（对应 PM2 max_memory_restart 生态配置静态值）的百分比判定三级压力。
+  // 默认上限 2048MB（2G），可用 TRANSLATE_MEM_LIMIT_MB 显式覆盖：
+  // >=80% 进入高压（暂停新放行）、跌破 65% 解除（滞后防抖）、>=60% 中压（爬坡不递增）。
   // 后续按日志中的 resource pressure 观测事件频次/时长调整这三个百分比。
-  TRANSLATE_MEM_LIMIT_MB: z.coerce.number().positive().default(512),
+  TRANSLATE_MEM_LIMIT_MB: z.coerce.number().positive().default(2048),
+  // 事件循环延迟门阈值（ms，P95）：中压 250ms 起（爬坡不递增）、高压 1000ms 起（成功也收缩）。
+  // 原 50/100ms 太敏感：常规同步查询即让 P95 常态 55–106ms，爬坡长期被跳过/折半（2026-12-15 实测）。
+  TRANSLATE_LOOP_MEDIUM_MS: z.coerce.number().positive().default(250),
+  TRANSLATE_LOOP_HIGH_MS: z.coerce.number().positive().default(1000),
   TRANSLATE_MEM_PRESSURE_PCT: z.coerce.number().min(1).max(100).default(80),
   TRANSLATE_MEM_RELEASE_PCT: z.coerce.number().min(1).max(100).default(65),
   TRANSLATE_MEM_HOLD_PCT: z.coerce.number().min(1).max(100).default(60),
@@ -35,7 +40,7 @@ const schema = z.object({
     .transform((v) => v === 'true'),
 }).transform((o) => ({ ...o, LOG_LEVEL: o.LOG_LEVEL ?? (o.NODE_ENV === 'production' ? 'info' : 'debug') }));
 
-const ENV_KEYS = ['NODE_ENV', 'PORT', 'DB_PATH', 'LOG_PATH', 'LOG_LEVEL', 'LOG_MAX_BYTES', 'TRANSLATE_MEM_LIMIT_MB', 'TRANSLATE_MEM_PRESSURE_PCT', 'TRANSLATE_MEM_RELEASE_PCT', 'TRANSLATE_MEM_HOLD_PCT', 'AUTH_ENABLED', 'ADMIN_USER', 'ADMIN_PASS', 'PROXY_ENABLED', 'TRUST_PROXY'] as const;
+const ENV_KEYS = ['NODE_ENV', 'PORT', 'DB_PATH', 'LOG_PATH', 'LOG_LEVEL', 'LOG_MAX_BYTES', 'TRANSLATE_MEM_LIMIT_MB', 'TRANSLATE_LOOP_MEDIUM_MS', 'TRANSLATE_LOOP_HIGH_MS', 'TRANSLATE_MEM_PRESSURE_PCT', 'TRANSLATE_MEM_RELEASE_PCT', 'TRANSLATE_MEM_HOLD_PCT', 'AUTH_ENABLED', 'ADMIN_USER', 'ADMIN_PASS', 'PROXY_ENABLED', 'TRUST_PROXY'] as const;
 
 let cachedEnv: Env | null = null;
 const cachedSource: Record<string, string | undefined> = {};

@@ -42,12 +42,24 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     getTermAnalysisState, getRetentionDays,
   } = ctx;
 
+  // /tasks 聚合短时缓存（1.5s）：前端轮询/多页并发会反复打同一 GROUP BY 聚合；只缓存计数部分，
+  // 进行中状态（inFlight/nodeCounts）仍每次实时计算，不受缓存影响。
+  let aggCache: { at: number; key: string; map: ReturnType<typeof countLedgerAggregatesByTasks> } | null = null;
+  const getAggregates = (ids: string[]) => {
+    const key = ids.join('\u0001');
+    const now = Date.now();
+    if (aggCache && aggCache.key === key && now - aggCache.at < 1500) return aggCache.map;
+    const map = countLedgerAggregatesByTasks(storage.db, ids);
+    aggCache = { at: now, key, map };
+    return map;
+  };
+
     app.get('/tasks', { schema: { querystring: { type: 'object', properties: { excludePendingDelete: { type: 'string' }, status: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { excludePendingDelete?: string; status?: string } }>) => {
       const excludePendingDelete = req.query?.excludePendingDelete === 'true' || req.query?.excludePendingDelete === '1';
       const status = req.query?.status;
       const tasks = listTasksFiltered(storage.db, { excludePendingDelete, status });
       // 单条 GROUP BY 聚合替代逐任务多次 COUNT（口径不变，见 countLedgerAggregatesByTasks）
-      const aggregates = countLedgerAggregatesByTasks(storage.db, tasks.map((t) => t.id));
+      const aggregates = getAggregates(tasks.map((t) => t.id));
       return tasks.map((t) => {
         const agg = aggregates.get(t.id);
         const total = agg?.total ?? 0;

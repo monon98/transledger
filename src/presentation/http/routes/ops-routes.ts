@@ -220,6 +220,9 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     } catch { return { ok: true, count: 0 }; }
   });
 
+  // /logs 查询结果缓存：键含全部参数，指纹为各文件 mtime+size，文件变化即失效；上限 32 条防内存膨胀
+  const logsCache = new Map<string, { fp: string; result: unknown }>();
+
   app.get('/logs', { schema: { querystring: { type: 'object', properties: { date: { type: 'string' }, limit: { type: 'string' }, offset: { type: 'string' }, q: { type: 'string' }, level: { type: 'string' }, tail: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { date?: string; limit?: string; offset?: string; q?: string; level?: string; tail?: string } }>) => {
     const date = req.query?.date;
     const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined || req.query?.q !== undefined || req.query?.level !== undefined || req.query?.tail !== undefined;
@@ -256,6 +259,55 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
       const levelRaw = req.query?.level ? String(req.query.level).toLowerCase() : '';
       const levelMap: Record<string, number> = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
       const minLevel = levelRaw && levelRaw !== 'all' ? (levelMap[levelRaw] ?? (Number.isFinite(Number(levelRaw)) ? Number(levelRaw) : NaN)) : NaN;
+      const cacheKey = JSON.stringify({ date: date ?? null, q, level: levelRaw, tail, limit, offset });
+      const fp = logFiles.map((f) => { try { const s = fsMod.statSync(f); return `${f}:${s.mtimeMs}:${s.size}`; } catch { return `${f}:missing`; } }).join('|');
+      const cacheHit = logsCache.get(cacheKey);
+      if (cacheHit && cacheHit.fp === fp) return cacheHit.result;
+      const storeAndReturn = (result: unknown) => {
+        logsCache.set(cacheKey, { fp, result });
+        if (logsCache.size > 32) { const first = logsCache.keys().next().value; if (first !== undefined) logsCache.delete(first); }
+        return result;
+      };
+      const matchLine = (line: string): boolean => {
+        if (date) {
+          if (!line.includes(String(date))) {
+            const m = line.match(/"time":(\d{10,})/);
+            if (!m) return false;
+            const t = Number(m[1]);
+            if (!Number.isFinite(t) || t < dayStart || t >= dayEnd) return false;
+          }
+        }
+        if (q && !line.toLowerCase().includes(q)) return false;
+        if (Number.isFinite(minLevel)) {
+          const m = line.match(/"level":(\d{1,3})/);
+          if (!m || Number(m[1]) < minLevel) return false;
+        }
+        return true;
+      };
+      // tail 尾窗读取：仅主文件（tail 时不含轮转文件），从尾按 4MB 起步展开，只读到凑齐 offset+limit 条匹配为止
+      if (tail && logFiles.length === 1) {
+        const fp1 = logFiles[0]!;
+        const stat = fsMod.statSync(fp1);
+        let windowBytes = 4 * 1024 * 1024;
+        let matched: string[] = [];
+        for (;;) {
+          const start = Math.max(0, stat.size - windowBytes);
+          const h = await fsMod.promises.open(fp1, 'r');
+          try {
+            const len = stat.size - start;
+            const buf = Buffer.alloc(len);
+            await h.read(buf, 0, len, start);
+            const lines = buf.toString('utf8').split('\n');
+            if (start > 0) lines.shift();
+            matched = lines.filter(matchLine);
+          } finally { await h.close(); }
+          // 与原 ring 语义一致：tail 返回最后 limit 条匹配（忽略 offset）；窗口展开到文件头时 total 精确，
+          // 超大文件（窗口达 64MB 且已凑齐 limit 条）时 total 为窗口内计数下界，避免为计数全量扫描。
+          if (start === 0 || (matched.length >= limit && windowBytes >= 64 * 1024 * 1024)) break;
+          windowBytes *= 2;
+        }
+        return storeAndReturn({ date: date ?? null, lines: matched.slice(-limit), total: matched.length, offset, limit });
+      }
       for (const fp of logFiles) {
         let rl: ReturnType<typeof readline.createInterface>;
         try {
@@ -288,9 +340,9 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
         } catch { /* 单个轮转文件损坏/读取失败时跳过，不影响其余文件 */ }
       }
       if (!hasPaging) {
-        return ring;
+        return storeAndReturn(ring);
       }
-      return { date: date ?? null, lines: tail ? ring : page, total, offset, limit };
+      return storeAndReturn({ date: date ?? null, lines: tail ? ring : page, total, offset, limit });
     } catch {
       if (!hasPaging) return [];
       return { date: date ?? null, lines: [], total: 0, offset, limit };

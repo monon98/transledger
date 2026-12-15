@@ -17,6 +17,8 @@ const argvBase = process.argv[1]?.replace(/\\/g, '/').split('/').pop() ?? '';
 const isMain = (argvBase !== '' && import.meta.url.endsWith(argvBase)) || process.env.pm_id !== undefined;
 if (isMain) {
   const port = env.PORT;
+  // 堆上限只能由启动参数设置（运行时修改无效）：打印与内存限额对齐的推荐值；pnpm dev 需带 NODE_OPTIONS 启动，pm2 走 ecosystem 静态配置。
+  try { logger.info({ memLimitMb: env.TRANSLATE_MEM_LIMIT_MB, recommendedMaxOldSpaceMb: Math.floor(env.TRANSLATE_MEM_LIMIT_MB * 0.75) }, 'heap guidance: start with --max-old-space-size=<recommendedMaxOldSpaceMb> (NODE_OPTIONS) to align old-space with mem limit'); } catch {}
   buildServer(env.DB_PATH).then(app => {
     app.listen({ port, host: '0.0.0.0' }).then(() => {
       logger.info({ port }, `daemon listening on ${port}; UI at http://localhost:${port}/ui`);
