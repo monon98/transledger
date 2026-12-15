@@ -7,12 +7,12 @@
 
 ### 1. 重译 UI diff 视图、采纳与回滚
 
-- **状态**：部分实现（`entry_versions` 版本列表与选择已有；独立 diff 对比视图、采纳/回滚未做）。
+- **状态**：部分实现（2026-12-15 diff 对比视图已实现：重译管理每版本「对比」双栏高亮，`diffTokens` 词元 LCS；采纳即选版且删其他版本；版本号回滚未做）。
 - **优先级**：中（体验优化）。
 
 ### 2. 术语跨任务自动提升
 
-- **状态**：未实现。现仅可手动写入全局术语行；≥2 任务确认后自动提升为全局术语无实现。
+- **状态**：已实现（2026-12-15）。`promoteGlossaryTerm`（`repositories/glossary.ts`）：同一 term 任务级行 ≥2 且无全局行时提升为全局行，kind/target 取首个存在行、count 合并求和、任一行 source=manual 则提升行标 manual；钩子为 upsertGlossary、translate-single 回填、派生插入后。单测 `tests/unit/term/glossary-promotion.test.ts`。
 - **优先级**：低。
 
 ### 3. 术语翻译自动补译增强
@@ -49,14 +49,14 @@
 
 ### 9. 恢复探测 / 半开熔断
 
-- **状态**：未实现（端点达移除阈值删除即消失，需重新导入恢复）。
+- **状态**：已实现（2026-12-15）。最终 ping 失败不再删除端点，改为休眠（`dormantSince` + 指数退避 `probeAfter` 30 分钟起、上限 24 小时）；healthCheck 每轮至多探测 3 个到期休眠端点，成功按 active 空位恢复并清休眠字段，refill 跳过未到期休眠项。单测 `proxy-pool.test.ts`。
 - **优先级**：低。
 
 ## 三、节点与调度未实现项（权威文档 33 号附录）
 
 ### 10. Profile 三开关接线
 
-- **状态**：未实现（`localEnabled`/`paidEnabled`/`batchEnabled` 在守护进程运行路径不读取）。
+- **状态**：已实现（2026-12-15）。`run-translation.ts` 按任务 `tasks.profile` 读 `config/profiles/<name>.json`（文件缺失全开保现行行为，字段缺省同 profile-loader：local/paid 关、batch 开）：关闭 local/paid 时过滤对应 type 节点，`batchEnabled=false` 时全部节点按单条送译。
 - **优先级**：低。
 
 ### 11. 按 EntryKind / adult 内容路由
@@ -71,7 +71,7 @@
 
 ### 13. 同批次内同 hash 去重
 
-- **状态**：未实现（运行复用只覆盖库内已译兄弟与跨批缓存；同批并排的同 hash 条目仍各发一次）。
+- **状态**：已实现（2026-12-15）。`claimBatch` 内按 `source_hash` 去重：同批第二条同 hash 不入候选、留队列 pending，下一批经运行复用缓存/兄弟行直接结算，不重复送节点。集成测试 `tests/integration/translation/same-batch-dedup.test.ts`。
 - **优先级**：低。
 
 ## 四、状态与存储二期项（权威文档 34 号）
@@ -95,8 +95,7 @@
 
 ### 17. 任务耗时记录与汇总
 
-- **状态**：未实现。现状：`tasks` 只有 `created_at`/`updated_at`（每次状态变更刷新，不可当运行耗时）；`ledger.duration_ms` 是批次级墙钟（同批条目同值，不可跨条求和）；运行统计纯内存不落盘；无任务级汇总日志。`/tasks` 接口与前端列表均无耗时字段/列。
-- **拟补方案**：`tasks` 加 `run_started_at`/`run_finished_at` 两列，翻译运行开始/结束各写一次（多次运行取最近一次或累计另议）；API 透出，列表加「耗时」列（已完成显示总耗时，进行中显示已运行时长）。
+- **状态**：已实现（2026-12-15）。`tasks` 加 `run_started_at`/`run_finished_at` 两列（ensureColumns 补列），翻译运行启停各写一次（多次运行取最近一次）；`GET /tasks` 透出 `runDurationMs`，前端列表「耗时」列显示（进行中显示已运行时长）。任务级汇总日志仍未做。
 - **优先级**：低（可观测性增强）。
 
 ### 18. Playwright 浏览器冒烟
@@ -107,7 +106,7 @@
 
 ### 19. 依赖卫生（knip/depcheck）
 
-- **状态**：未实现，未纳入 CI。
+- **状态**：knip 部分已实现（2026-12-15）：knip 6.x 入 devDependencies + `knip.json` + `pnpm knip` 脚本，首跑清理死导出（TermService/createTermService、processTermsClusterOnly、buildClusterMap、仓储未用计数函数等）；7 个预留模块（analytics/report、checkpoint-service、node/budget、node-service、pipeline/orchestrator、paid-api-node、runtime/worker）列 ignore 待接入时移除。depcheck 未引入，未纳入 CI。
 - **优先级**：低。
 
 ### 20. 跨运行全局并发预算（共享放行计数）

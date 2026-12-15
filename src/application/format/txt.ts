@@ -122,7 +122,7 @@ export function parseTxt(text: string, opts?: { separator?: string }): TxtParsed
 }
 
 /** 渲染前清洗译文：真实换行写回为字面 `\\#`，保证一行一条目（`\\#` 原样不动）。 */
-export const sanitizeTargetForLine = (target: string): string => target.replace(/\r\n|\n|\r/g, '\\#');
+const sanitizeTargetForLine = (target: string): string => target.replace(/\r\n|\n|\r/g, '\\#');
 
 /**
  * 按模板渲染：未匹配行（raw）逐字原样；词条行保留 IN-GAME 前缀与原文

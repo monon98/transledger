@@ -136,15 +136,3 @@ export function getLedger(db: DatabaseSync, taskId: string, idx: number): Ledger
     error: row.error ?? undefined, durationMs: row.duration_ms ?? undefined, state: row.state, stateReason: row.state_reason ?? undefined };
 }
 
-/**
- * 列出任务全部台账记录。
- * @param db SQLite 数据库。
- * @param taskId 任务 id。
- * @returns 台账条目列表。
- */
-export function listLedger(db: DatabaseSync, taskId: string): LedgerEntry[] {
-  const rows = LedgerRowSchema.array().parse(db.prepare('SELECT * FROM ledger WHERE task_id=?').all(taskId));
-  return rows.map(r => ({ taskId: r.task_id, idx: r.idx, sourceHash: r.source_hash, source: r.source ?? undefined,
-    target: r.target ?? undefined, channel: r.channel ?? undefined, nodeId: r.node_id ?? undefined, attempts: r.attempts,
-    error: r.error ?? undefined, durationMs: r.duration_ms ?? undefined, state: r.state, stateReason: r.state_reason ?? undefined }));
-}

@@ -5,37 +5,6 @@
 /** 术语条目。 */
 export interface TermEntry { term: string; translation: string; kind: 'keep' | 'fixed'; }
 
-/** 术语服务。 */
-export interface TermService {
-  keepTerms: TermEntry[];
-  fixedTerms: TermEntry[];
-  applyToText(text: string): string;
-  isTerm(text: string): boolean;
-}
-
-/**
- * 创建术语服务。
- * @param terms 术语条目列表。
- * @returns 术语服务实例。
- */
-export function createTermService(terms: TermEntry[]): TermService {
-  const keep = terms.filter(t => t.kind === 'keep');
-  const fixed = terms.filter(t => t.kind === 'fixed');
-  return {
-    keepTerms: keep,
-    fixedTerms: fixed,
-    applyToText(text) {
-      let out = text;
-      // 应用固定术语替换
-      for (const t of fixed) {
-        out = out.split(t.term).join(t.translation);
-      }
-      return out;
-    },
-    isTerm(text) { return terms.some(t => t.term === text); },
-  };
-}
-
 /** 原文精确包含检查（词条不转义）。 */
 function containsTerm(text: string, term: string): boolean {
   // 词条必须按原文精确匹配：不得转义、不得作为正则模式解释（特殊字符按字面量比对）

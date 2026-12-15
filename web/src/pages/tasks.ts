@@ -56,8 +56,10 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
       + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
       + (rtTotal > 0 ? ` <span class="status-badge status-needs_retranslate" title="待处理 ${rtTodo}（含待选择 ${rtPending}），重译已完成 ${rtDone}/${rtTotal}">重译 ${rtDone}/${rtTotal}</span>` : '')
       + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数（并行 ${esc(t.inFlight)}/${esc(t.cap)}）与各节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '节点：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');
+    const durMs = Number(t.runDurationMs ?? 0) || 0;
+    const durText = durMs > 0 ? (() => { const s = Math.floor(durMs / 1000); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const ss = s % 60; return (h > 0 ? `${h}小时${m}分` : `${m}:${String(ss).padStart(2, '0')}`) + (t.status === 'running' ? '（进行中）' : ''); })() : '-';
     tr.innerHTML = `
-      <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td>
+      <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td><td>${durText}</td>
       <td>
         <div><span class="actions-label">跳转：</span>
         <button data-action="terms" data-id="${esc(t.id)}">术语管理</button>

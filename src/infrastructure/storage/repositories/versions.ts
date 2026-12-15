@@ -90,6 +90,3 @@ export function deleteEntryVersionsByTask(db: DatabaseSync, taskId: string): voi
   cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=?').run(taskId);
 }
 
-export function deleteEntryVersion(db: DatabaseSync, taskId: string, idx: number): void {
-  cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, idx);
-}

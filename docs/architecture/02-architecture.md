@@ -9,7 +9,7 @@
 ├──────────────────────────────────────────────────────────────┤
 │  L4  Application / Orchestration                              │
 │  TaskService · PipelineOrchestrator · IncrementalMatcher       │
-│  TermService · NodeRegistry · AuditService                    │
+│  术语门禁 checkTermGate · NodeRegistry · AuditService                    │
 ├──────────────────────────────────────────────────────────────┤
 │  L3  Domain (pure logic, framework-agnostic)                 │
 │  TranslationDomain · GlossaryDomain · RateLimitPolicy          │
@@ -57,7 +57,7 @@ flowchart TB
     PO[PipelineOrchestrator]
     IM[IncrementalMatcher]
     NR[NodeRegistry]
-    TMS[TermService]
+    TMS[术语门禁]
     AS[AuditService]
   end
   subgraph L3[Domain]

@@ -35,7 +35,7 @@ import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joi
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
 
-type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
+type DbNodeRow = { id: unknown; type?: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
 type GlossaryGateRow = { term?: unknown; kind?: unknown; target?: unknown }
 
@@ -156,10 +156,26 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         nodeRegistry.add(new MyMemoryNode());
         nodeRegistry.add(new LocalLlamaNode());
         const adapterMap = new Map<string, TranslationNode>(nodeRegistry.list().map((n) => [n.id, n]));
-        const dbNodes = NodeRowSchema.partial().array().parse(storage.db.prepare('SELECT id, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all());
+        const dbNodes = NodeRowSchema.partial().array().parse(storage.db.prepare('SELECT id, type, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all());
+        // Profile 三开关接线（19 号清单 #10）：按任务 profile 名读 config/profiles/<name>.json；
+        // 文件缺失全开（保持守护进程现行行为），文件存在时尊重开关（缺省同 profile-loader：local/paid 关、batch 开）。
+        let profSwitches = { localEnabled: true, paidEnabled: true, batchEnabled: true };
+        try {
+          const prow = storage.db.prepare('SELECT profile FROM tasks WHERE id=?').get(id) as { profile?: unknown } | undefined;
+          const pname = String(prow?.profile ?? '').replace(/[^A-Za-z0-9_-]/g, '') || 'default';
+          const fsSync = await import('node:fs');
+          const ppath = `config/profiles/${pname}.json`;
+          if (fsSync.existsSync(ppath)) {
+            const raw = JSON.parse(fsSync.readFileSync(ppath, 'utf8')) as Record<string, unknown>;
+            profSwitches = { localEnabled: raw.localEnabled === true, paidEnabled: raw.paidEnabled === true, batchEnabled: raw.batchEnabled !== false };
+            log.info({ taskId: id, profile: pname, ...profSwitches }, 'profile switches applied');
+          }
+        } catch {}
         const schedNodes = dbNodes
           .filter(n => !!n.enabled)
-          .map(n => ({ id: String(n.id), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: Math.max(1, Number(n.max_concurrent ?? 5) || 5), batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }));
+          .map(n => ({ id: String(n.id), type: String(n.type ?? 'free'), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: Math.max(1, Number(n.max_concurrent ?? 5) || 5), batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }))
+          .filter(n => (profSwitches.localEnabled || n.type !== 'local') && (profSwitches.paidEnabled || n.type !== 'paid'))
+          .map(n => profSwitches.batchEnabled ? n : { ...n, batch: false });
         sched.setNodes(schedNodes);
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
@@ -602,6 +618,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         }
         const effectiveConcurrency = Math.max(1, Math.min(globalConcurrency, proxyPool?.enabled ? activeProxies : globalConcurrency));
         runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, rampAllowed: 1, globalInFlight: globalBudget.snapshot().globalInFlight, globalCap: globalBudget.snapshot().globalCap, byNode: {} });
+        try { storage.db.prepare('UPDATE tasks SET run_started_at=?, run_finished_at=NULL WHERE id=?').run(Date.now(), id); } catch {}
         let inFlightBatches = 0;
         // 并发渐进爬坡（AIMD）：全局并发只是上限，不是启动目标。初始仅放行 1 批，
         // 每批成功按 +1/limit 加性扩张（约 limit 次成功后 +1），任一批失败折半收缩，
@@ -708,10 +725,14 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           } catch {}
           const candidates: { r: (typeof rows)[number]; text: string; sendT: string; protectedTags: string[]; termPlaceholders: TermPlaceholder[] }[] = [];
           let chars = 0;
+          const seenHashes = new Set<string>();
           for (const r of rows) {
             const text = byIdx.get(r.idx ?? 0)?.source ?? '';
             // t8f：空源文永不入批（认领时过滤并删队列行，残留空源不会被反复领取）
             if (!text.trim()) { try { deleteQueueEntry(storage.db, id, r.idx ?? 0); } catch {} continue; }
+            // 同批同 hash 去重（19 号清单 #13）：同批只送一份，其余留队列，下一批由运行复用缓存/兄弟行直接复用、不再送节点
+            const rh = String(r.source_hash ?? '');
+            if (rh) { if (seenHashes.has(rh)) continue; seenHashes.add(rh); }
             const ph = applyTermPlaceholders(text, batchTerms);
             const prot = protectTags(toSendText(ph.text));
             const sendT = prot.text;
@@ -848,6 +869,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         log.error({ taskId: id, error: errMsg(e) }, 'task run crashed');
         broadcast({ type: 'task-failed', id, error: errMsg(e) });
       } finally {
+        try { storage.db.prepare('UPDATE tasks SET run_finished_at=? WHERE id=?').run(Date.now(), id); } catch {}
         runningTasks.delete(id);
       }
     })();

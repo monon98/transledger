@@ -131,7 +131,7 @@ describe('storage', () => {
     expect(node.priority).toBe(0);
     // t23: 盖戳旧库必须真正可用——tasks 仓储列可 SELECT 可 INSERT、nodes 仓储列可读、glossary 复合主键已升级
     expect(listTasks(s.db)).toEqual([]);
-    s.db.prepare(`INSERT INTO tasks (${TASK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?)`).run('lt1', 'p', 'pending', 1, 2, 'nm', 'dn', null);
+    s.db.prepare(`INSERT INTO tasks (${TASK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?)`).run('lt1', 'p', 'pending', 1, 2, 'nm', 'dn', null, null, null);
     expect(getTask(s.db, 'lt1')?.name).toBe('nm');
     expect(listNodes(s.db).some((n) => n.id === 'n1')).toBe(true);
     const gcols = s.db.prepare('PRAGMA table_info(glossary)').all() as { name?: unknown; notnull?: unknown; pk?: unknown }[];

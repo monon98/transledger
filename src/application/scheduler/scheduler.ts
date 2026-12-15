@@ -5,7 +5,6 @@
 import type { SchedulableNode, ScheduleItem, SchedulerConfig } from './types.js';
 
 /** 节点运行结果。 */
-export interface NodeRunResult { ok: boolean; nodeId: string; error?: string; }
 
 /**
  * 调度器：管理待处理条目、节点冷却与故障计数。

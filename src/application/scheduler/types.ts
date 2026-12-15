@@ -6,7 +6,7 @@
 export type NodeCapability = { batch: boolean; maxChars: number; adult: boolean; enabled: boolean; failureRate: number; priority?: number; };
 
 /** 可调度节点。 */
-export interface SchedulableNode extends NodeCapability { id: string; }
+export interface SchedulableNode extends NodeCapability { id: string; type?: string; }
 
 /** 条目类型（调度维度）。 */
 export type EntryKind = 'plain' | 'code' | 'keep';

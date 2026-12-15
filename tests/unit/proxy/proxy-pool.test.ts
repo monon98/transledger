@@ -131,7 +131,7 @@ describe('proxy pool (WP2.7)', () => {
     expect(ep.priority).toBeLessThan(100);
   });
 
-  it('removes endpoint after repeated ping failures (fallback)', async () => {
+  it('marks endpoint dormant after repeated ping failures instead of removing it', async () => {
     const pool = createProxyPool(true, 3, 1, { thresholds: { pingDegraded: 1, pingUnhealthy: 2, pingRemove: 3, subscriptionFailRemove: 3 } });
     pool.importFromClashYaml(YAML);
     const ep = pool.endpoints[0]!;
@@ -139,8 +139,34 @@ describe('proxy pool (WP2.7)', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fail')));
     for (let i = 0; i < 6; i++) await pool.healthCheck();
     vi.unstubAllGlobals();
-    // endpoint should have been removed at some point
-    expect(pool.endpoints.find(e => e.id === ep.id)).toBeUndefined();
+    const dormant = pool.endpoints.find(e => e.id === ep.id);
+    expect(dormant).toBeDefined();
+    expect(dormant!.active).toBe(false);
+    expect(dormant!.healthy).toBe(false);
+    expect(dormant!.probeAttempts).toBeGreaterThanOrEqual(1);
+    expect(dormant!.probeAfter).toBeGreaterThan(Date.now());
+    expect(pool.removedEndpoints).not.toContain(ep.id);
+  });
+
+  it('restores a dormant endpoint when its recovery probe succeeds', async () => {
+    const pool = createProxyPool(true, 3, 1, { thresholds: { pingDegraded: 1, pingUnhealthy: 2, pingRemove: 3, subscriptionFailRemove: 3 } });
+    pool.importFromClashYaml(YAML);
+    const ep = pool.endpoints[0]!;
+    ep.active = false;
+    ep.healthy = false;
+    ep.pingFailCount = 9;
+    ep.dormantSince = Date.now() - 1000;
+    ep.probeAfter = Date.now() - 1;
+    ep.probeAttempts = 1;
+    for (const other of pool.endpoints) if (other !== ep) other.active = false;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true } as any));
+    await pool.healthCheck();
+    vi.unstubAllGlobals();
+    expect(ep.healthy).toBe(true);
+    expect(ep.pingFailCount).toBe(0);
+    expect(ep.probeAfter).toBeUndefined();
+    expect(ep.probeAttempts).toBe(0);
+    expect(ep.active).toBe(true);
   });
 
   it('refreshSubscription success resets failCount', async () => {

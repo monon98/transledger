@@ -5,9 +5,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedGet } from './statement-cache.js';
 
-/** 队列状态（收窄为纯调度：pending/claimed）。 */
-export type QueueStatus = 'pending' | 'claimed';
-
 /**
  * 入队条目（忽略重复）。
  * @param db SQLite 数据库。
@@ -76,20 +73,3 @@ export function releaseQueueEntry(db: DatabaseSync, taskId: string, idx: number)
   db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND idx=? AND status='claimed'").run(taskId, idx);
 }
 
-/**
- * 将 claimed 残留回滚为 pending（崩溃恢复）。
- * @param db SQLite 数据库。
- * @param taskId 任务 id。
- */
-export function resetClaimedToPending(db: DatabaseSync, taskId: string): void {
-  db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(taskId);
-}
-
-/**
- * 按任务删除全部队列行。
- * @param db SQLite 数据库。
- * @param taskId 任务 id。
- */
-export function deleteQueueByTask(db: DatabaseSync, taskId: string): void {
-  db.prepare('DELETE FROM queue WHERE task_id=?').run(taskId);
-}

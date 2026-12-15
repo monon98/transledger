@@ -22,7 +22,7 @@ export const ENTRY_STATES = [
   'failed',           // 节点/传输失败（可经 retry-failed 重试）
 ] as const;
 
-export type EntryState = typeof ENTRY_STATES[number];
+type EntryState = typeof ENTRY_STATES[number];
 
 /**
  * 阿里翻译 API 响应架构
@@ -85,7 +85,7 @@ export type MyMemoryTranslateResponse = z.infer<typeof MyMemoryTranslateResponse
  */
 export const BingConfigParamsSchema = z.tuple([z.string(), z.string()]);
 
-export type BingConfigParams = z.infer<typeof BingConfigParamsSchema>;
+type BingConfigParams = z.infer<typeof BingConfigParamsSchema>;
 
 /**
  * 代理池 YAML 解析架构
@@ -101,7 +101,7 @@ export const ClashYamlSchema = z.object({
   proxies: z.array(ClashProxySchema).optional(),
 }).passthrough();
 
-export type ClashProxy = z.infer<typeof ClashProxySchema>;
+type ClashProxy = z.infer<typeof ClashProxySchema>;
 export type ClashYaml = z.infer<typeof ClashYamlSchema>;
 
 /**
@@ -195,7 +195,7 @@ export const QueueRowSchema = z.object({
   failed_source: nullableString.optional(),
 }).passthrough();
 
-export type QueueRow = z.infer<typeof QueueRowSchema>;
+type QueueRow = z.infer<typeof QueueRowSchema>;
 
 /**
  * 数据库 entry_versions 行架构
@@ -210,7 +210,7 @@ export const EntryVersionRowSchema = z.object({
   created_at: z.union([z.string(), z.number()]).transform(Number).optional(),
 }).passthrough();
 
-export type EntryVersionRow = z.infer<typeof EntryVersionRowSchema>;
+type EntryVersionRow = z.infer<typeof EntryVersionRowSchema>;
 
 /**
  * 数据库 glossary 行架构
@@ -228,7 +228,7 @@ export const GlossaryRowSchema = z.object({
   created_at: z.union([z.string(), z.number()]).transform(Number).optional(),
 }).passthrough();
 
-export type GlossaryRow = z.infer<typeof GlossaryRowSchema>;
+type GlossaryRow = z.infer<typeof GlossaryRowSchema>;
 
 /**
  * 数据库 nodes 行架构
@@ -245,7 +245,7 @@ export const NodeRowSchema = z.object({
   failure_count: z.union([z.string(), z.number()]).transform(Number).default(0),
 }).passthrough();
 
-export type NodeRow = z.infer<typeof NodeRowSchema>;
+type NodeRow = z.infer<typeof NodeRowSchema>;
 
 /**
  * 数据库 tasks 行架构
@@ -260,7 +260,7 @@ export const TaskRowSchema = z.object({
   updated_at: z.union([z.string(), z.number()]).transform(Number),
 }).passthrough();
 
-export type TaskRow = z.infer<typeof TaskRowSchema>;
+type TaskRow = z.infer<typeof TaskRowSchema>;
 
 /** PRAGMA table_info 行架构（迁移期列探测，宽松解析）。 */
 export const PragmaTableInfoRowSchema = z.object({
@@ -268,4 +268,4 @@ export const PragmaTableInfoRowSchema = z.object({
   notnull: z.union([z.string(), z.number()]).transform(Number).optional(),
 }).passthrough();
 
-export type PragmaTableInfoRow = z.infer<typeof PragmaTableInfoRowSchema>;
+type PragmaTableInfoRow = z.infer<typeof PragmaTableInfoRowSchema>;

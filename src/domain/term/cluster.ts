@@ -308,18 +308,6 @@ export function clusterTerms(terms: string[], config?: ClusterConfig, counts?: M
 }
 
 /**
- * 将聚类结果扁平化为"术语 → 簇 ID"映射。
- */
-export function buildClusterMap(clusters: TermCluster[]): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const c of clusters) {
-    for (const v of c.variants) map.set(v, c.clusterId);
-    for (const k of c.keys) map.set(k, c.clusterId);
-  }
-  return map;
-}
-
-/**
  * 为一组候选术语生成聚类后的术语列表（去重 + 合并变体）。
  * 返回的每个术语附带其簇 ID 和变体列表。
  */

@@ -20,6 +20,9 @@ export interface ProxyEndpoint {
   priority: number;
   active: boolean;
   upstreamSubscription: string | null;
+  dormantSince?: number | undefined;
+  probeAfter?: number | undefined;
+  probeAttempts?: number | undefined;
 }
 
 export interface ProxySubscription {
@@ -180,11 +183,47 @@ export function createProxyPool(
       ep.active = true;
       return true;
     } catch {
-      const idx = endpoints.indexOf(ep);
-      if (idx >= 0) endpoints.splice(idx, 1);
-      removedEndpoints.push(ep.id);
       return false;
     }
+  };
+
+  // 恢复探测（19 号清单 #9）：finalPing 失败不再永久摘除，改休眠并指数退避复测；
+  // 复测成功恢复 healthy（有空位时重新 active），失败继续退避（上限 24h）。
+  const markDormant = (ep: ProxyEndpoint) => {
+    const attempts = (ep.probeAttempts ?? 0) + 1;
+    ep.probeAttempts = attempts;
+    ep.dormantSince = ep.dormantSince ?? Date.now();
+    const backoff = Math.min(24 * 3600 * 1000, 30 * 60 * 1000 * Math.pow(2, Math.max(0, attempts - 1)));
+    ep.probeAfter = Date.now() + backoff;
+    ep.active = false;
+    ep.healthy = false;
+  };
+
+  const probeDormant = async () => {
+    const due = endpoints.filter(e => e.probeAfter != null && e.probeAfter <= Date.now()).slice(0, 3);
+    await Promise.all(due.map(async (e) => {
+      const start = Date.now();
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 5000);
+        await fetch(`http://${e.host}:${e.port}`, { signal: ctrl.signal });
+        clearTimeout(t);
+        e.latency = Date.now() - start;
+        e.healthy = true;
+        e.pingFailCount = 0;
+        e.failCount = 0;
+        e.priority = 100;
+        e.lastSuccessAt = Date.now();
+        e.lastCheck = Date.now();
+        e.dormantSince = undefined;
+        e.probeAfter = undefined;
+        e.probeAttempts = 0;
+        if (activeCountFn() < _maxActive) e.active = true;
+      } catch {
+        e.lastCheck = Date.now();
+        markDormant(e);
+      }
+    }));
   };
 
   const healthCheckFn = async () => {
@@ -223,17 +262,18 @@ export function createProxyPool(
         if (e.pingFailCount >= thresholds.pingDegraded) e.active = false;
         if (e.pingFailCount >= thresholds.pingUnhealthy) e.healthy = false;
         if (e.pingFailCount >= thresholds.pingRemove) {
-          await finalPing(e);
+          if (!(await finalPing(e))) markDormant(e);
         }
       }
     }));
 
     // 2. refill active pool
+    await probeDormant();
     const testedThisCall = new Set<string>();
     while (endpoints.filter(e => e.active).length < _maxActive) {
       const need = _maxActive - endpoints.filter(e => e.active).length;
       const pool = endpoints
-        .filter(e => !e.active && !testedThisCall.has(e.id))
+        .filter(e => !e.active && !testedThisCall.has(e.id) && e.probeAfter == null)
         .sort((a, b) => {
           const la = a.latency < 0 ? 99999 : a.latency;
           const lb = b.latency < 0 ? 99999 : b.latency;
@@ -268,7 +308,7 @@ export function createProxyPool(
           if (e.pingFailCount >= thresholds.pingDegraded) e.active = false;
           if (e.pingFailCount >= thresholds.pingUnhealthy) e.healthy = false;
           if (e.pingFailCount >= thresholds.pingRemove) {
-            await finalPing(e);
+            if (!(await finalPing(e))) markDormant(e);
           }
         }
       }));

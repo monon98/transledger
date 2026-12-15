@@ -18,7 +18,8 @@
     "test:watch": "vitest",
     "lint": "eslint . && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "cli": "tsx src/presentation/cli/run.ts",
-    "merge": "tsx src/presentation/cli/merge.ts"
+    "merge": "tsx src/presentation/cli/merge.ts",
+    "knip": "knip"
   },
   "dependencies": {
     "@fastify/multipart": "^10.1.9",
@@ -38,6 +39,7 @@
     "@vitest/coverage-v8": "^3.2.7",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
+    "knip": "^6.56.0",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.75.0",

@@ -19,10 +19,6 @@ export function cachedPrepare(db: DatabaseSync, sql: string): StatementSync {
   return stmt;
 }
 
-export function clearStatementCache(): void {
-  // WeakMap 无法按条目清空；保留 API 兼容，实际回收随 DatabaseSync 被 GC。
-}
-
 // 唯一获准的类型逃逸点（Rule B storage 豁免区）：node:sqlite 的 .all()/.get() 无泛型，
 // 由调用方声明行形状 T，逃逸收敛在此咽喉函数，业务层不再直接 as unknown as。
 export function cachedAll<T>(db: DatabaseSync, sql: string, ...params: SQLInputValue[]): T[] {

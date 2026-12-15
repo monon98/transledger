@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip/schema.json",
+  "entry": [
+    "ecosystem.config.cjs",
+    "scripts/**/*.ts"
+  ],
+  "ignore": [
+    "src/application/analytics/report.ts",
+    "src/application/checkpoint/checkpoint-service.ts",
+    "src/application/node/budget.ts",
+    "src/application/node/node-service.ts",
+    "src/application/pipeline/orchestrator.ts",
+    "src/infrastructure/nodes/paid/paid-api-node.ts",
+    "src/runtime/worker/worker.ts"
+  ],
+  "ignoreDependencies": ["@types/adm-zip"],
+  "ignoreExportsUsedInFile": true
+}

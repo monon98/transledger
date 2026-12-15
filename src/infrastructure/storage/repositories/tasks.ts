@@ -13,9 +13,11 @@ export interface TaskRow {
   name?: string | null;
   display_name?: string | null;
   delete_after?: number | null;
+  run_started_at?: number | null;
+  run_finished_at?: number | null;
 }
 
-export const TASK_COLUMNS = 'id, profile, status, created_at, updated_at, name, display_name, delete_after';
+export const TASK_COLUMNS = 'id, profile, status, created_at, updated_at, name, display_name, delete_after, run_started_at, run_finished_at';
 
 export function getTask(db: DatabaseSync, id: string): TaskRow | undefined {
   return cachedGet<TaskRow>(db, `SELECT ${TASK_COLUMNS} FROM tasks WHERE id=?`, id);

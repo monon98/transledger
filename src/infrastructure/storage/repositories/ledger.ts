@@ -33,10 +33,6 @@ export function countLedgerByTask(db: DatabaseSync, taskId: string): number {
   return countOf(db, 'SELECT COUNT(*) AS c FROM ledger WHERE task_id=?', taskId);
 }
 
-export function countLedgerByState(db: DatabaseSync, taskId: string, state: EntryState): number {
-  return countOf(db, 'SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state=?', taskId, state);
-}
-
 export function countLedgerDoneByTask(db: DatabaseSync, taskId: string): number {
   // 兼容旧调用：success states that have target
   return countOf(db, "SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state IN ('translated','needs_retranslate') AND target IS NOT NULL AND target != ''", taskId);
@@ -57,16 +53,6 @@ export function countLedgerByChannel(db: DatabaseSync, taskId: string, channel: 
 
 const RETRANSLATE_HISTORY_EXISTS = "(SELECT COUNT(*) FROM entry_versions v WHERE v.task_id=l.task_id AND v.idx=l.idx) >= 2";
 
-export function countLedgerRetranslateTotalByTask(db: DatabaseSync, taskId: string): number {
-  // 重译率口径：有重译历史的词条 = 版本数>=2 或状态为需重译/待选择（retranslated 现为待选择语义）
-  return countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND (l.state IN ('needs_retranslate','retranslated') OR ${RETRANSLATE_HISTORY_EXISTS})`, taskId);
-}
-
-export function countLedgerRetranslatedByTask(db: DatabaseSync, taskId: string): number {
-  // 重译已采纳完成 = translated 且有重译历史（版本数>=2）
-  return countOf(db, `SELECT COUNT(*) AS c FROM ledger l WHERE l.task_id=? AND l.state='translated' AND ${RETRANSLATE_HISTORY_EXISTS}`, taskId);
-}
-
 export interface TaskStateAggregate {
   total: number;
   done: number;
@@ -78,7 +64,7 @@ export interface TaskStateAggregate {
 
 /**
  * 批量聚合多任务台账计数：单条 GROUP BY 查询替代逐任务多次 COUNT。
- * 口径与逐项计数函数一致：total=全部行；done=translated/needs_retranslate 且译文非空；
+ * 口径：total=全部行；done=translated/needs_retranslate 且译文非空；
  * retranslateTotal=有重译历史（版本数>=2 或需重译/待选择）；retranslateDone=其中已 translated；stateCounts 仅含 ENTRY_STATES 键。
  */
 export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]): Map<string, TaskStateAggregate> {
@@ -104,7 +90,7 @@ export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]
     if (st === 'no_translation') agg.noTranslation += c;
     if (st === 'translated' || st === 'needs_retranslate') agg.done += ct;
   }
-  // 重译历史口径：版本数>=2 的词条一次性聚合（替代逐任务两次 EXISTS 子查询 COUNT），与逐项函数口径一致：
+  // 重译历史口径：版本数>=2 的词条一次性聚合：
   // retranslateTotal = 状态需重译/待选择数 + 历史词条数 - 两者交集；retranslateDone = 历史词条中已 translated 数
   const histRows = cachedAll<{ task_id?: unknown; total_h?: unknown; done_h?: unknown; overlap_h?: unknown }>(db, `SELECT hist.task_id AS task_id, COUNT(*) AS total_h, SUM(CASE WHEN l.state='translated' THEN 1 ELSE 0 END) AS done_h, SUM(CASE WHEN l.state IN ('needs_retranslate','retranslated') THEN 1 ELSE 0 END) AS overlap_h FROM (SELECT task_id, idx FROM entry_versions WHERE task_id IN (${ph}) GROUP BY task_id, idx HAVING COUNT(*) >= 2) hist JOIN ledger l ON l.task_id = hist.task_id AND l.idx = hist.idx GROUP BY hist.task_id`, ...taskIds);
   for (const row of histRows) {
@@ -360,12 +346,6 @@ export function markLedgerTranslated(db: DatabaseSync, taskId: string, idx: numb
   return n;
 }
 
-/** 列出自动保留原文（kept_original/keep_original）的词条，供保留术语删除后定向重置。 */
-export function listKeptOriginalEntries(db: DatabaseSync, taskId?: string): Array<{ task_id: unknown; idx: unknown; source?: unknown }> {
-  if (taskId) return cachedAll<{ task_id: unknown; idx: unknown; source?: unknown }>(db, "SELECT task_id, idx, source FROM ledger WHERE state='kept_original' AND state_reason='keep_original' AND task_id=?", taskId);
-  return cachedAll<{ task_id: unknown; idx: unknown; source?: unknown }>(db, "SELECT task_id, idx, source FROM ledger WHERE state='kept_original' AND state_reason='keep_original'");
-}
-
 /** 复核释放：把条目结算为 no_translation（target=源文 trim），并删除其队列行（幂等）。 */
 export function settleNoTranslationEntry(db: DatabaseSync, taskId: string, idx: number, reason: string): void {
   cachedPrepare(db, 'UPDATE ledger SET state=?, state_reason=?, target=TRIM(source) WHERE task_id=? AND idx=?').run('no_translation', reason, taskId, idx);
@@ -408,6 +388,4 @@ export function deleteLedgerByTask(db: DatabaseSync, taskId: string): void {
   cachedPrepare(db, 'DELETE FROM ledger WHERE task_id=?').run(taskId);
 }
 
-export function deleteLedgerEntry(db: DatabaseSync, taskId: string, idx: number): void {
-  cachedPrepare(db, 'DELETE FROM ledger WHERE task_id=? AND idx=?').run(taskId, idx);
-}
+

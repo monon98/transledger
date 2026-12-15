@@ -10,7 +10,7 @@ import { childLogger } from '../../../infrastructure/logging/logger.js';
 import { createHash } from 'node:crypto';
 import { Scheduler } from '../../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../../application/scheduler/types.js';
-import { getGlossaryKindTarget, upsertGlossary, updateGlossaryTargetByTerm, updateGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
+import { getGlossaryKindTarget, upsertGlossary, updateGlossaryTargetByTerm, updateGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, promoteGlossaryTerm, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
 import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceLike, findLedgerEntriesBySourceLike } from '../../../infrastructure/storage/repositories/ledger.js';
 import { containsKeepTerm } from '../../../application/term/term-service.js';
 import { insertQueuePending, updateQueuePendingPreferred } from '../../../infrastructure/storage/repositories/queue.js';
@@ -104,6 +104,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       } catch { countIn = 1; }
     }
     upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: countIn, createdAt: Date.now(), source: sourceIn });
+    if (taskIdNorm) { try { promoteGlossaryTerm(storage.db, term, Date.now()); } catch {} }
     let reset = 0;
     if (changed) {
       const matchKinds = prevKind && prevKind !== kind ? [prevKind, kind] : [kind];
@@ -188,6 +189,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const fixedChanged = beforeRows.length === 0 || beforeRows.some((r) => normKind(r.kind) === 'fixed' && (r.target != null ? String(r.target) : null) !== translated);
       // 回填译文到所有范围（全局 + 各任务）的该术语行，不修改类型
       updateGlossaryTargetByTerm(storage.db, term, translated);
+      try { promoteGlossaryTerm(storage.db, term, Date.now()); } catch {}
       // 若不存在任何行，则插入全局行
       if (!glossaryTermExists(storage.db, term)) {
         insertGlossaryRow(storage.db, { term, kind: 'fixed', target: translated, taskId: '', retranslate: 0, count: 1, createdAt: Date.now(), source: 'extracted' });

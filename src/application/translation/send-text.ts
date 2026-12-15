@@ -121,7 +121,7 @@ export function applyTermPlaceholders(
 }
 
 /** 文本中全部 ⟦T{n}⟧ token 的计数表。 */
-export function countTermPlaceholders(text: string): Map<string, number> {
+function countTermPlaceholders(text: string): Map<string, number> {
   const counts = new Map<string, number>();
   for (const m of String(text ?? '').matchAll(/\u27E6T\d+\u27E7/g)) {
     counts.set(m[0], (counts.get(m[0]) ?? 0) + 1);

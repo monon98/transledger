@@ -112,28 +112,3 @@ export function processTermsFromFrequencies(
   return normalizeAndCluster(capped, clusterConfig);
 }
 
-/**
- * 纯聚类抽取模式：不依赖频次阈值，完全基于字符串相似度聚类。
- * 适用于短文本或需要发现所有潜在术语的场景。
- */
-export function processTermsClusterOnly(
-  texts: string[],
-  clusterConfig?: { maxEditDistance?: number; minJaccard?: number; minTokenOverlap?: number; minFuzzyLength?: number; dbscanEps?: number; dbscanMinPts?: number; enableDbscan?: boolean; canonicalStrategy?: 'shortest' | 'mostFrequent' | 'longest' },
-): NormalizedCandidate[] {
-  const clustered = clusterOnlyExtraction(texts, clusterConfig);
-  return clustered.map(c => ({
-    term: c.term,
-    count: c.count,
-    kind: 'keep' as const,
-    normalizedKey: normalizeTermKey(c.term),
-    clusterId: c.clusterId,
-    variants: c.variants,
-  }));
-}
-
-/**
- * 检查两个术语是否归一化等价（供外部调用）。
- */
-export function termsEquivalent(a: string, b: string): boolean {
-  return areNormalizedEqual(a, b);
-}
