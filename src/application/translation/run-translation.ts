@@ -29,6 +29,7 @@ import {
   TaskRowSchema,
 } from '../../domain/translation/api-schemas.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
+import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
 import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, termPlaceholdersOk, restoreTermPlaceholders, type TermPlaceholder } from './send-text.js';
@@ -199,6 +200,21 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           .filter(n => (profSwitches.localEnabled || n.type !== 'local') && (profSwitches.paidEnabled || n.type !== 'paid'))
           .map(n => profSwitches.batchEnabled ? n : { ...n, batch: false });
         sched.setNodes(schedNodes);
+        // 术语表运行级快照缓存：认领组批与逐条结算原先每批/每条全量读 glossary，改 5s TTL 快照（任务术语优先）
+        let glossaryCache: { at: number; terms: TermEntry[]; batchTerms: { term: string; kind: 'keep' | 'fixed'; translation: string }[]; keepTerms: string[] } | null = null;
+        const loadGlossarySnapshot = () => {
+          const now = Date.now();
+          if (glossaryCache && now - glossaryCache.at < 5000) return glossaryCache;
+          const grows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC").all(id, id));
+          const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] }));
+          glossaryCache = {
+            at: now,
+            terms,
+            batchTerms: terms.map((t) => ({ term: t.term, kind: t.kind, translation: t.translation })),
+            keepTerms: terms.filter((t) => t.kind === 'keep' && t.term).map((t) => t.term),
+          };
+          return glossaryCache;
+        };
         // 批量合并翻译：累积条目至节点 maxChars 的 ~80%，合并为一次请求
         const TARGET_RATIO = 0.8;
         // 运行复用缓存：本次运行内已译同 hash 条目的译文供后续批次直接复用（只读兄弟行，不改写兄弟）
@@ -428,12 +444,20 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             }
           }
           log.info({ taskId: id, batchSize: batch.length, nodeId, proxy: usedProxy, ok: results.every(x=>x.ok), durationMs: Date.now()-t0 }, 'batch translated');
-          // 写入台账：统一单次结算
+          // 写入台账：统一单次结算。本批结算写入包一层事务（≤30 条逐条语句原为各自自动提交，WAL 下开销与掉电窗口都大）；
+          // 每 25 条让出点先提交再续开，避免长事务持锁。每条既有 try/catch 兜单个语句失败，整批异常才回滚本分片。
+          let settleTxnOpen = false;
+          try { storage.db.exec('BEGIN IMMEDIATE'); settleTxnOpen = true; } catch {}
+          try {
           for (let i = 0; i < batch.length; i++) {
             const b = batch[i];
             if (!b) continue;
             // 结算逐条同步门禁：大批合并时每 25 条让出事件循环，避免结算段长时间占住 HTTP
-            if (i > 0 && i % 25 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+            if (i > 0 && i % 25 === 0) {
+              if (settleTxnOpen) { try { storage.db.exec('COMMIT'); settleTxnOpen = false; } catch {} }
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              if (!settleTxnOpen) { try { storage.db.exec('BEGIN IMMEDIATE'); settleTxnOpen = true; } catch {} }
+            }
             const rr = results[i] ?? { ok: false, text: '', error: 'no result' };
             const reuseHit = reuse?.get(i);
             const itemNodeId = reuseHit?.nodeId || nodeId;
@@ -474,9 +498,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             let coverageTermsForQa: string[] = [];
             let allowedResidueWords: string[] = [];
             try {
-              const rows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(id));
-              if (rows.length > 0) {
-                const terms: TermEntry[] = rows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] }));
+              const terms: TermEntry[] = loadGlossarySnapshot().terms;
+              if (terms.length > 0) {
                 const { checkTermGate } = await import('../../application/term/term-service.js');
                 const gate = checkTermGate(sourceText, rr.text ?? '', terms);
                 if (!gate.ok) { termGateOk = false; }
@@ -512,13 +535,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             try {
               const { containsKeepTerm } = await import('../../application/term/term-service.js');
               if (rr.ok && !termGateOk && !placeholderFailed) {
-                const grow = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind FROM glossary WHERE (task_id = '' OR task_id=?) AND kind='keep'").all(id));
-                const keepHit = grow.filter((g) => containsKeepTerm(String(sourceText), String(g.term ?? '')));
+                const keepHit = loadGlossarySnapshot().keepTerms.filter((term) => containsKeepTerm(String(sourceText), term));
                 if (keepHit.length) {
                   const versionRows = EntryVersionRowSchema.partial().array().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx));
                   const prevTargets = [...versionRows, ...(priorTarget ? [{ target: priorTarget }] : [])].filter((v) => String(v.target ?? '') !== String(rr.text ?? '')).map((v) => String(v.target ?? ''));
                   const newText = String(rr.text ?? '');
-                  const anyVersionHasKeep = keepHit.some((g) => prevTargets.some((t: string) => containsKeepTerm(t, String(g.term ?? ''))) || containsKeepTerm(newText, String(g.term ?? '')));
+                  const anyVersionHasKeep = keepHit.some((term) => prevTargets.some((t: string) => containsKeepTerm(t, term)) || containsKeepTerm(newText, term));
                   keepOriginalHit = keepHit.length > 0 && !anyVersionHasKeep;
                 }
               }
@@ -625,6 +647,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               } catch {}
             }
           }
+          } catch (e) {
+            if (settleTxnOpen) { try { storage.db.exec('ROLLBACK'); settleTxnOpen = false; } catch {} }
+            throw e;
+          }
+          if (settleTxnOpen) { try { storage.db.exec('COMMIT'); settleTxnOpen = false; } catch { try { storage.db.exec('ROLLBACK'); } catch {} } }
           try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','no_translation','kept_original') AND target IS NOT NULL AND target != ''").get(id) as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
           // 结算层结果信号（供并发爬坡）：entrySuccess = 至少一个节点成功且至少一条结构通过；整批全失败为 false
           return { ok: entrySuccess };
@@ -747,8 +774,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           // 术语占位符（常开）：本批适用术语（任务级优先于全局；candidate 存量按 keep）
           let batchTerms: { term: string; kind: 'keep' | 'fixed'; translation: string }[] = [];
           try {
-            const trows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC").all(id, id));
-            batchTerms = trows.map((x) => ({ term: String(x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as 'keep' | 'fixed', translation: String(x.target ?? x.term ?? '') }));
+            batchTerms = loadGlossarySnapshot().batchTerms;
             if (firstItem.kind !== 'code' && batchTerms.some((t) => t.term && (firstEntry.source ?? '').includes(t.term))) firstItem.kind = 'keep';
           } catch {}
           const candidates: { r: (typeof rows)[number]; text: string; sendT: string; protectedTags: string[]; termPlaceholders: TermPlaceholder[] }[] = [];
@@ -859,6 +885,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         });
         await Promise.all(workers);
         runStats.delete(id);
+        try { const cp = checkpointWal(storage.db); if (cp) log.debug({ taskId: id, ...cp }, 'wal checkpoint after run'); } catch {}
         const stopFlagC = taskStopFlags.get(id);
         if (stopFlagC) {
           try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch {}
@@ -880,7 +907,18 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               outText = renderJsonSkeletonText(rec.kind, skel, tmap);
             }
           } catch {}
-          await fsPromises.writeFile(`data/output/${id}.json`, outText);
+          // 分片写盘并让出事件循环：整文件一次性 writeFile 在大任务下会长时间占住 HTTP/WS（按字节切片避免代理对切断乱码）
+          {
+            const fh = await fsPromises.open(`data/output/${id}.json`, 'w');
+            try {
+              const buf = Buffer.from(outText, 'utf-8');
+              const CHUNK = 1024 * 1024;
+              for (let off = 0; off < buf.length; off += CHUNK) {
+                await fh.write(buf.subarray(off, off + CHUNK));
+                if (off + CHUNK < buf.length) await new Promise<void>((resolve) => setImmediate(resolve));
+              }
+            } finally { await fh.close(); }
+          }
           try {
             const stat = await fsPromises.stat(`data/output/${id}.json`);
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
