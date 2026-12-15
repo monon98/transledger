@@ -1,3 +1,8 @@
+import { ContentShieldDetector } from 'content-shield';
+import { EN } from 'content-shield/languages/en';
+import { ZH } from 'content-shield/languages/zh';
+import { JA } from 'content-shield/languages/ja';
+const adultDetector = new ContentShieldDetector({ languages: ['en', 'zh', 'ja'], languageData: { en: EN, zh: ZH, ja: JA }, fuzzyMatching: false, categories: ['sexual'] });
 import type { TranslationNode } from '../../domain/translation/node-port.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { ProxyPool } from '../proxy/proxy-pool.js';
@@ -59,6 +64,21 @@ function entryKindForText(text: string): 'plain' | 'code' | 'keep' {
   try { const c = classifyEntryText(text); if (c.skipReason === 'code' || c.skipReason === 'id' || c.skipReason === 'command') return 'code'; } catch {}
   if (/\b[A-Za-z_][\w]*(_\w+)+\b/.test(text)) return 'code';
   return 'plain';
+}
+/** 成人内容瞬时标记：content-shield sexual 类别检测（关模糊匹配，en/zh/ja）、不落库；命中后优先 adult 能力节点（无则回退全池）。 */
+export async function isAdultText(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    const r = await adultDetector.analyze(text);
+    return (r.matches ?? []).length > 0;
+  } catch { return false; }
+}
+async function batchAdultFlags(texts: string[]): Promise<boolean[]> {
+  if (!texts.length) return [];
+  try {
+    const rs = await adultDetector.batchAnalyze(texts);
+    return rs.map((r) => (r.matches ?? []).length > 0);
+  } catch { return texts.map(() => false); }
 }
 type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; state?: unknown };
 
@@ -238,7 +258,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           if (batch.length === 0) return { ok: false };
           const first = batchFirst(batch);
           const firstText = first.sourceText ?? first.text;
-          const item = { idx: first.idx, kind: entryKindForText(firstText), text: firstText };
+          const item = { idx: first.idx, kind: entryKindForText(firstText), text: firstText, adult: await isAdultText(firstText) };
           const failedSources = new Set<string>();
           let avoidNodeId = first.avoidNode ?? null;
           if (!avoidNodeId) {
@@ -725,14 +745,16 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           }
         };
         log.info({ taskId: id, cap: effectiveConcurrency, rampStart: 1, globalInFlight: globalBudget.snapshot().globalInFlight, globalCap: globalBudget.snapshot().globalCap }, 'concurrency ramp start (cap is a maximum, not a target)');
-        const claimBatch = () => {
+        const claimBatch = async () => {
           // 只预读有限窗口（组批最多 30 条）：避免每批认领都全量解析 pending 队列行
           const rows = QueueRowSchema.partial().array().parse(storage.db.prepare("SELECT idx, source_hash, preferred_node, avoid_node FROM queue WHERE task_id=? AND status='pending' ORDER BY priority DESC, idx LIMIT 200").all(id));
           if (rows.length === 0) return [];
           const firstRow = rows[0];
           if (!firstRow) return [];
           const firstEntry = byIdx.get(firstRow.idx ?? 0) ?? { source: '' };
-          const firstItem = { idx: firstRow.idx ?? 0, kind: entryKindForText(firstEntry.source ?? ''), text: firstEntry.source ?? '' };
+          const lookaheadTexts = rows.slice(0, 30).map((x) => byIdx.get(x.idx ?? 0)?.source ?? '');
+          const adultFlags = await batchAdultFlags([firstEntry.source ?? '', ...lookaheadTexts]);
+          const firstItem = { idx: firstRow.idx ?? 0, kind: entryKindForText(firstEntry.source ?? ''), text: firstEntry.source ?? '', adult: adultFlags.some(Boolean) };
           // 重译避开上次节点：有历史版本避开最新版本节点，否则 ledger state=needs_retranslate 避开上次节点
           let avoidNodeId: string | null = firstRow.avoid_node ?? null;
           if (!avoidNodeId) {
@@ -851,7 +873,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               break;
             }
             refreshGlobalStats();
-            const batch = claimBatch();
+            const batch = await claimBatch();
             if (batch.length === 0) {
               rampInUse = Math.max(0, rampInUse - 1);
               globalBudget.release();

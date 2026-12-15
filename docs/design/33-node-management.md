@@ -170,6 +170,13 @@ flowchart TD
 - **写端点**：页面变更统一 `POST /nodes/:id {enabled?, priority?}`（`updateNodeFields` 只认这两个字段）。旧端点 `POST /nodes/:id/enabled` 仍在（只写 enabled，body 里的 priority 被忽略），页面不使用它。无新增/删除节点、无改 `max_chars`/`batch`/`adult` 的端点——这三项的当前编辑途径是直接改 `nodes` 表行。
 - **计数**：页脚仅显示「共 N 个节点」总数，不按启用/禁用拆分（本任务不展开此计数口径）。
 
+## 7. 详细：调度补充——开关、内容路由、耗时与全局预算（2026-12-15）
+
+- Profile 三开关：守护进程按任务 profile 名读 config/profiles/<name>.json（localEnabled/paidEnabled/batchEnabled），据此过滤 local/paid 节点、batch 关时全部节点按单条送译；文件缺失全开保现行行为，字段缺省同 profile-loader。
+- 内容路由（瞬时标签、不落库）：认领时按原文现算 EntryKind（code/keep/plain）与 adult 标记（content-shield sexual 类别检测，关模糊匹配）。code 类优先本地节点、adult 条目优先 adult 能力节点，无候选时均回退全池防饿死；批量认领前瞻窗口（前 30 条）内出现 adult 条目则整批按 adult 选节点。
+- 任务耗时：tasks.run_started_at/run_finished_at（运行启停各写一次，取最近一次运行），GET /tasks 透出 runDurationMs，前端列表「耗时」列（进行中显示已运行时长）。
+- 全局预算与资源压力：GlobalBatchBudget 模块级共享在飞计数+FIFO 队列，上限取条目并发设置与代理可用数较小者；ResourcePressureMonitor 以 RSS 占上限百分比三级（80% 高压暂停放行/65% 滞后解除/60% 中压不递增，env TRANSLATE_MEM_* 可调）+ 事件循环 p95 判定，状态变化落 resource pressure transition 观测日志。
+- load-aware 观测：节点级调用数/成功/失败/总耗时按任务×节点累计，运行结束在 task run done 落 nodeStats 供权重分析；调度权重算法本体未做，见 19 号清单待办项。
 ## 附录：与旧文档的关系
 
 | 旧文档 | 与本文关系 |

@@ -131,6 +131,14 @@ stateDiagram-v2
 - **backfillLedgerState**（代码内回填函数）：对旧库按规则重算 state（含规则 2 数字串分流与 v3 拆分），幂等重跑只重算无译文行。
 - **未做二期项**见 [19-future-optimizations.md](../product/19-future-optimizations.md)（channel 改名 origin、DROP 死列 v3、entry_versions 按 source_hash 去重迁移）。
 
+## 8. 详细：存储二期、待选择语义与增量校验（2026-12-15）
+
+- origin 改名：ledger.channel 全仓改名 origin（API 字段同步），迁移回填保留旧列名双兼容读取；生产库经一次性脚本备份后 RENAME COLUMN（分布核对不变）。
+- 版本去重：entry_versions 加 source_hash 列（insertEntryVersion 按台账行回填），一次性脚本回填存量并按 (task_id, idx, source_hash, target) 去重，待选择条目版本不参与去重；存量无重复行。
+- 删死列：DROP ok/retranslate/retranslated/retranslate_reason 四列（一次性脚本备份后执行）；新建库规格不含死列，旧库回填守卫自动跳过。
+- retranslated 待选择语义：重译门禁失败复用 retranslated 表示待选择（全部引擎版本入册、无选中版本、导出以源文、增量复用与全量校验不按已采纳处理）；存量已采纳 retranslated 行已迁 translated；过门禁重译与选版恒落 translated；首译门禁失败仍 gate_failed。重译管理筛选只含待选择+需重译；重译率改版本>=2 历史口径。
+- 增量校验签名：ledger.validate_sig 存 sigOf(source,target)（含适用术语集摘要 termsDigest 与 RULES_VERSION），仅 translated 行参与；签名一致跳过文本规则与门禁、计数口径不变，术语集/原文/译文/规则版本任一变化即失效重检。
+- 版本对比：重译管理每版本「对比」双栏词元高亮（diffTokens）；版本号回滚经确认取消不做（选版删其他版本即采纳路径）。任务级耗时汇总日志未做，见 19 号清单。
 ## 附录：与旧文档的关系
 
 | 旧文档 | 与本文关系 |

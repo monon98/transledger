@@ -92,11 +92,16 @@ export class Scheduler {
       if (without.length > 0) elig = without;
     }
     // 内容路由（EntryKind 瞬时标签）：code 类优先本地节点，无本地节点时回退全池防饿死
+    let routed = elig;
     if (item.kind === 'code') {
-      const local = elig.filter((n) => n.type === 'local');
-      if (local.length > 0) return local;
+      const local = routed.filter((n) => n.type === 'local');
+      if (local.length > 0) routed = local;
     }
-    return elig;
+    if (item.adult) {
+      const adultCapable = routed.filter((n) => n.adult);
+      if (adultCapable.length > 0) routed = adultCapable;
+    }
+    return routed;
   }
 
   /** 设置可用节点列表。 */

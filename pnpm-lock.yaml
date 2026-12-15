@@ -175,6 +175,9 @@ importers:
       adm-zip:
         specifier: ^0.6.1
         version: 0.6.1
+      content-shield:
+        specifier: ^0.8.0
+        version: 0.8.0
       fastify:
         specifier: ^5.2.1
         version: 5.12.8
@@ -1021,6 +1024,10 @@ packages:
 
   color-name@1.1.4:
     resolution: {integrity: sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==}
+
+  content-shield@0.8.0:
+    resolution: {integrity: sha512-eQ+qFnoHK3bhJTGH/2qYc0y2NB8trBidtj1D9DtgHEWfKoqzXj66Tr5tvszU/ADGeWKcwqXtRwhNwRAT4RTlKA==}
+    engines: {node: '>=22.13.0'}
 
   cookie@2.0.2:
     resolution: {integrity: sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw==}
@@ -2559,6 +2566,8 @@ snapshots:
       color-name: 1.1.4
 
   color-name@1.1.4: {}
+
+  content-shield@0.8.0: {}
 
   cookie@2.0.2: {}
 

@@ -12,7 +12,7 @@ export interface SchedulableNode extends NodeCapability { id: string; type?: str
 export type EntryKind = 'plain' | 'code' | 'keep';
 
 /** 调度条目。 */
-export interface ScheduleItem { idx: number; kind: EntryKind; text: string; }
+export interface ScheduleItem { idx: number; kind: EntryKind; text: string; adult?: boolean; }
 
 /** 调度器配置。 */
 export interface SchedulerConfig {

@@ -168,6 +168,14 @@ flowchart TD
 - **备选池表**（`active=true` 过滤）与**全池表**（全部端点）两张同构表（各自分页）：列 ID、host、port、协议、状态（`epStatus` 文案 + ✓/✗）、延迟（-1 显示 `-`）、优先级、Ping 失败次数、上游订阅；操作「激活/停用」（`set-active`，备选满时后端返回错误并 toast）、「删除」（`delete-endpoint`）。
 - **编辑保存模型**：设置区默认只读，点击编辑进入编辑态（`state.proxyEditing` 控制 `proxyMaxActive/proxyMaxProxyRetries/proxyPingIntervalMs` 与四阈值输入框禁用与否），「保存」统一提交 `POST /proxy/settings`（写入待应用快照，见 §5——页面保存成功不代表池已切换，下次 run 才生效）；取消恢复原值。例外：`proxyToggle`、`proxyAutoRefresh`、刷新间隔（分钟）三个控件独立常驻、单独保存（自动刷新有单独保存路径），不随编辑态禁用。
 
+## 7. 详细：凭据、限流、轮换、审计与休眠探测（2026-12-15）
+
+- 端点凭据：Clash 导入保留 username/password；proxy_endpoints 加凭据两列（ensureColumns 补列）；订阅刷新给存量端点补填；proxy-fetch 构造带认证 URL（agent 使用）；GET /proxy 只回 hasCredentials 布尔、不回明文，前端端点行加 🔐。
+- per-IP 令牌桶：proxy-fetch 按代理端点隔离，env PROXY_IP_RATE_PER_SEC（默认 10）/PROXY_IP_BURST（默认 20，0 关闭），桶空时等待不拒绝，与既有换代理重试叠加。
+- 轮换策略可配置：pick_strategy 设置（app_settings 落库即时生效），可选 latency_rr（默认，按延迟排序轮取）/round_robin/fastest；前端代理设置区下拉 + 各策略适用说明。
+- per-request 审计：proxy-fetch 每请求落结构化日志（目标主机、脱敏端点、状态、耗时、桶等待时长）。
+- 休眠探测：§3.2 的兜底 ping 失败即移除语义自本节起改为休眠：finalPing 失败转 dormant（30 分钟起指数退避、上限 24 小时），healthCheck 每轮至多探测 3 个到期休眠端点，成功按 active 空位恢复并清休眠字段，refill 跳过未到期项。
+
 ## 附录：与旧文档的关系
 
 | 旧文档 | 与本文关系 |
