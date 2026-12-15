@@ -150,14 +150,14 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
     <section>
       <h2>重译词条管理</h2>
       <details class="help"><summary>重译词条管理说明</summary>
-      <p class="hint">前后对比：同一词条的历次译文按版本排列，可展开对比首版与最新版；点「选择」把该版本设为当前译文，其他版本保留。重译时将优先使用与上次不同的节点；节点报错会换代理重试，拒绝翻译/无效结果会切换翻译商。</p>
+      <p class="hint">两个分组：待选择版本（重译已生成新译文，在此选择采纳哪个版本、可展开对比）与待重译（旧译文被判失效，仅作参照并显示标记原因，点「开始重译」生成新译文，不能回退选旧译文）。重译时将优先使用与上次不同的节点；节点报错会换代理重试，拒绝翻译/无效结果会切换翻译商。</p>
       </details>
       <div class="row toolbar">
         <label>任务 <select id="rtTaskSelect"></select></label>
         <button id="rtLoadBtn">加载</button>
-        <button id="rtStartBtn" class="btn-primary">开始重译</button>
+        <button id="rtStartBtn" class="btn-primary" title="对全部待重译条目补队并启动翻译">开始重译全部待重译</button>
       </div>
-      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>当前译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table>
+      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table>
       <div id="rtPager"></div>
     </section>
   </div>

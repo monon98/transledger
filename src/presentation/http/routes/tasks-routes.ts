@@ -381,6 +381,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           source: r.source,
           currentTarget: r.target,
           state: r.state,
+          stateReason: r.state_reason ?? null,
+          error: r.error ?? null,
           versions: vs,
           selectedVersionId: selected ? selected.id : null,
           selectedTarget: selected ? selected.target : r.target,
@@ -419,6 +421,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             source: r.source,
             currentTarget: r.target,
             state: r.state,
+            stateReason: r.state_reason ?? null,
+            error: r.error ?? null,
             versionCount: vs.length,
             versions: vs,
           };

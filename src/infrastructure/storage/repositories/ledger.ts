@@ -206,17 +206,17 @@ export function listLedgerExportRowsForDelete(db: DatabaseSync, taskId: string):
   return cachedAll<LedgerExportRow>(db, 'SELECT idx, source, source_hash, target, state FROM ledger WHERE task_id=? ORDER BY idx', taskId);
 }
 
-export interface LedgerVersionRow { idx: number; source?: unknown; target?: unknown; node_id?: unknown; state?: unknown }
+export interface LedgerVersionRow { idx: number; source?: unknown; target?: unknown; node_id?: unknown; state?: unknown; state_reason?: unknown; error?: unknown }
 
 export function listLedgerVersionRows(db: DatabaseSync, taskId: string): LedgerVersionRow[] {
-  return cachedAll<LedgerVersionRow>(db, 'SELECT idx, source, target, node_id, state FROM ledger WHERE task_id=? ORDER BY idx', taskId);
+  return cachedAll<LedgerVersionRow>(db, 'SELECT idx, source, target, node_id, state, state_reason, error FROM ledger WHERE task_id=? ORDER BY idx', taskId);
 }
 
 /** 版本页按状态在库内过滤（重译管理只看待选择/需重译，避免全表载入后内存过滤）。 */
 export function listLedgerVersionRowsByStates(db: DatabaseSync, taskId: string, states: string[]): LedgerVersionRow[] {
   if (states.length === 0) return [];
   const ph = states.map(() => '?').join(',');
-  return cachedAll<LedgerVersionRow>(db, `SELECT idx, source, target, node_id, state FROM ledger WHERE task_id=? AND state IN (${ph}) ORDER BY idx`, taskId, ...states);
+  return cachedAll<LedgerVersionRow>(db, `SELECT idx, source, target, node_id, state, state_reason, error FROM ledger WHERE task_id=? AND state IN (${ph}) ORDER BY idx`, taskId, ...states);
 }
 
 /** 版本页分页直查（含总数）：states 为 null 时不限状态。 */
@@ -225,7 +225,7 @@ export function listLedgerVersionRowsPaged(db: DatabaseSync, taskId: string, sta
   const params: unknown[] = states && states.length > 0 ? [taskId, ...states] : [taskId];
   const totalRow = db.prepare(`SELECT COUNT(*) AS c FROM ledger${where}`).get(...(params as never[])) as { c?: unknown } | undefined;
   const total = typeof totalRow?.c === 'number' && Number.isFinite(totalRow.c) ? totalRow.c : Number(totalRow?.c ?? 0) || 0;
-  const rows = db.prepare(`SELECT idx, source, target, node_id, state FROM ledger${where} ORDER BY idx LIMIT ? OFFSET ?`)
+  const rows = db.prepare(`SELECT idx, source, target, node_id, state, state_reason, error FROM ledger${where} ORDER BY idx LIMIT ? OFFSET ?`)
     .all(...(params as never[]), limit, offset) as unknown as LedgerVersionRow[];
   return { rows, total };
 }

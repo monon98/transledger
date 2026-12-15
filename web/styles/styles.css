@@ -327,6 +327,7 @@ pre {
 #toast.error { background: var(--danger); }
 
 /* ---------- 版本列表（重译页） ---------- */
+.rt-group-row td { background: #eef2f7; font-weight: 700; color: var(--text-2); }
 .ver-row { margin: 2px 0; }
 .ver-target { overflow-wrap:anywhere; }
 .ver-num { font-size: 11px; font-weight: 700; color: var(--text-2); }
