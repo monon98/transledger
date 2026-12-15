@@ -152,15 +152,22 @@ function urlHost(input: string | URL | Request): string {
 }
 
 /** 代理感知 fetch：启用时自动选取健康端点并走代理；每个 IP 串行，多 IP 并行。 */
-export async function proxyFetch(input: string | URL | Request, init?: RequestInit, proxy?: { host: string; port: number; protocol: 'http' | 'socks5' }): Promise<Response> {
+function buildProxyUrl(x: { protocol: string; host: string; port: number; username?: string | undefined; password?: string | undefined }): string {
+  const auth = x.username ? `${encodeURIComponent(x.username)}${x.password ? ':' + encodeURIComponent(x.password) : ''}@` : '';
+  return `${x.protocol}://${auth}${x.host}:${x.port}`;
+}
+function maskProxyUrl(x: { protocol: string; host: string; port: number }): string { return `${x.protocol}://${x.host}:${x.port}`; }
+
+export async function proxyFetch(input: string | URL | Request, init?: RequestInit, proxy?: { host: string; port: number; protocol: 'http' | 'socks5'; username?: string | undefined; password?: string | undefined }): Promise<Response> {
   if (proxy) {
-    const proxyUrl = `${proxy.protocol}://${proxy.host}:${proxy.port}`;
+    const proxyUrl = buildProxyUrl(proxy);
+    const maskedProxyUrl = maskProxyUrl(proxy);
     const agent = getProxyAgent(proxy.protocol, proxyUrl);
     const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
     await acquireIpToken(`${proxy.host}:${proxy.port}`);
     const proxyInit: ProxyRequestInit = { ...init, agent };
     const t0 = Date.now();
-    try { const res = await fetch(input as string | URL | Request, proxyInit); logger.debug({ scope: 'proxy', via: proxyUrl, url: urlHost(input), status: res.status, durationMs: Date.now() - t0 }, 'proxy request done'); return res; } catch (e) { logger.warn({ scope: 'proxy', via: proxyUrl, url: urlHost(input), durationMs: Date.now() - t0, error: e instanceof Error ? e.message : String(e) }, 'proxy request failed'); throw e; }
+    try { const res = await fetch(input as string | URL | Request, proxyInit); logger.debug({ scope: 'proxy', via: maskedProxyUrl, url: urlHost(input), status: res.status, durationMs: Date.now() - t0 }, 'proxy request done'); return res; } catch (e) { logger.warn({ scope: 'proxy', via: maskedProxyUrl, url: urlHost(input), durationMs: Date.now() - t0, error: e instanceof Error ? e.message : String(e) }, 'proxy request failed'); throw e; }
   }
   const cfg = loadProxyConfig();
   const endpoints = cfg.endpoints.filter(e => e.healthy);
@@ -172,7 +179,8 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
     // 无可用代理，直连
     return fetch(input as string, init);
   }
-  const proxyUrl = `${ep.protocol}://${ep.host}:${ep.port}`;
+  const proxyUrl = buildProxyUrl(ep);
+  const maskedProxyUrl = maskProxyUrl(ep);
   const agent = getProxyAgent(ep.protocol, proxyUrl);
   const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
   await acquireIpToken(ep.id);
@@ -180,10 +188,10 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
   const t0 = Date.now();
   try {
     const res = await fetch(input as string | URL | Request, proxyInit);
-    logger.debug({ scope: 'proxy', via: proxyUrl, endpointId: ep.id, url: urlHost(input), status: res.status, durationMs: Date.now() - t0 }, 'proxy request done');
+    logger.debug({ scope: 'proxy', via: maskedProxyUrl, endpointId: ep.id, url: urlHost(input), status: res.status, durationMs: Date.now() - t0 }, 'proxy request done');
     return res;
   } catch (e) {
-    logger.warn({ scope: 'proxy', via: proxyUrl, endpointId: ep.id, url: urlHost(input), durationMs: Date.now() - t0, error: e instanceof Error ? e.message : String(e) }, 'proxy request failed');
+    logger.warn({ scope: 'proxy', via: maskedProxyUrl, endpointId: ep.id, url: urlHost(input), durationMs: Date.now() - t0, error: e instanceof Error ? e.message : String(e) }, 'proxy request failed');
     throw e;
   } finally {
     releaseProxy(ep);

@@ -233,7 +233,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           } catch {}
           return null;
         };
-        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[], reuse?: ReadonlyMap<number, { target: string; nodeId: string }>) => {
+        const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5'; username?: string | undefined; password?: string | undefined } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[], reuse?: ReadonlyMap<number, { target: string; nodeId: string }>) => {
           if (batch.length === 0) return { ok: false };
           const first = batchFirst(batch);
           const firstText = first.sourceText ?? first.text;
@@ -749,7 +749,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           }
           // 先选代理节点：本批共用这一个代理，之后再按优先级选翻译节点；失败只换翻译节点
           const pickedProxy = proxyPool?.enabled ? proxyPool.pick() : undefined;
-          const batchProxyArg = pickedProxy ? { host: pickedProxy.host, port: pickedProxy.port, protocol: pickedProxy.protocol } : null;
+          const batchProxyArg = pickedProxy ? { host: pickedProxy.host, port: pickedProxy.port, protocol: pickedProxy.protocol, ...(pickedProxy.username ? { username: pickedProxy.username } : {}), ...(pickedProxy.password ? { password: pickedProxy.password } : {}) } : null;
           const batchUsedProxy = pickedProxy ? `${pickedProxy.protocol ?? 'http'}://${pickedProxy.host}:${pickedProxy.port}` : null;
           let nodeId = firstRow.preferred_node || '';
           if (nodeId && sched.isNodeAtCap(nodeId)) {
@@ -765,7 +765,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const node = schedNodes.find(n => n.id === nodeId);
           const maxChars = node?.maxChars ?? 5000;
           const target = Math.floor(maxChars * TARGET_RATIO);
-          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5' } | null; usedProxy?: string | null; proxyId?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[] = [];
+          const batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5'; username?: string | undefined; password?: string | undefined } | null; usedProxy?: string | null; proxyId?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[] = [];
           // §4.1 发送预处理（send-text 一处）：字面 \# → 真实换行；原文存 sourceText
           // §4.2 预检只检候选批：先按发送后文本字符预算（含每界 6 字符分隔符）与 cap 30 算候选，
           // 候选内任一条含字面 #### 则该批改单发第一条（不拼 ####，避免假边界/吞后文）

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare, cachedAll } from '../statement-cache.js';
 
-export const PROXY_ENDPOINT_COLUMNS = 'id, host, port, protocol, healthy, latency, last_check, fail_count, active, upstream_subscription, ping_fail_count, priority, last_success_at';
+export const PROXY_ENDPOINT_COLUMNS = 'id, host, port, protocol, healthy, latency, last_check, fail_count, active, upstream_subscription, ping_fail_count, priority, last_success_at, username, password';
 export const PROXY_SUBSCRIPTION_COLUMNS = 'id, url, fail_count, last_refresh_at, last_error, status, removed_at';
 
 type SqlVal = string | number | null;
@@ -20,6 +20,8 @@ export interface ProxyEndpointRow {
   priority?: number;
   active: number;
   upstream_subscription?: string | null;
+  username?: string | null;
+  password?: string | null;
   [key: string]: unknown;
 }
 
@@ -52,9 +54,11 @@ export function insertProxyEndpoint(db: DatabaseSync, e: {
   pingFailCount: number;
   priority: number;
   lastSuccessAt: number;
+  username?: string | null;
+  password?: string | null;
 }): void {
-  cachedPrepare(db, 'INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active,upstream_subscription,ping_fail_count,priority,last_success_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(e.id, e.host, e.port, e.protocol, e.healthy, e.latency, e.lastCheck, e.failCount, e.active, e.upstreamSubscription, e.pingFailCount, e.priority, e.lastSuccessAt);
+  cachedPrepare(db, 'INSERT INTO proxy_endpoints (id,host,port,protocol,healthy,latency,last_check,fail_count,active,upstream_subscription,ping_fail_count,priority,last_success_at,username,password) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(e.id, e.host, e.port, e.protocol, e.healthy, e.latency, e.lastCheck, e.failCount, e.active, e.upstreamSubscription, e.pingFailCount, e.priority, e.lastSuccessAt, e.username ?? null, e.password ?? null);
 }
 
 export function insertProxySubscription(db: DatabaseSync, s: {

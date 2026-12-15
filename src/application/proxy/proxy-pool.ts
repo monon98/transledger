@@ -5,6 +5,7 @@
 import { parse } from 'yaml';
 import { randomUUID } from 'node:crypto';
 import { ClashYamlSchema, type ClashYaml } from '../../domain/translation/api-schemas.js';
+import { proxyFetch } from '../../infrastructure/proxy/proxy-fetch.js';
 
 export interface ProxyEndpoint {
   id: string;
@@ -20,6 +21,8 @@ export interface ProxyEndpoint {
   priority: number;
   active: boolean;
   upstreamSubscription: string | null;
+  username?: string | undefined;
+  password?: string | undefined;
   dormantSince?: number | undefined;
   probeAfter?: number | undefined;
   probeAttempts?: number | undefined;
@@ -155,8 +158,12 @@ export function createProxyPool(
       const proto = p.type === 'socks5' ? 'socks5' : 'http';
       const host = String(p.server);
       const port = Number(p.port);
+      const username = p.username ? String(p.username) : undefined;
+      const password = p.password ? String(p.password) : undefined;
       const existing = endpoints.find(e => e.host === host && e.port === port && e.protocol === proto);
       if (existing) {
+        if (!existing.username && username) existing.username = username;
+        if (!existing.password && password) existing.password = password;
         if (existing.upstreamSubscription === null && upstreamSubscription) existing.upstreamSubscription = upstreamSubscription;
         // preserve state
         continue;
@@ -166,6 +173,8 @@ export function createProxyPool(
         id, host, port, protocol: proto, healthy: true, latency: -1, lastCheck: 0,
         lastSuccessAt: 0, pingFailCount: 0, failCount: 0, priority: 100, active: false,
         upstreamSubscription,
+        ...(username ? { username } : {}),
+        ...(password ? { password } : {}),
       });
       added++;
     }
@@ -178,7 +187,7 @@ export function createProxyPool(
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 10000);
-      await fetch(`http://${ep.host}:${ep.port}`, { signal: ctrl.signal });
+      await proxyFetch('http://example.com/', { signal: ctrl.signal }, ep);
       clearTimeout(t);
       ep.latency = Date.now() - start;
       ep.healthy = true;

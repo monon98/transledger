@@ -95,6 +95,8 @@ export const ClashProxySchema = z.object({
   port: z.number().or(z.string().transform(Number)),
   type: z.enum(['http', 'socks5']).optional(),
   name: z.string().optional(),
+  username: z.string().optional(),
+  password: z.string().optional(),
 });
 
 export const ClashYamlSchema = z.object({

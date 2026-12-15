@@ -107,6 +107,8 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       lastSuccessAt: r.last_success_at ?? 0, pingFailCount: r.ping_fail_count ?? 0,
       failCount: r.fail_count, priority: r.priority ?? 100, active: !!r.active,
       upstreamSubscription: r.upstream_subscription ?? null,
+      ...(r.username ? { username: r.username } : {}),
+      ...(r.password ? { password: r.password } : {}),
     });
     // 端点加载完成后重新应用上限，裁剪超限的激活节点（经 setter 触发裁剪；用局部变量避免自赋值写法）
     const currentMaxActive = proxyPool.maxActive;
@@ -149,7 +151,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     try {
       const db = storage.db;
       clearProxyTables(db);
-      for (const e of proxyPool.endpoints) insertProxyEndpoint(db, { id: e.id, host: e.host, port: e.port, protocol: e.protocol, healthy: e.healthy ? 1 : 0, latency: e.latency, lastCheck: e.lastCheck, failCount: e.failCount, active: e.active ? 1 : 0, upstreamSubscription: e.upstreamSubscription, pingFailCount: e.pingFailCount, priority: e.priority, lastSuccessAt: e.lastSuccessAt });
+      for (const e of proxyPool.endpoints) insertProxyEndpoint(db, { id: e.id, host: e.host, port: e.port, protocol: e.protocol, healthy: e.healthy ? 1 : 0, latency: e.latency, lastCheck: e.lastCheck, failCount: e.failCount, active: e.active ? 1 : 0, upstreamSubscription: e.upstreamSubscription, pingFailCount: e.pingFailCount, priority: e.priority, lastSuccessAt: e.lastSuccessAt, username: e.username ?? null, password: e.password ?? null });
       for (const s of proxyPool.subscriptions) insertProxySubscription(db, { id: s.id, url: s.url, failCount: s.failCount, lastRefreshAt: s.lastRefreshAt, lastError: s.lastError, status: s.status, removedAt: s.removedAt });
       // settings 写有效值（待应用快照优先）：ping/refresh 定时路径也会调 saveProxy，若写回池现值会把待应用草稿冲回旧值
       const eff = effectiveProxySettings();
@@ -238,7 +240,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     status: s.status,
     removedAt: s.removedAt,
   }));
-  const sortEndpoints = () => proxyPool.endpoints.slice().sort((a: ProxyEndpoint, b: ProxyEndpoint) => {
+  const sortEndpoints = () => proxyPool.endpoints.map((e) => { const { username: _u, password: _p, ...rest } = e; return { ...rest, hasCredentials: !!(e.username || e.password) }; }).sort((a, b) => {
     if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
     if (a.priority !== b.priority) return b.priority - a.priority;
     const la = a.latency < 0 ? 99999 : a.latency;

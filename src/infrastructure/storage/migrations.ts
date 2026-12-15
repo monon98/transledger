@@ -181,7 +181,7 @@ export const MIGRATIONS: Migration[] = [
       alter('ALTER TABLE queue ADD COLUMN preferred_node TEXT');
       alter('ALTER TABLE queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 0');
       alter('ALTER TABLE queue ADD COLUMN avoid_node TEXT');
-      for (const col of ['upstream_subscription TEXT', 'ping_fail_count INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 100', 'last_success_at INTEGER NOT NULL DEFAULT 0']) alter(`ALTER TABLE proxy_endpoints ADD COLUMN ${col}`);
+      for (const col of ['upstream_subscription TEXT', 'ping_fail_count INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 100', 'last_success_at INTEGER NOT NULL DEFAULT 0', 'username TEXT', 'password TEXT']) alter(`ALTER TABLE proxy_endpoints ADD COLUMN ${col}`);
       for (const col of ["fail_count INTEGER NOT NULL DEFAULT 0", "last_refresh_at INTEGER NOT NULL DEFAULT 0", "last_error TEXT", "status TEXT NOT NULL DEFAULT 'active'", "removed_at INTEGER"]) alter(`ALTER TABLE proxy_subscriptions ADD COLUMN ${col}`);
       alter('ALTER TABLE proxy_subscriptions ADD COLUMN id TEXT');
       alter('ALTER TABLE nodes ADD COLUMN last_failure_type TEXT');
@@ -283,7 +283,7 @@ function ensureColumns(db: DatabaseSync): void {
     audit_log: ['id TEXT', 'task_id TEXT', "actor TEXT NOT NULL DEFAULT ''", "action TEXT NOT NULL DEFAULT ''", 'target TEXT', 'result TEXT', 'ts INTEGER NOT NULL DEFAULT 0', 'meta TEXT'],
     // glossary.task_id 故意可空添加：触发 upgradeGlossaryPk 的 notnull=0 判定并升级复合主键
     glossary: ["term TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT ''", 'target TEXT', 'task_id TEXT', 'retranslate INTEGER NOT NULL DEFAULT 0', 'count INTEGER NOT NULL DEFAULT 1', "source TEXT NOT NULL DEFAULT 'extracted'", 'normalized_key TEXT', 'cluster_id TEXT', 'created_at INTEGER NOT NULL DEFAULT 0'],
-    proxy_endpoints: ['id TEXT', "host TEXT NOT NULL DEFAULT ''", 'port INTEGER NOT NULL DEFAULT 0', "protocol TEXT NOT NULL DEFAULT ''", 'healthy INTEGER NOT NULL DEFAULT 1', 'latency INTEGER NOT NULL DEFAULT -1', 'last_check INTEGER NOT NULL DEFAULT 0', 'fail_count INTEGER NOT NULL DEFAULT 0', 'active INTEGER NOT NULL DEFAULT 0', 'upstream_subscription TEXT', 'ping_fail_count INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 100', 'last_success_at INTEGER NOT NULL DEFAULT 0'],
+    proxy_endpoints: ['id TEXT', "host TEXT NOT NULL DEFAULT ''", 'port INTEGER NOT NULL DEFAULT 0', "protocol TEXT NOT NULL DEFAULT ''", 'healthy INTEGER NOT NULL DEFAULT 1', 'latency INTEGER NOT NULL DEFAULT -1', 'last_check INTEGER NOT NULL DEFAULT 0', 'fail_count INTEGER NOT NULL DEFAULT 0', 'active INTEGER NOT NULL DEFAULT 0', 'upstream_subscription TEXT', 'ping_fail_count INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 100', 'last_success_at INTEGER NOT NULL DEFAULT 0', 'username TEXT', 'password TEXT'],
     proxy_subscriptions: ['id TEXT', "url TEXT NOT NULL DEFAULT ''", 'fail_count INTEGER NOT NULL DEFAULT 0', 'last_refresh_at INTEGER NOT NULL DEFAULT 0', 'last_error TEXT', "status TEXT NOT NULL DEFAULT 'active'", 'removed_at INTEGER'],
     proxy_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
     entry_versions: ['id INTEGER', "task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', 'target TEXT', 'node_id TEXT', 'selected INTEGER NOT NULL DEFAULT 0', 'created_at INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''"],

@@ -63,7 +63,7 @@ export async function loadProxy(ctx: AppContext) {
 
   const epRow = (e: Record<string, unknown>, showToggle: unknown) => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}</td><td>${esc(epStatus(e))} ${e.healthy ? '✓' : '✗'}</td><td>${esc((e.latency as number) >= 0 ? (e.latency as number) : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td class="cell-upstream">${esc(e.upstreamSubscription || '-')}</td>
+    tr.innerHTML = `<td>${esc(e.id)}</td><td>${esc(e.host)}</td><td>${esc(e.port)}</td><td>${esc(e.protocol)}${e.hasCredentials ? ' 🔐' : ''}</td><td>${esc(epStatus(e))} ${e.healthy ? '✓' : '✗'}</td><td>${esc((e.latency as number) >= 0 ? (e.latency as number) : '-')}</td><td>${esc(e.priority ?? 0)}</td><td>${esc(e.pingFailCount ?? 0)}</td><td class="cell-upstream">${esc(e.upstreamSubscription || '-')}</td>
       <td>
         ${showToggle ? `<button class="act-btn" data-id="${esc(e.id)}" data-active="${esc(e.active)}">${e.active ? '停用' : '激活'}</button>` : ''}
         <button class="del-btn" data-id="${esc(e.id)}">删除</button>
