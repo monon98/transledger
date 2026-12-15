@@ -50,8 +50,20 @@ describe('classifyEntryText generic skips', () => {
     expect(classifyEntryText('Hello world, this is a sentence.')).toEqual({ skipReason: null, tags: [] });
     expect(classifyEntryText('Oakshire')).toEqual({ skipReason: 'command', tags: [] });
     expect(classifyEntryText('Add')).toEqual({ skipReason: null, tags: [] });
-    expect(classifyEntryText('use_item')).toEqual({ skipReason: null, tags: [] });
-    expect(classifyEntryText('MOUSE ICON 48')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('MOUSE NAME Father')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('LEVEL 5')).toEqual({ skipReason: null, tags: [] });
+  });
+
+  it('skips new debris predicates (hex/symbol/filename/camel/quote/script-op)', () => {
+    expect(classifyEntryText('#14151f').skipReason).toBe('numeric');
+    expect(classifyEntryText('--').skipReason).toBe('code');
+    expect(classifyEntryText('Doodads.json').skipReason).toBe('id');
+    expect(classifyEntryText('onComplete').skipReason).toBe('command');
+    expect(classifyEntryText('"KatelynFace_2').skipReason).toBe('code');
+    expect(classifyEntryText("$line -eq 'on").skipReason).toBe('code');
+    expect(classifyEntryText('//forums.rpgmakerweb.com/')).toEqual({ skipReason: 'id', tags: [] });
+    expect(classifyEntryText('use_item').skipReason).toBe('id');
+    expect(classifyEntryText('MOUSE ICON 48').skipReason).toBe('id');
   });
 
   it('generic rules also apply under rvpacker context', () => {
@@ -86,8 +98,8 @@ describe('isSkippableText', () => {
 
 describe('TEXT_RULES registry', () => {
   it('has generic skips and one rvpacker tag in priority order', () => {
-    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'pure-code', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'id-token', 'resource-path', 'pascal-command', 'command-sequence', 'single-capital-word', 'notetag-line', 'in-game-name']);
-    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(12);
+    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'hex-color', 'pure-code', 'pure-symbol', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'quote-fragment', 'id-token', 'resource-path', 'filename', 'pascal-command', 'camel-command', 'command-sequence', 'single-capital-word', 'notetag-line', 'in-game-name']);
+    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(17);
     expect(TEXT_RULES.filter((r) => r.scope === 'rvpacker')).toHaveLength(1);
   });
 });

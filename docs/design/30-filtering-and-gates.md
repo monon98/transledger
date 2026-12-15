@@ -13,7 +13,7 @@ flowchart TD
     B -- 是 --> C1[继承译文与状态<br/>channel=reused]
     B -- 否 --> C2{自带译文?}
     C2 -- 是 --> C3[落 translated<br/>不判跳过]
-    C2 -- 否 --> D{命中跳过规则?<br/>11 类谓词, 见 §1}
+    C2 -- 否 --> D{命中跳过规则?<br/>17 类谓词, 见 §1}
     D -- 是 --> C4[no_translation<br/>target=原文, 不入队]
     D -- 否 --> E[untranslated 入队]
     E --> F{运行复用?<br/>同 hash 已有已译兄弟}
@@ -21,11 +21,11 @@ flowchart TD
     F -- 否 --> H[发送节点翻译]
     H --> G
     G --> I{术语门禁 + QA 门禁<br/>见 §2}
-    I -- 过 --> J[translated / retranslated]
+    I -- 过 --> J[translated]
     I -- 未过 --> K{特殊逃生门<br/>见 §3}
     K -- 保留原文判定命中 --> L[kept_original]
     K -- 译文==原文且无可译形态 --> L
-    K -- 否 --> M[gate_failed<br/>error=失败检查名]
+    K -- 否 --> M[首译 gate_failed /<br/>重译 retranslated 待选择<br/>error=失败检查名]
     J --> N[导出按导入形状回填]
     L --> N
     C4 --> N
@@ -50,22 +50,29 @@ flowchart TD
 | # | 规则 id | reason | 命中条件（摘要） |
 | --- | --- | --- | --- |
 | 1 | `numeric` | numeric | 纯数字/千分位/百分比/数字日期/数字元组（全角数字先归一） |
-| 2 | `pure-code` | code | function/return/if/for 语句形；赋值且单词 ≤6；`{}`/`;` 组合且单词少的行 |
-| 3 | `call-expression` | code | `$对象.方法(参数)` 单行调用（调用前无空格，参数内无正文词） |
-| 4 | `control-sequence` | code | `\N[..]`/`\C[..]` 等控制码开头行，剥离转义与方括号后无 ≥3 字母词 |
-| 5 | `dollar-ref` | code | 纯变量链 `$gameVariables.value` 或纯 $ 表达式（剥离变量链后只剩数字/运算符） |
-| 6 | `colon-number` | code | 「标识符: 数字」编号标签整行，后续可跟冒号数字组（如 `potion: 176`；冒号后非纯数字不命中） |
-| 7 | `id-token` | id | 字母+数字后缀的资源编号、含数字蛇形键名、≥2 下划线的纯小写键名、长字母数字交错串 |
-| 8 | `resource-path` | id | 无空白资源路径：末尾斜杠、或最后一段带扩展名、或三段以上（如 `img/doodads/`、`data/enemies.json`；普通单词斜杠组合如 and/or 不命中） |
-| 9 | `pascal-command` | command | 大驼峰指令名：无空白、长度 ≥4、≥2 大写 + ≥1 小写（如 `ShowMessage`） |
-| 10 | `single-capital-word` | command | 单个大写开头词整行（总长 ≥4，如 `Frame`、`Patch`）；常见应答/感叹词（Hello、Thanks、Wait 等）除外 |
-| 11 | `notetag-line` | command | 单个 `<...>` 整行（参数为数字/短词、无句末标点、词 ≤6），或多标签以 `\#` 串联的复合链（段内词 ≤4） |
+| 2 | `hex-color` | numeric | 十六进制色值整条（`#000`、`#14151f`、`#rrggbbaa`） |
+| 3 | `pure-code` | code | function/return/if/for 语句形；赋值且单词 ≤6；`{}`/`;` 组合且单词少的行 |
+| 4 | `pure-symbol` | code | 纯符号串：无任何字母/数字（如 `--`、`====`、单独 `$`；纯标点条目同样命中） |
+| 5 | `call-expression` | code | `$对象.方法(参数)` 单行调用（调用前无空格，参数内无正文词） |
+| 6 | `control-sequence` | code | `\N[..]`/`\C[..]` 等控制码开头行，剥离转义与方括号后无 ≥3 字母词 |
+| 7 | `dollar-ref` | code | 纯变量链 `$gameVariables.value`、纯 $ 表达式，或脚本比较式（`$line -eq 'on` 类 `-eq/-ne/-le` 等运算符） |
+| 8 | `colon-number` | code | 「标识符: 数字」编号标签整行，后续可跟冒号数字组（如 `potion: 176`；冒号后非纯数字不命中） |
+| 9 | `quote-fragment` | code | 引号碎片：双引号奇数且以引号开头/结尾的截断串（`"KatelynFace_2`、`10px "`），或单引号开头的列表碎片（`'RSCinzel',`；中文引语与成句引语不命中） |
+| 10 | `id-token` | id | 字母+数字后缀的资源编号、蛇形单 token（单下划线起即可，如 `use_item`、`_cw`）、长字母数字交错串、全大写标签+数字参数行（`MOUSE ICON 1516`；单个全大写词+数字如 LEVEL 5 不命中） |
+| 11 | `resource-path` | id | 无空白资源路径：末尾斜杠、或最后一段带扩展名、或三段以上（如 `img/doodads/`、`data/enemies.json`；普通单词斜杠组合如 and/or 不命中），或协议相对 URL（`//forums.../`） |
+| 12 | `filename` | id | 文件名整条：无空白、已知资产扩展名结尾（如 `Doodads.json`、`.png`） |
+| 13 | `pascal-command` | command | 大驼峰指令名：无空白、长度 ≥4、≥2 大写 + ≥1 小写（如 `ShowMessage`） |
+| 14 | `camel-command` | command | 小驼峰单 token 指令名：小写开头、含小写→大写跳变、无空白、长 ≥4（如 `onClickSound`、`isPause`；iPhone 类品牌单字为已知误判面） |
+| 15 | `command-sequence` | command | 含驼峰化合物 token 的短命令串 |
+| 16 | `single-capital-word` | command | 单个大写开头词整行（总长 ≥4，如 `Frame`、`Patch`）；常见应答/感叹词（Hello、Thanks、Wait 等）除外 |
+| 17 | `notetag-line` | command | 单个 `<...>` 整行（参数为数字/短词、无句末标点、词 ≤6），或多标签以 `\#` 串联的复合链（段内词 ≤4） |
 
 打标（不跳过）：`in-game-name` —— IN-GAME 前缀词条打标，格式内语义保留译文前缀。
 
 设计要点：
 - 谓词只看原文文本（+ txt 的 inGame 上下文），不查术语表；正文提及 `$` 变量、带空格的短语刻意不命中；单大写词仅整行单列时命中（应答感叹词除外），避免误伤真文本。
 - 这些规则的历史背景与逐类正反例见 `tests/unit/text/special.test.ts`、`rules.test.ts`。
+- 2026-12-15 增补（源于 ManualTransFile 任务未译残片复盘）：色值、纯符号、文件名、协议相对 URL、小驼峰指令、引号碎片、脚本比较运算符、全大写标签+数字参数、蛇形放宽至单下划线——均只拦"整条即残片"形态，不扩到含正文词的句子；单引号奇数（撇号）、无 CJK 短条、数字重条、≤3 字短条经抽样确认误伤面大，明确不设规则。
 
 ## 2. 详细：QA 与术语门禁
 

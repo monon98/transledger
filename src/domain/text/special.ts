@@ -165,8 +165,15 @@ export function isVariableRefText(text: string): boolean {
   const chain = /\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\s[\]]+\])*/g;
   const stripped = t.replace(chain, '');
   if (stripped === t) return false;
-  if (!/(?:===|!==|==|!=|>=|<=|&&|\|\||[<>!])/.test(t)) return false;
-  return /^[\s0-9.+\-*/%()!<>=&|]+$/.test(stripped);
+  if (/(?:===|!==|==|!=|>=|<=|&&|\|\||[<>!])/.test(t)) {
+    return /^[\s0-9.+\-*/%()!<>=&|]+$/.test(stripped);
+  }
+  // 脚本比较运算符（PowerShell/Batch 形）：$tick % 10 -eq 0、$line -eq 'on
+  if (t.length <= 80 && !/[\u3400-\u9fff]/.test(t)) {
+    const expr = /^(?:\$[A-Za-z_][\w.]*(?:\s*[-+*/%]\s*(?:\$?[A-Za-z_][\w.]*|\d+(?:\.\d+)?|'[^']*'|"[^"]*"))*|\d+(?:\.\d+)?|'[^']*'|"[^"]*")\s+-(?:eq|ne|lt|le|gt|ge|is|in|like|match|contains|notlike|notmatch|notin)\b/i;
+    if (expr.test(t)) return true;
+  }
+  return false;
 }
 
 /**
@@ -176,23 +183,32 @@ export function isVariableRefText(text: string): boolean {
  *  - 字母+2 位以上数字后缀：EV001、fog12、COVID19
  *  - 小写词+1 位数字：fog4、item2
  *  - 数字+2 位以上字母：1080p
- *  - 带数字的蛇形标识：item_001、map_2
- *  - 无数字小写蛇形键名（≥2 个下划线）：welcome_to_adorevia（单下划线词组如 use_item 不命中）
+ *  - 蛇形单 token（单下划线起，含无数字键名）：item_001、add_enemy、_cw
  *  - 长字母数字交错 token（长度 ≥16、字母数字混合、字母-数字切换 ≥2 次）：编码/哈希串
+ *  - 全大写标签+数字参数行（≥2 个全大写词 + 数字 token）：MOUSE ICON 1516
  *
- * 不命中：纯单词/专名（Oakshire、Add）、含空格短语、R2D2/C3PO 类短交错名、全大写词组+数字的显示标签（MOUSE ICON 48）。
+ * 不命中：纯单词/专名（Oakshire、Add）、含空格短语、R2D2/C3PO 类短交错名、单标签词+数字（LEVEL 5）。
  * @param text 待判定文本。
  * @returns 是否为纯 ID token。
  */
 export function isIdTokenText(text: string): boolean {
   const t = text.trim();
+  // 全大写标签 + 数字参数行（MOUSE ICON 1516）：≥2 个全大写字母词 + ≥1 个纯数字 token，
+  // 全 token 仅大写字母/数字（LEVEL 5 类单标签词不命中，仍走翻译路径）
+  {
+    const toks = t.split(/\s+/).filter(Boolean);
+    if (toks.length >= 3 && toks.length <= 5 && toks.every((x) => /^[A-Z0-9]+$/.test(x))) {
+      const alpha = toks.filter((x) => /^[A-Z]{3,}$/.test(x));
+      const nums = toks.filter((x) => /^\d+$/.test(x));
+      if (alpha.length >= 2 && nums.length >= 1) return true;
+    }
+  }
   if (t.length < 3 || /\s/.test(t)) return false;
   if (/^[A-Za-z]{1,6}\d{2,}$/.test(t)) return true;
   if (/^[a-z]{2,}\d$/.test(t)) return true;
   if (/^\d+[A-Za-z]+$/.test(t)) return true;
-  if (/^[A-Za-z][A-Za-z0-9_]*(_[A-Za-z0-9_]+)+$/.test(t) && /\d/.test(t)) return true;
-  // 无数字小写蛇形键名（≥2 个下划线，单下划线词组保留翻译路径）
-  if (/^[a-z][a-z0-9]*(_[a-z0-9]+){2,}$/.test(t)) return true;
+  // 蛇形单 token（单下划线起即可，含前导入下划线，如 item_001、add_enemy、_cw）：含下划线且下划线后有单词字符
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(t) && /_[A-Za-z0-9]/.test(t)) return true;
   // 长字母数字交错 token（编码/哈希串）
   if (t.length >= 16 && /^[A-Za-z0-9]+$/.test(t) && /[A-Za-z]/.test(t) && /\d/.test(t)) {
     let transitions = 0;
@@ -277,6 +293,8 @@ export function isResourcePathText(text: string): boolean {
   const t = text.trim();
   if (!t || /\s/.test(t)) return false;
   if (/^https?:\/\/\S+$/.test(t)) return true;
+  // 协议相对 URL 整条（//forums.rpgmakerweb.com/）
+  if (/^\/\/\S+$/.test(t)) return true;
   if (!t.includes('/')) return false;
   const body = t.split('/').filter((s) => s !== '');
   if (body.length < 2) return false;
@@ -289,6 +307,72 @@ export function isResourcePathText(text: string): boolean {
  */
 export function isColonNumberCodeText(text: string): boolean {
   return /^[A-Za-z][A-Za-z0-9_-]*\s*:\s*-?\d+(?:\s*:\s*-?\d+)*$/.test(text.trim());
+}
+
+/**
+ * 判断是否为十六进制色值整条（#000、#14151f、#rrggbbaa 类），纯数据值无需翻译。
+ */
+export function isHexColorText(text: string): boolean {
+  return /^#[\da-fA-F]{3,8}$/.test(text.trim());
+}
+
+/**
+ * 判断是否为纯符号串（无任何字母/数字，如 `--`、`====`、单独 `$`/`-=`）：无可译内容。
+ * 纯标点条目（`……`、`！！！`）同样命中；含 CJK 字母者不命中。
+ */
+export function isPureSymbolText(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return !/[\p{L}\p{N}]/u.test(t);
+}
+
+const ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg|ico|ogg|mp3|wav|flac|m4a|json|txt|html?|xml|js|css|ts|ttf|otf|woff2?|zip|rpgmvp|rpgmvo|wasm)$/i;
+
+/**
+ * 判断是否为文件名整条（无空白、已知资产扩展名结尾，如 `Doodads.json`、`.png`）：资源名无需翻译。
+ */
+export function isFilenameText(text: string): boolean {
+  const t = text.trim();
+  if (!t || /\s/.test(t)) return false;
+  if (!/^[\w.\-]+$/.test(t)) return false;
+  return ASSET_EXT_RE.test(t);
+}
+
+/**
+ * 判断是否为小驼峰单 token 指令名（onClickSound、isPause、questNew 类）。
+ * 与 isPascalCaseCommand 对称：小写开头、含小写→大写跳变、无空白、长度 ≥4。
+ * 已知误判面：iPhone/eBay 类品牌单字条目（游戏文本中单字条目出现品牌名概率极低，接受）。
+ */
+export function isCamelCaseCommand(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 4 || /\s/.test(t)) return false;
+  if (!/^[a-z][A-Za-z0-9_]*$/.test(t)) return false;
+  return /[a-z][A-Z]/.test(t);
+}
+
+/**
+ * 判断是否为引号碎片（JS/CSS/列表文件抽出的截断串）。
+ * 命中：双引号奇数且以 `"` 开头或结尾（`"KatelynFace_2`、`10px "`）；
+ * 单引号开头且单引号奇数、非 CJK 文本（`'RSCinzel',`、`' OUTPUT`）。
+ * 正常成句引语（双引号成对、收尾标点+多词）与中文引语开头不命中。
+ */
+export function isQuoteFragmentText(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 120) return false;
+  const dq = (t.match(/"/g) ?? []).length;
+  if (dq % 2 === 1 && (t.startsWith('"') || t.endsWith('"'))) {
+    const words = t.match(/[A-Za-z]+/g) ?? [];
+    if (words.length >= 6 && /[.!?]\s*$/.test(t)) return false;
+    return true;
+  }
+  const sq = (t.match(/'/g) ?? []).length;
+  if (t.startsWith("'") && (sq % 2 === 1 || t.endsWith("',"))) {
+    if (/[\u3400-\u9fff]/.test(t)) return false;
+    const words = t.match(/[A-Za-z]+/g) ?? [];
+    if (words.length >= 6 && /[.!?]\s*$/.test(t)) return false;
+    return true;
+  }
+  return false;
 }
 
 const SINGLE_WORD_UTTERANCES = new Set(['Hello', 'Thanks', 'Please', 'Sorry', 'Wait', 'Stop', 'Look', 'Come']);
@@ -333,12 +417,12 @@ export function isUntranslatableShape(text: string): boolean {
 export function processSpecialText(text: string): SpecialTextResult {
   const normalized = normalizeText(text);
   if (normalized.length === 0) return { normalized, skipped: true, reason: 'empty' };
-  if (isPureCodeText(normalized)) return { normalized, skipped: true, reason: 'code' };
+  if (isPureCodeText(normalized) || isPureSymbolText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isVariableRefText(normalized)) return { normalized, skipped: true, reason: 'code' };
-  if (isCallExpressionCodeText(normalized) || isControlSequenceLineText(normalized) || isColonNumberCodeText(normalized)) return { normalized, skipped: true, reason: 'code' };
-  if (isNoTranslationText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
-  if (isIdTokenText(normalized) || isResourcePathText(normalized)) return { normalized, skipped: true, reason: 'id' };
-  if (isPascalCaseCommand(normalized) || isSingleCapitalWordText(normalized)) return { normalized, skipped: true, reason: 'command' };
+  if (isCallExpressionCodeText(normalized) || isControlSequenceLineText(normalized) || isColonNumberCodeText(normalized) || isQuoteFragmentText(normalized)) return { normalized, skipped: true, reason: 'code' };
+  if (isNoTranslationText(normalized) || isHexColorText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
+  if (isIdTokenText(normalized) || isResourcePathText(normalized) || isFilenameText(normalized)) return { normalized, skipped: true, reason: 'id' };
+  if (isPascalCaseCommand(normalized) || isCamelCaseCommand(normalized) || isSingleCapitalWordText(normalized)) return { normalized, skipped: true, reason: 'command' };
   if (isNotetagLineText(normalized)) return { normalized, skipped: true, reason: 'command' };
   return { normalized, skipped: false };
 }

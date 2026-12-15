@@ -11,7 +11,7 @@
  *
  * 单项谓词实现见 special.ts，本文件只做组合与顺序（顺序即优先级：numeric > code > dollar-ref > id > command）。
  */
-import { isCallExpressionCodeText, isColonNumberCodeText, isCommandSequenceText, isControlSequenceLineText, isIdTokenText, isNoTranslationText, isNotetagLineText, isPascalCaseCommand, isPureCodeText, isResourcePathText, isSingleCapitalWordText, isVariableRefText } from './special.js';
+import { isCallExpressionCodeText, isCamelCaseCommand, isColonNumberCodeText, isCommandSequenceText, isControlSequenceLineText, isFilenameText, isHexColorText, isIdTokenText, isNoTranslationText, isNotetagLineText, isPascalCaseCommand, isPureCodeText, isPureSymbolText, isQuoteFragmentText, isResourcePathText, isSingleCapitalWordText, isVariableRefText } from './special.js';
 
 /** 规则作用域：generic 通用 / rvpacker 格式专属。 */
 export type RuleScope = 'generic' | 'rvpacker';
@@ -39,14 +39,19 @@ export interface TextRule {
 /** 规则注册表（按序即优先级；skip 规则命中第一条生效）。 */
 export const TEXT_RULES: readonly TextRule[] = [
   { id: 'numeric', scope: 'generic', disposition: 'skip', skipReason: 'numeric', matches: (t) => isNoTranslationText(t) },
+  { id: 'hex-color', scope: 'generic', disposition: 'skip', skipReason: 'numeric', matches: (t) => isHexColorText(t) },
   { id: 'pure-code', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isPureCodeText(t) },
+  { id: 'pure-symbol', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isPureSymbolText(t) },
   { id: 'call-expression', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isCallExpressionCodeText(t) },
   { id: 'control-sequence', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isControlSequenceLineText(t) },
   { id: 'dollar-ref', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isVariableRefText(t) },
   { id: 'colon-number', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isColonNumberCodeText(t) },
+  { id: 'quote-fragment', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isQuoteFragmentText(t) },
   { id: 'id-token', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isIdTokenText(t) },
   { id: 'resource-path', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isResourcePathText(t) },
+  { id: 'filename', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isFilenameText(t) },
   { id: 'pascal-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isPascalCaseCommand(t) },
+  { id: 'camel-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isCamelCaseCommand(t) },
   { id: 'command-sequence', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isCommandSequenceText(t) },
   { id: 'single-capital-word', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isSingleCapitalWordText(t) },
   { id: 'notetag-line', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isNotetagLineText(t) },

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape, isResourcePathText, isColonNumberCodeText, isSingleCapitalWordText, isCommandSequenceText } from '../../../src/domain/text/special.js';
+import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape, isResourcePathText, isColonNumberCodeText, isSingleCapitalWordText, isCommandSequenceText, isHexColorText, isPureSymbolText, isFilenameText, isCamelCaseCommand, isQuoteFragmentText } from '../../../src/domain/text/special.js';
 
 describe('special text', () => {
   it('normalizes NFC and removes zero-width', () => {
@@ -173,15 +173,16 @@ describe('isIdTokenText', () => {
   const included = [
     'EV001', 'EV002', 'fog4', 'fog12', 'COVID19', '1080p', 'item_001', 'map_2',
     'welcome_to_adorevia', '2e2e3761362c612h313530262568252868',
+    'use_item', 'add_enemy', '_cw', 'MOUSE ICON 1516', 'MOUSE ICON 48',
   ];
   it.each(included)('includes %j', (t) => {
     expect(isIdTokenText(t)).toBe(true);
   });
 
   const excluded = [
-    'Oakshire', 'Add', 'Lie', 'R2D2', 'C3PO', 'Ab1', 'A1b', 'use_item',
+    'Oakshire', 'Add', 'Lie', 'R2D2', 'C3PO', 'Ab1', 'A1b',
     'RS_Credits epilogue card', 'Hello', '42', '',
-    'abcdefghijklmnopqr12', 'abcdefghijklmnop', 'MOUSE ICON 48',
+    'abcdefghijklmnopqr12', 'abcdefghijklmnop', 'LEVEL 5', 'MOUSE NAME Father',
   ];
   it.each(excluded)('excludes %j', (t) => {
     expect(isIdTokenText(t)).toBe(false);
@@ -254,5 +255,61 @@ describe('isSingleCapitalWordText', () => {
   const excluded = ['Hello', 'Yes', 'Add', 'Hello world', 'FRAME', 'McDonald'];
   it.each(excluded)('excludes %j', (t) => {
     expect(isSingleCapitalWordText(t)).toBe(false);
+  });
+});
+
+describe('isHexColorText', () => {
+  const included = ['#000', '#14151f', '#f19648', '#F5D259', '#aabbccdd'];
+  it.each(included)('includes %j', (t) => { expect(isHexColorText(t)).toBe(true); });
+  const excluded = ['#12', 'No. 5', '#hello world', 'color #fff here'];
+  it.each(excluded)('excludes %j', (t) => { expect(isHexColorText(t)).toBe(false); });
+});
+
+describe('isPureSymbolText', () => {
+  const included = ['--', '====', '$', '-=', '*=', '……', '！！！'];
+  it.each(included)('includes %j', (t) => { expect(isPureSymbolText(t)).toBe(true); });
+  const excluded = ['', 'hello', '42', '金币'];
+  it.each(excluded)('excludes %j', (t) => { expect(isPureSymbolText(t)).toBe(false); });
+});
+
+describe('isFilenameText', () => {
+  const included = ['.png', '_index.json', 'Doodads.json', 'Quests.json', 'theme01.ogg'];
+  it.each(included)('includes %j', (t) => { expect(isFilenameText(t)).toBe(true); });
+  const excluded = ['Hello world.txt', 'Mr.Data', 'my file.png', 'plainword'];
+  it.each(excluded)('excludes %j', (t) => { expect(isFilenameText(t)).toBe(false); });
+});
+
+describe('isCamelCaseCommand', () => {
+  const included = ['onClickSound', 'onComplete', 'isPause', 'questNew', 'onReverseComplete'];
+  it.each(included)('includes %j', (t) => { expect(isCamelCaseCommand(t)).toBe(true); });
+  const excluded = ['hello', 'Hello', 'add', 'hello world', 'McDonald'];
+  it.each(excluded)('excludes %j', (t) => { expect(isCamelCaseCommand(t)).toBe(false); });
+});
+
+describe('isQuoteFragmentText', () => {
+  const included = ['"KatelynFace_2', '"Wanted', '" slot', '10px "', "'RSCinzel',", "' OUTPUT", '" does not exist in the texture cache'];
+  it.each(included)('includes %j', (t) => { expect(isQuoteFragmentText(t)).toBe(true); });
+  const excluded = ['"Hello world," she said.', "'补给品'？", 'He said "hi there" today.', "Ni'lvyan Scale Vest"];
+  it.each(excluded)('excludes %j', (t) => { expect(isQuoteFragmentText(t)).toBe(false); });
+});
+
+describe('script comparison operators in isVariableRefText', () => {
+  const included = ["$line -eq 'on", '$n -le 0', '$tick % 10 -eq 0', '$k -ne $last'];
+  it.each(included)('includes %j', (t) => { expect(isVariableRefText(t)).toBe(true); });
+  const excluded = ['$5 -in coins', 'price -eq 5 gold'];
+  it.each(excluded)('excludes %j', (t) => { expect(isVariableRefText(t)).toBe(false); });
+});
+
+describe('processSpecialText new predicates', () => {
+  it('skips hex color as no-translation', () => {
+    expect(processSpecialText('#14151f')).toMatchObject({ skipped: true, reason: 'no-translation' });
+  });
+  it('skips pure symbol and quote fragment as code', () => {
+    expect(processSpecialText('--')).toMatchObject({ skipped: true, reason: 'code' });
+    expect(processSpecialText('"KatelynFace_2')).toMatchObject({ skipped: true, reason: 'code' });
+  });
+  it('skips filename as id and camel command as command', () => {
+    expect(processSpecialText('Doodads.json')).toMatchObject({ skipped: true, reason: 'id' });
+    expect(processSpecialText('onComplete')).toMatchObject({ skipped: true, reason: 'command' });
   });
 });
