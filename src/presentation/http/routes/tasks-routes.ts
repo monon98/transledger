@@ -65,7 +65,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const total = agg?.total ?? 0;
         const done = agg?.done ?? 0;
         const st = runStats.get(t.id);
-        return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation: agg?.noTranslation ?? 0, retranslateTotal: agg?.retranslateTotal ?? 0, retranslateDone: agg?.retranslateDone ?? 0, stateCounts: agg?.stateCounts ?? {}, runStartedAt: t.run_started_at ?? null, runFinishedAt: t.run_finished_at ?? null, runDurationMs: t.run_started_at ? ((t.run_finished_at ?? Date.now()) - t.run_started_at) : null, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
+        return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation: agg?.noTranslation ?? 0, needsRetranslate: agg?.needsRetranslate ?? 0, pendingSelection: agg?.pendingSelection ?? 0, retranslateTotal: agg?.retranslateTotal ?? 0, retranslateDone: agg?.retranslateDone ?? 0, stateCounts: agg?.stateCounts ?? {}, runStartedAt: t.run_started_at ?? null, runFinishedAt: t.run_finished_at ?? null, runDurationMs: t.run_started_at ? ((t.run_finished_at ?? Date.now()) - t.run_started_at) : null, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
       });
     });
 

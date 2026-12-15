@@ -45,16 +45,18 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     const sc = (t.stateCounts && typeof t.stateCounts === 'object') ? t.stateCounts as Record<string, unknown> : {};
     const noTr = Number(sc.no_translation ?? 0) || 0;
     const gateFailed = Number(sc.gate_failed ?? 0) || 0;
-    const rtPending = Number(sc.retranslated ?? 0) || 0;
-    const rtNeeds = Number(sc.needs_retranslate ?? 0) || 0;
+    const rtPending = Number(t.pendingSelection ?? sc.retranslated ?? 0) || 0;
+    const rtNeeds = Number(t.needsRetranslate ?? sc.needs_retranslate ?? 0) || 0;
     const rtDone = Number(t.retranslateDone ?? 0) || 0;
-    const rtTotal = Number(t.retranslateTotal ?? 0) || (rtDone + rtNeeds + rtPending);
-    const rtTodo = Math.max(0, rtTotal - rtDone);
-    const progressText = (t.progress || '-')
-      + (noTr > 0 ? ` <span class="status-badge status-no_translation" title="纯数字/纯代码/命令词等规则跳过条目">无需翻译 ${noTr}</span>` : '')
+    const keptOriginal = Number(sc.kept_original ?? 0) || 0;
+    const progressText = ((t.progress && t.progress !== '-') ? '已结算 ' + t.progress : (t.progress || '-'))
+      + (noTr > 0 ? ` <span class="status-badge status-no_translation" title="纯数字/纯代码/命令词等规则跳过条目（已结算）">无需翻译 ${noTr}</span>` : '')
+      + (keptOriginal > 0 ? ` <span class="status-badge status-kept_original" title="保留原文条目（已结算）">保留原文 ${keptOriginal}</span>` : '')
       + (gateFailed > 0 ? ` <span class="status-badge status-gate_failed" title="门禁未过、已回落原文的条目，可在检查翻译管理处置">门禁未过 ${gateFailed}</span>` : '')
       + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
-      + (rtTotal > 0 ? ` <span class="status-badge status-needs_retranslate" title="待处理 ${rtTodo}（含待选择 ${rtPending}），重译已完成 ${rtDone}/${rtTotal}">重译 ${rtDone}/${rtTotal}</span>` : '')
+      + (rtNeeds > 0 ? ` <span class="status-badge status-needs_retranslate" title="译文被判失效、待重新翻译的条目（旧译文仅作参照）">待重译 ${rtNeeds}</span>` : '')
+      + (rtPending > 0 ? ` <span class="status-badge status-retranslated" title="重译已产生新译文、待选择版本的条目">待选择 ${rtPending}</span>` : '')
+      + (rtDone > 0 ? ` <span class="status-badge status-translated" title="有重译历史的词条中已采纳译文的条目数">历史已采纳 ${rtDone}</span>` : '')
       + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数（并行 ${esc(t.inFlight)}/${esc(t.cap)}）与各节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '节点：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');
     const durMs = Number(t.runDurationMs ?? 0) || 0;
     const durText = durMs > 0 ? (() => { const s = Math.floor(durMs / 1000); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const ss = s % 60; return (h > 0 ? `${h}小时${m}分` : `${m}:${String(ss).padStart(2, '0')}`) + (t.status === 'running' ? '（进行中）' : ''); })() : '-';

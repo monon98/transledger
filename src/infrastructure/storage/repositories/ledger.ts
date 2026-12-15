@@ -39,8 +39,9 @@ export function countLedgerDoneByTask(db: DatabaseSync, taskId: string): number 
 }
 
 export function countLedgerDoneAltByTask(db: DatabaseSync, taskId: string): number {
-  // "done" for progress includes: translated, needs_retranslate, no_translation (all have target; retranslated 为待选择不计完成)
-  return countOf(db, "SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','needs_retranslate','no_translation') AND target IS NOT NULL AND target <> ''", taskId);
+  // 已结算口径（与 countLedgerAggregatesByTasks 的 done 一致）：translated/no_translation/kept_original 且译文非空；
+  // needs_retranslate（待重译）与 retranslated（待选择）不计完成。
+  return countOf(db, "SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','no_translation','kept_original') AND target IS NOT NULL AND target <> ''", taskId);
 }
 
 export function countDistinctLedgerIdxByTask(db: DatabaseSync, taskId: string): number {
@@ -57,6 +58,8 @@ export interface TaskStateAggregate {
   total: number;
   done: number;
   noTranslation: number;
+  needsRetranslate: number;
+  pendingSelection: number;
   retranslateTotal: number;
   retranslateDone: number;
   stateCounts: Record<string, number>;
@@ -64,15 +67,17 @@ export interface TaskStateAggregate {
 
 /**
  * 批量聚合多任务台账计数：单条 GROUP BY 查询替代逐任务多次 COUNT。
- * 口径：total=全部行；done=translated/needs_retranslate 且译文非空；
- * retranslateTotal=有重译历史（版本数>=2 或需重译/待选择）；retranslateDone=其中已 translated；stateCounts 仅含 ENTRY_STATES 键。
+ * 口径：total=全部行；done=已结算终态（translated/no_translation/kept_original）且译文非空
+ * （needs_retranslate 待重译、retranslated 待选择均不计完成）；
+ * needsRetranslate=needs_retranslate 行数；pendingSelection=retranslated 行数；
+ * retranslateTotal=有重译历史（版本数>=2 或需重译/待选择）；retranslateDone=历史词条中已 translated 数；stateCounts 仅含 ENTRY_STATES 键。
  */
 export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]): Map<string, TaskStateAggregate> {
   const result = new Map<string, TaskStateAggregate>();
   const init = (): TaskStateAggregate => {
     const stateCounts: Record<string, number> = {};
     for (const s of ENTRY_STATES) stateCounts[s] = 0;
-    return { total: 0, done: 0, noTranslation: 0, retranslateTotal: 0, retranslateDone: 0, stateCounts };
+    return { total: 0, done: 0, noTranslation: 0, needsRetranslate: 0, pendingSelection: 0, retranslateTotal: 0, retranslateDone: 0, stateCounts };
   };
   for (const id of taskIds) if (!result.has(id)) result.set(id, init());
   if (taskIds.length === 0) return result;
@@ -88,7 +93,7 @@ export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]
     agg.total += c;
     if (Object.prototype.hasOwnProperty.call(agg.stateCounts, st)) agg.stateCounts[st] = (agg.stateCounts[st] ?? 0) + c;
     if (st === 'no_translation') agg.noTranslation += c;
-    if (st === 'translated' || st === 'needs_retranslate') agg.done += ct;
+    if (st === 'translated' || st === 'no_translation' || st === 'kept_original') agg.done += ct;
   }
   // 重译历史口径：版本数>=2 的词条一次性聚合：
   // retranslateTotal = 状态需重译/待选择数 + 历史词条数 - 两者交集；retranslateDone = 历史词条中已 translated 数
@@ -101,8 +106,10 @@ export function countLedgerAggregatesByTasks(db: DatabaseSync, taskIds: string[]
     agg.retranslateDone = num(row.done_h);
   }
   for (const agg of result.values()) {
+    agg.needsRetranslate = agg.stateCounts['needs_retranslate'] ?? 0;
+    agg.pendingSelection = agg.stateCounts['retranslated'] ?? 0;
     if (agg.retranslateTotal === 0 && agg.retranslateDone === 0) {
-      agg.retranslateTotal = (agg.stateCounts['needs_retranslate'] ?? 0) + (agg.stateCounts['retranslated'] ?? 0);
+      agg.retranslateTotal = agg.needsRetranslate + agg.pendingSelection;
     }
   }
   return result;
@@ -283,6 +290,17 @@ export function deleteEntryVersions(db: DatabaseSync, taskId: string, idx: numbe
   cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, idx);
 }
 
+/**
+ * 标记产生待办后把已完成任务回置为待处理（done→pending），避免「进度未满却显示已完成」。
+ * 仅 done 状态回置（运行中/导入中等状态不动）；台账标记本身是主语义，
+ * tasks 表缺失（如最小测试库）时静默跳过，不因此中断标记。
+ */
+function resetDoneTaskToPending(db: DatabaseSync, taskId: string): void {
+  try {
+    cachedPrepare(db, "UPDATE tasks SET status='pending', updated_at=? WHERE id=? AND status='done'").run(Date.now(), taskId);
+  } catch { /* 无 tasks 表时跳过状态回置 */ }
+}
+
 /** 标记后确保队列中有 pending 行（幂等）：从台账行自带 source_hash 入队。 */
 function ensureQueuePendingFromLedger(db: DatabaseSync, taskId: string, idx: number): void {
   cachedPrepare(db, "INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) SELECT task_id, idx, source_hash, 'pending', NULL, 1, NULL FROM ledger WHERE task_id=? AND idx=?").run(taskId, idx);
@@ -297,6 +315,7 @@ export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: num
   if (n > 0) {
     deleteEntryVersions(db, taskId, idx);
     ensureQueuePendingFromLedger(db, taskId, idx);
+    resetDoneTaskToPending(db, taskId);
   }
   return n;
 }
@@ -313,6 +332,7 @@ export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx
   if (n > 0) {
     deleteEntryVersions(db, taskId, idx);
     ensureQueuePendingFromLedger(db, taskId, idx);
+    resetDoneTaskToPending(db, taskId);
   }
   return n;
 }
@@ -332,6 +352,7 @@ export function resetLedgerToUntranslated(db: DatabaseSync, taskId: string, idx:
   if (n > 0) {
     deleteEntryVersions(db, taskId, idx);
     ensureQueuePendingFromLedger(db, taskId, idx);
+    resetDoneTaskToPending(db, taskId);
   }
   return n;
 }
