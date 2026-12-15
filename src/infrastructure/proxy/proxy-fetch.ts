@@ -118,6 +118,27 @@ function releaseProxy(ep: ProxyEndpoint | undefined) {
   if (ep) busy.delete(ep.id);
 }
 
+// per-IP 令牌桶（限流+等待）：速率/突发由 env 控制，rate=0 表示关闭
+const ipBuckets = new Map<string, { tokens: number; last: number }>();
+async function acquireIpToken(key: string): Promise<number> {
+  const rate = env.PROXY_IP_RATE_PER_SEC;
+  if (!rate || rate <= 0) return 0;
+  const burst = Math.max(1, env.PROXY_IP_BURST);
+  const start = Date.now();
+  for (;;) {
+    const now = Date.now();
+    let b = ipBuckets.get(key);
+    if (!b) { b = { tokens: burst, last: now }; ipBuckets.set(key, b); }
+    b.tokens = Math.min(burst, b.tokens + ((now - b.last) / 1000) * rate);
+    b.last = now;
+    if (b.tokens >= 1) { b.tokens -= 1; return now - start; }
+    await new Promise(r => setTimeout(r, Math.min(100, Math.ceil(((1 - b.tokens) / rate) * 1000))));
+  }
+}
+function urlHost(input: string | URL | Request): string {
+  try { const u = typeof input === 'string' ? input : (input instanceof URL ? input.href : String((input as Request).url ?? '')); return new URL(u).host; } catch { return ''; }
+}
+
 /** 代理感知 fetch：启用时自动选取健康端点并走代理；每个 IP 串行，多 IP 并行。 */
 export async function proxyFetch(input: string | URL | Request, init?: RequestInit, proxy?: { host: string; port: number; protocol: 'http' | 'socks5' }): Promise<Response> {
   if (proxy) {
@@ -126,9 +147,10 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
       ? new SocksProxyAgent(proxyUrl)
       : new HttpsProxyAgent(proxyUrl);
     const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
-    try { logger.debug({ scope: 'proxy' }, `via ${proxyUrl} -> ${urlStr}`); } catch {}
+    await acquireIpToken(`${proxy.host}:${proxy.port}`);
     const proxyInit: ProxyRequestInit = { ...init, agent };
-    return fetch(input as string | URL | Request, proxyInit);
+    const t0 = Date.now();
+    try { const res = await fetch(input as string | URL | Request, proxyInit); logger.debug({ scope: 'proxy', via: proxyUrl, url: urlHost(input), status: res.status, durationMs: Date.now() - t0 }, 'proxy request done'); return res; } catch (e) { logger.warn({ scope: 'proxy', via: proxyUrl, url: urlHost(input), durationMs: Date.now() - t0, error: e instanceof Error ? e.message : String(e) }, 'proxy request failed'); throw e; }
   }
   const cfg = loadProxyConfig();
   const endpoints = cfg.endpoints.filter(e => e.healthy);
@@ -145,10 +167,16 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
     ? new SocksProxyAgent(proxyUrl)
     : new HttpsProxyAgent(proxyUrl);
   const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : ('url' in input ? String((input as Request).url ?? '') : String(input)));
-  try { logger.debug({ scope: 'proxy', via: proxyUrl, url: urlStr }, 'proxy request'); } catch {}
+  await acquireIpToken(ep.id);
   const proxyInit: ProxyRequestInit = { ...init, agent };
+  const t0 = Date.now();
   try {
-    return await fetch(input as string | URL | Request, proxyInit);
+    const res = await fetch(input as string | URL | Request, proxyInit);
+    logger.debug({ scope: 'proxy', via: proxyUrl, endpointId: ep.id, url: urlHost(input), status: res.status, durationMs: Date.now() - t0 }, 'proxy request done');
+    return res;
+  } catch (e) {
+    logger.warn({ scope: 'proxy', via: proxyUrl, endpointId: ep.id, url: urlHost(input), durationMs: Date.now() - t0, error: e instanceof Error ? e.message : String(e) }, 'proxy request failed');
+    throw e;
   } finally {
     releaseProxy(ep);
   }

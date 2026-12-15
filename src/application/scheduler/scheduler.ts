@@ -64,6 +64,11 @@ export class Scheduler {
       const without = elig.filter(n => n.id !== avoidNodeId);
       if (without.length > 0) elig = without;
     }
+    // 内容路由（EntryKind 瞬时标签）：code 类优先本地节点，无本地节点时回退全池防饿死
+    if (item.kind === 'code') {
+      const local = elig.filter((n) => n.type === 'local');
+      if (local.length > 0) return local;
+    }
     return elig;
   }
 

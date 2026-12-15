@@ -9,6 +9,7 @@ export async function loadProxy(ctx: AppContext) {
   catch (e) { document.getElementById('proxyStatus')!.textContent = '加载失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)) + '（请重启 daemon）'; return; }
   document.getElementById('proxyToggle')!.checked = !!p.enabled;
   if (p.maxActive) document.getElementById('proxyMaxActive')!.value = String(p.maxActive);
+  if (p.pickStrategy) document.getElementById('proxyPickStrategy')!.value = String(p.pickStrategy);
   if (p.maxProxyRetries !== undefined) document.getElementById('proxyMaxProxyRetries')!.value = String(p.maxProxyRetries);
   if (p.refreshIntervalMs) document.getElementById('proxyRefreshIntervalMin')!.value = String(Math.round(p.refreshIntervalMs / 60000));
   if (p.autoRefresh !== undefined) document.getElementById('proxyAutoRefresh')!.checked = !!p.autoRefresh;

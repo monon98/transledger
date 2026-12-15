@@ -37,6 +37,14 @@ export interface GlossaryRouteDeps {
   yieldToLoop: () => Promise<void>;
 }
 
+export function validTermTranslation(txt: string, term: string): boolean {
+  const t = txt.trim();
+  if (!t || t === term.trim()) return false;
+  if (t.includes('⟦')) return false;
+  if (t.length > Math.max(120, term.length * 5 + 40)) return false;
+  return true;
+}
+
 export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop }: GlossaryRouteDeps): void {
   // 两态归一：fixed 原样，其余（含存量 candidate）按 keep
   const normKind = (k: unknown): 'keep' | 'fixed' => (k === 'fixed' ? 'fixed' : 'keep');
@@ -232,13 +240,17 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           const ad = adapterMap.get(pickedId) ?? adapterMap.get('google-free');
           if (!ad) break;
           tr = await ad.translate({ text: r.term, targetLang: 'zh-CN' });
-          if (tr && tr.ok) break;
+          if (tr && tr.ok) {
+            const t = (tr.text ?? '').trim();
+            if (validTermTranslation(t, r.term)) break;
+            tr = { ok: false, error: 'invalid translation' };
+          }
           if (pickedId) failedSet.add(pickedId);
           if (!pickedId) break;
         }
         if (!tr) tr = { ok: false, error: 'no adapter' };
         if (tr.ok) {
-          const translated = (tr.text ?? '').trim() || r.term;
+          const translated = (tr.text ?? '').trim();
           const prevTargetAll = getGlossaryKindTarget(storage.db, r.term, scopeNorm)?.target;
           const prevTargetStr = prevTargetAll != null ? String(prevTargetAll) : null;
           updateGlossaryTargetByTermTask(storage.db, r.term, scopeNorm, translated);

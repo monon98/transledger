@@ -68,6 +68,8 @@ export interface ProxyPool {
   setActive(id: string, active: boolean): boolean;
   activeCount(): number;
   readonly subscriptionUrls: string[];
+  readonly pickStrategy: string;
+  setPickStrategy(s: string): void;
   sortEndpoints(): void;
 }
 
@@ -80,6 +82,7 @@ export function createProxyPool(
   const endpoints: ProxyEndpoint[] = [];
   const subscriptions: ProxySubscription[] = [];
   let rrIndex = 0;
+  let pickStrategy = 'latency_rr';
   let _maxParallel = Math.max(1, maxParallel);
   let _maxActive = Math.max(1, maxActive);
   const thresholds: ProxyThresholds = {
@@ -429,7 +432,8 @@ export function createProxyPool(
       let candidates = endpoints.filter(e => e.healthy && e.active);
       if (candidates.length === 0) candidates = endpoints.filter(e => e.healthy);
       if (candidates.length === 0) return undefined;
-      candidates.sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency));
+      if (pickStrategy === 'fastest') { candidates.sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency)); return candidates[0]; }
+      if (pickStrategy !== 'round_robin') candidates.sort((a, b) => (a.latency < 0 ? 99999 : a.latency) - (b.latency < 0 ? 99999 : b.latency));
       const ep = candidates[rrIndex % candidates.length]!;
       rrIndex++;
       return ep;
@@ -450,6 +454,8 @@ export function createProxyPool(
     activeCount: activeCountFn,
     get subscriptionUrls() { return subscriptions.map(s => s.url); },
     sortEndpoints() { sortEps(); },
+    get pickStrategy() { return pickStrategy; },
+    setPickStrategy(s: string) { if (s === 'latency_rr' || s === 'round_robin' || s === 'fastest') pickStrategy = s; },
   };
 
   // expose thresholds mutable via pool.thresholds (already object)

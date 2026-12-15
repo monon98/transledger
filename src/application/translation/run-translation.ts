@@ -33,6 +33,7 @@ import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storag
 import { structureChecks } from '../../application/quality/qa-gate.js';
 import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, termPlaceholdersOk, restoreTermPlaceholders, type TermPlaceholder } from './send-text.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
+import { classifyEntryText } from '../../domain/text/rules.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
 
 type DbNodeRow = { id: unknown; type?: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
@@ -51,7 +52,28 @@ function batchFirst<T>(batch: T[]): T {
   }
   return first;
 }
+/** EntryKind 瞬时路由标签：认领时按原文现算、不落库；code 类优先本地节点，其余普通。 */
+function entryKindForText(text: string): 'plain' | 'code' | 'keep' {
+  try { const c = classifyEntryText(text); if (c.skipReason === 'code' || c.skipReason === 'id' || c.skipReason === 'command') return 'code'; } catch {}
+  if (/\b[A-Za-z_][\w]*(_\w+)+\b/.test(text)) return 'code';
+  return 'plain';
+}
 type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; state?: unknown };
+
+// 节点耗时观测（load-aware 先行）：按任务×节点累计调用数/成功/失败/总耗时，运行结束落 info 日志供后续调度权重分析
+const nodeTiming = new Map<string, Map<string, { calls: number; ok: number; fail: number; totalMs: number }>>();
+function recordNodeTiming(taskId: string, nodeId: string, ms: number, ok: boolean): void {
+  let per = nodeTiming.get(taskId);
+  if (!per) { per = new Map(); nodeTiming.set(taskId, per); }
+  const cur = per.get(nodeId) ?? { calls: 0, ok: 0, fail: 0, totalMs: 0 };
+  cur.calls += 1; if (ok) cur.ok += 1; else cur.fail += 1; cur.totalMs += ms;
+  per.set(nodeId, cur);
+}
+function nodeTimingSnapshot(taskId: string): { nodeId: string; calls: number; ok: number; fail: number; avgMs: number }[] {
+  const per = nodeTiming.get(taskId);
+  if (!per) return [];
+  return [...per.entries()].map(([nodeId, v]) => ({ nodeId, calls: v.calls, ok: v.ok, fail: v.fail, avgMs: v.calls ? Math.round(v.totalMs / v.calls) : 0 })).sort((a, b) => b.calls - a.calls);
+}
 
 export interface RunTranslationServiceDeps {
   storage: Storage;
@@ -199,7 +221,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           if (batch.length === 0) return { ok: false };
           const first = batchFirst(batch);
           const firstText = first.sourceText ?? first.text;
-          const item = { idx: first.idx, kind: 'plain' as const, text: firstText };
+          const item = { idx: first.idx, kind: entryKindForText(firstText), text: firstText };
           const failedSources = new Set<string>();
           let avoidNodeId = first.avoidNode ?? null;
           if (!avoidNodeId) {
@@ -305,7 +327,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 const proxyArg = fixedProxyArg;
                 usedProxy = fixedUsedProxy;
                 if (supportsBatch) {
-                  const r = await adapter.translate({ text: combinedText, targetLang, proxy: proxyArg });
+                  const _t0 = Date.now(); const r = await adapter.translate({ text: combinedText, targetLang, proxy: proxyArg }); recordNodeTiming(id, nodeId, Date.now() - _t0, r.ok);
                   // §4.2 切分：按独占行 #### 切分（保持段内换行）
                   const parts = splitBatchResult(r.text ?? '');
                   if (parts.length === batch.length) {
@@ -314,7 +336,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                     log.warn({ taskId: id, nodeId, batchSize: batch.length, partsLength: parts.length }, 'batch separator count mismatch, falling back to sequential per-item translation');
                     results = [];
                     for (const b of batch) {
-                      const rr = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
+                      const _t1 = Date.now(); const rr = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg }); recordNodeTiming(id, nodeId, Date.now() - _t1, rr.ok);
                       results.push({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) });
                     }
                   }
@@ -347,7 +369,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   results = [];
                   let firstFail: { ok: boolean; text: string; error?: string | undefined; source?: string | undefined } | undefined;
                   for (const b of batch) {
-                    const r = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
+                    const _t2 = Date.now(); const r = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg }); recordNodeTiming(id, nodeId, Date.now() - _t2, r.ok);
                     results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
                     if (r.ok) allFailed = false;
                     if (!r.ok && !firstFail) firstFail = { ok: r.ok, text: r.text ?? '', error: r.error, source: b.text };
@@ -683,7 +705,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const firstRow = rows[0];
           if (!firstRow) return [];
           const firstEntry = byIdx.get(firstRow.idx ?? 0) ?? { source: '' };
-          const firstItem = { idx: firstRow.idx ?? 0, kind: 'plain' as const, text: firstEntry.source ?? '' };
+          const firstItem = { idx: firstRow.idx ?? 0, kind: entryKindForText(firstEntry.source ?? ''), text: firstEntry.source ?? '' };
           // 重译避开上次节点：有历史版本避开最新版本节点，否则 ledger state=needs_retranslate 避开上次节点
           let avoidNodeId: string | null = firstRow.avoid_node ?? null;
           if (!avoidNodeId) {
@@ -722,6 +744,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           try {
             const trows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC").all(id, id));
             batchTerms = trows.map((x) => ({ term: String(x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as 'keep' | 'fixed', translation: String(x.target ?? x.term ?? '') }));
+            if (firstItem.kind !== 'code' && batchTerms.some((t) => t.term && (firstEntry.source ?? '').includes(t.term))) firstItem.kind = 'keep';
           } catch {}
           const candidates: { r: (typeof rows)[number]; text: string; sendT: string; protectedTags: string[]; termPlaceholders: TermPlaceholder[] }[] = [];
           let chars = 0;
@@ -860,7 +883,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
         } else {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
-          log.info({ taskId: id }, 'task run done');
+          log.info({ taskId: id, nodeStats: nodeTimingSnapshot(id) }, 'task run done');
+          nodeTiming.delete(id);
           broadcast({ type: 'task-done', id });
         }
         }

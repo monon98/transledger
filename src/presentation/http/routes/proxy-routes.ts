@@ -29,7 +29,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
   const proxyPool = createProxyPool(env.PROXY_ENABLED);
   // 代理池配置一次性下发：保存只写待应用快照，下次开始翻译（/run）时统一应用到池，运行中再改保存不影响当前运行。
-  let pendingProxySettings: { refreshIntervalMs: number; autoRefresh: boolean; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number } | null = null;
+  let pendingProxySettings: { refreshIntervalMs: number; autoRefresh: boolean; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number; pickStrategy: string } | null = null;
   function effectiveProxySettings() {
     const p = pendingProxySettings;
     return {
@@ -40,6 +40,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       thresholds: p?.thresholds ?? proxyPool.thresholds,
       maxParallel: p?.maxParallel ?? proxyPool.maxParallel,
       maxActive: p?.maxActive ?? proxyPool.maxActive,
+      pickStrategy: p?.pickStrategy ?? proxyPool.pickStrategy,
     };
   }
   function ensurePendingProxySettings() {
@@ -52,6 +53,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
         thresholds: { ...proxyPool.thresholds },
         maxParallel: proxyPool.maxParallel,
         maxActive: proxyPool.maxActive,
+        pickStrategy: proxyPool.pickStrategy,
       };
     }
     return pendingProxySettings;
@@ -66,6 +68,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     proxyPool.thresholds = { ...p.thresholds };
     proxyPool.maxParallel = p.maxParallel;
     proxyPool.maxActive = p.maxActive;
+    proxyPool.setPickStrategy(p.pickStrategy);
     proxyPool.maxActive = proxyPool.maxActive; // eslint-disable-line no-self-assign -- 触发 setter 按新上限裁剪激活池
     pendingProxySettings = null;
     try { saveProxy(); } catch {}
@@ -79,6 +82,8 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     if (mpVal !== undefined) proxyPool.maxParallel = Number(mpVal) || 5;
     const maVal = getProxySetting(storage.db, 'max_active');
     if (maVal !== undefined) proxyPool.maxActive = Number(maVal) || 10;
+    const psVal = getProxySetting(storage.db, 'pick_strategy');
+    if (psVal !== undefined) proxyPool.setPickStrategy(psVal);
     const rifVal = getProxySetting(storage.db, 'refresh_interval_ms');
     if (rifVal !== undefined) proxyPool.refreshIntervalMs = Number(rifVal) || 86400000;
     const arVal = getProxySetting(storage.db, 'auto_refresh');
@@ -160,6 +165,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
         ['ping_unhealthy_threshold', String(eff.thresholds.pingUnhealthy)],
         ['ping_remove_threshold', String(eff.thresholds.pingRemove)],
         ['subscription_fail_remove_threshold', String(eff.thresholds.subscriptionFailRemove)],
+        ['pick_strategy', eff.pickStrategy],
       ];
       for (const [k,v] of settings) setProxySetting(db, k, v);
     } catch {}
@@ -243,6 +249,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     enabled: proxyPool.enabled,
     maxParallel: proxyPool.maxParallel,
     maxActive: proxyPool.maxActive,
+    pickStrategy: proxyPool.pickStrategy,
     refreshIntervalMs: proxyPool.refreshIntervalMs,
     autoRefresh: effectiveProxySettings().autoRefresh,
     pingIntervalMs: proxyPool.pingIntervalMs,
@@ -375,11 +382,11 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       return { error: e instanceof Error ? e.message : String(e) };
     }
   });
-  app.post('/proxy/settings', { schema: { body: { type: 'object', properties: { refreshIntervalMs: { type: 'number' }, autoRefresh: { type: 'boolean' }, pingIntervalMs: { type: 'number' }, maxProxyRetries: { type: 'number' }, thresholds: { type: 'object' }, maxParallel: { type: 'number' }, maxActive: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/proxy/settings', { schema: { body: { type: 'object', properties: { refreshIntervalMs: { type: 'number' }, autoRefresh: { type: 'boolean' }, pingIntervalMs: { type: 'number' }, maxProxyRetries: { type: 'number' }, thresholds: { type: 'object' }, maxParallel: { type: 'number' }, maxActive: { type: 'number' }, pickStrategy: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as {
       refreshIntervalMs?: unknown; autoRefresh?: unknown; pingIntervalMs?: unknown; maxProxyRetries?: unknown;
       thresholds?: { pingDegraded?: unknown; pingUnhealthy?: unknown; pingRemove?: unknown; subscriptionFailRemove?: unknown };
-      maxParallel?: unknown; maxActive?: unknown;
+      maxParallel?: unknown; maxActive?: unknown; pickStrategy?: unknown;
     } | null;
     const pending = ensurePendingProxySettings();
     if (body?.refreshIntervalMs !== undefined) {
@@ -415,6 +422,11 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       const v = Number(body.maxActive);
       if (Number.isFinite(v) && v >= 1) pending.maxActive = v;
     }
+    if (body?.pickStrategy !== undefined) {
+      const v = String(body.pickStrategy);
+      if (v !== 'latency_rr' && v !== 'round_robin' && v !== 'fastest') return { error: 'invalid pickStrategy' };
+      pending.pickStrategy = v;
+    }
     saveProxy();
     proxyLog('proxy settings saved (pending apply at next run)');
     return { ok: true, applied: false, settings: effectiveProxySettings() };
@@ -429,6 +441,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       thresholds: eff.thresholds,
       maxParallel: eff.maxParallel,
       maxActive: eff.maxActive,
+      pickStrategy: eff.pickStrategy,
       enabled: proxyPool.enabled,
       pending: !!pendingProxySettings,
     };

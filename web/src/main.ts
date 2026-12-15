@@ -715,10 +715,11 @@ if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
     subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold')!.value),
   };
   const maxActive = Number(document.getElementById('proxyMaxActive')!.value);
+  const pickStrategy = (document.getElementById('proxyPickStrategy') as HTMLSelectElement | null)?.value ?? 'latency_rr';
   const _proxyNums = [pingIntervalMs, maxProxyRetries, maxActive, thresholds.pingDegraded, thresholds.pingUnhealthy, thresholds.pingRemove, thresholds.subscriptionFailRemove];
   if (_proxyNums.some((v) => !Number.isFinite(v))) { showToast('代理参数必须是数字', 'error'); return; }
   try {
-    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxActive }) });
+    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxActive, pickStrategy }) });
     if (r.error) throw new Error(r.error);
     showToast('设置已保存，下次开始翻译时生效', 'ok');
   } catch (e) { showToast('保存失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error'); }

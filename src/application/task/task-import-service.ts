@@ -76,42 +76,15 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const TERM_CANDIDATE_CAP_MAX = 500;
     const candidateCap = Math.min(TERM_CANDIDATE_CAP_MAX, Math.max(50, Math.ceil(sources.length / 20)));
     const candidates = [...normalizedTerms].sort((a, b) => b.count - a.count).slice(0, candidateCap);
-    // 术语自动生成译文开关（config/default.json: termAutoTranslate），沿用旧读取顺序
-    let autoTranslate = false;
-    try { const fsPromises = await import('node:fs/promises'); const cfg = JSON.parse(await fsPromises.readFile('config/default.json', 'utf-8')); autoTranslate = cfg.termAutoTranslate === true; } catch {}
+    // 导入期不再自动联网翻译术语：仅复用已有译文，缺失留空（手动分析/一键翻译时经代理与多节点补译）
     const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
-    let hasEnabledNode = false;
-    try { hasEnabledNode = importDb.prepare('SELECT 1 FROM nodes WHERE enabled=1 LIMIT 1').all().length > 0; } catch {}
-    const fetchTermTarget = async (term: string): Promise<string> => {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(term)}`;
-      const timeoutFn: { timeout?: (ms: number) => AbortSignal } = AbortSignal; const timeoutCtor = timeoutFn.timeout;
-      const timeout = timeoutCtor ? timeoutCtor(10000) : undefined;
-      const r = await fetch(url, timeout ? { signal: timeout } : undefined);
-      const j: unknown = await r.json();
-      if (Array.isArray(j) && Array.isArray(j[0])) return j[0].map((x: unknown) => { const seg: unknown[] = Array.isArray(x) ? x : []; return String(seg[0] ?? ''); }).join('');
-      return '';
-    };
-    // 先批量复用已有译文；缺失译文需要自动翻译时以并发上限 5 抓取（旧代码逐个 await，50 个术语可挂数分钟）。
-    // 抓取预算 100：上限外术语仅复用已有译文/留空，避免大文件下数百次网络等待拖慢导入完成（后台阶段，非响应路径）。
-    const TERM_FETCH_BUDGET = 100;
     const targets = new Map<string, string | null>();
-    const needFetch: NormalizedCandidate[] = [];
     for (const c of candidates) {
       let existing: string | null = null;
       try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term, c.normalizedKey)); if (row?.target) existing = String(row.target); } catch {}
       targets.set(c.normalizedKey, existing);
-      if (autoTranslate && !existing && hasEnabledNode && needFetch.length < TERM_FETCH_BUDGET) needFetch.push(c);
     }
-    for (let k = 0; k < needFetch.length; k += 5) {
-      if (shouldAbort?.()) throw IMPORT_ABORTED;
-      await Promise.all(needFetch.slice(k, k + 5).map(async (c) => {
-        try {
-          const t = await fetchTermTarget(c.term);
-          if (t) targets.set(c.normalizedKey, t);
-        } catch {} // 单个术语翻译失败不阻断导入（与旧行为一致）
-      }));
-    }
-    // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
+// 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
     const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`);
     runInTransaction(() => {
       for (const c of candidates) {

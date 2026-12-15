@@ -253,6 +253,14 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
       </div>
       <div class="row toolbar">
         <label>备选池大小 <input type="text" inputmode="numeric" id="proxyMaxActive" min="1" value="10" class="w52"/></label>
+        <label>代理轮换策略
+          <select id="proxyPickStrategy">
+            <option value="latency_rr">延迟优先轮取（默认）</option>
+            <option value="round_robin">纯轮询</option>
+            <option value="fastest">固定最快</option>
+          </select>
+        </label>
+        <span class="hint">延迟优先轮取：按健康延迟排序后轮流使用，兼顾速度与分散负载；纯轮询：按顺序均匀使用所有健康端点，不看延迟；固定最快：始终用延迟最低的端点，速度最快但单点压力大、端点故障时影响集中。修改后下次开始翻译时生效。</span>
         <label>节点报错重试次数 <input type="text" inputmode="numeric" id="proxyMaxProxyRetries" min="0" value="3" class="w52"/></label>
       </div>
       <div class="row toolbar">

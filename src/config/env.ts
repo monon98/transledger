@@ -38,9 +38,11 @@ const schema = z.object({
     .string()
     .optional()
     .transform((v) => v === 'true'),
+  PROXY_IP_RATE_PER_SEC: z.coerce.number().min(0).default(10),
+  PROXY_IP_BURST: z.coerce.number().int().positive().default(20),
 }).transform((o) => ({ ...o, LOG_LEVEL: o.LOG_LEVEL ?? (o.NODE_ENV === 'production' ? 'info' : 'debug') }));
 
-const ENV_KEYS = ['NODE_ENV', 'PORT', 'DB_PATH', 'LOG_PATH', 'LOG_LEVEL', 'LOG_MAX_BYTES', 'TRANSLATE_MEM_LIMIT_MB', 'TRANSLATE_LOOP_MEDIUM_MS', 'TRANSLATE_LOOP_HIGH_MS', 'TRANSLATE_MEM_PRESSURE_PCT', 'TRANSLATE_MEM_RELEASE_PCT', 'TRANSLATE_MEM_HOLD_PCT', 'AUTH_ENABLED', 'ADMIN_USER', 'ADMIN_PASS', 'PROXY_ENABLED', 'TRUST_PROXY'] as const;
+const ENV_KEYS = ['NODE_ENV', 'PORT', 'DB_PATH', 'LOG_PATH', 'LOG_LEVEL', 'LOG_MAX_BYTES', 'TRANSLATE_MEM_LIMIT_MB', 'TRANSLATE_LOOP_MEDIUM_MS', 'TRANSLATE_LOOP_HIGH_MS', 'TRANSLATE_MEM_PRESSURE_PCT', 'TRANSLATE_MEM_RELEASE_PCT', 'TRANSLATE_MEM_HOLD_PCT', 'AUTH_ENABLED', 'ADMIN_USER', 'ADMIN_PASS', 'PROXY_ENABLED', 'TRUST_PROXY', 'PROXY_IP_RATE_PER_SEC', 'PROXY_IP_BURST'] as const;
 
 let cachedEnv: Env | null = null;
 const cachedSource: Record<string, string | undefined> = {};
