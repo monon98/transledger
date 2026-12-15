@@ -25,7 +25,6 @@ declare global {
     checked?: boolean;
     files?: FileList | null;
     disabled?: boolean;
-    _timer?: ReturnType<typeof setTimeout>;
   }
   interface Element {
     dataset: DOMStringMap;

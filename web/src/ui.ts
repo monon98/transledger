@@ -1,12 +1,48 @@
 import { state, pageSizeFor } from './state';
 
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let toastRemaining = 0;
+let toastDeadline = 0;
+let toastBound = false;
+
+function hideToast(t: HTMLElement) {
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  toastRemaining = 0;
+  t.className = '';
+}
+
+function scheduleToastHide(t: HTMLElement, ms: number) {
+  if (toastTimer) clearTimeout(toastTimer);
+  toastRemaining = ms;
+  toastDeadline = Date.now() + ms;
+  toastTimer = setTimeout(() => hideToast(t), ms);
+}
+
 export function showToast(msg: unknown, type: unknown) {
   const t = document.getElementById('toast')!;
   if (!t) return;
-  t.textContent = String(msg);
+  const text = String(msg);
+  t.textContent = text;
   t.className = 'show ' + (type === 'error' ? 'error' : 'ok');
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.className = ''; }, 3000);
+  t.title = '点击关闭';
+  if (!toastBound) {
+    toastBound = true;
+    t.addEventListener('mouseenter', () => {
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+        toastRemaining = Math.max(0, toastDeadline - Date.now());
+      }
+    });
+    t.addEventListener('mouseleave', () => {
+      if (!t.classList.contains('show')) return;
+      if (toastRemaining > 0) scheduleToastHide(t, toastRemaining);
+    });
+    t.addEventListener('click', () => hideToast(t));
+  }
+  const base = type === 'error' ? 5000 : 3000;
+  const ms = Math.min(30000, Math.max(base, text.length * 150));
+  scheduleToastHide(t, ms);
 }
 
 export function pager(id: string, total: number, page: number, onChange: (p: number) => void, size: number | null = null, sizeKey: string | null = null) {

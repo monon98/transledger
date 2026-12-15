@@ -305,7 +305,9 @@ pre {
 }
 .ws-banner button { margin-left: 8px; }
 #toast {
-  display: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .25s ease;
   position: fixed;
   top: 18px;
   left: 50%;
@@ -319,7 +321,8 @@ pre {
   box-shadow: 0 8px 24px rgba(16, 24, 40, .28);
   max-width: min(720px, 90vw);
 }
-#toast.show { display: block; }
+#toast.show { opacity: 1; pointer-events: auto; cursor: pointer; }
+#reviewValidateSummary { margin: 8px 0; padding: 10px 14px; background: #eef6ff; border: 1px solid var(--line-soft); border-radius: var(--radius-s); white-space: pre-wrap; }
 #toast.ok { background: var(--ok); }
 #toast.error { background: var(--danger); }
 
