@@ -53,7 +53,7 @@ describe('task import inheritance and auto validation', () => {
     expect(ckpt.termSkipped).toBe(false);
     expect(ckpt.terms).toBeGreaterThanOrEqual(2);
     // 增量复用仍生效：相同 source_hash 的条目复用基任务译文
-    const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
+    const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND origin='reused'").get(id).c;
     expect(reused).toBe(3);
     // 复用行须带原文（检查翻译/导出按原文展示，否则原文为空）
     const reusedRow0 = db.prepare("SELECT source, node_id, attempts, duration_ms FROM ledger WHERE task_id=? AND idx=0").get(id);
@@ -104,7 +104,7 @@ describe('task import inheritance and auto validation', () => {
     await ctx.whenImportSettled(id);
 
     // 基任务格式未知时通配放行：source_hash 精确命中的 3 条应复用带入（旧「默认仅 json」行为下 txt 复用全灭）
-    const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND channel='reused'").get(id).c;
+    const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND origin='reused'").get(id).c;
     expect(reused).toBe(3);
     const row0 = db.prepare("SELECT target, state FROM ledger WHERE task_id=? AND idx=0").get(id);
     expect(row0.target).toBe('旧译 0');
@@ -166,10 +166,10 @@ describe('task import inheritance and auto validation', () => {
     await callPost({ id, entries, baseTaskId: baseId, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
 
-    const rows = db.prepare('SELECT idx, state, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id);
+    const rows = db.prepare('SELECT idx, state, origin FROM ledger WHERE task_id=? ORDER BY idx').all(id);
     const byIdx = new Map(rows.map((r: any) => [r.idx, r]));
     // 复用行不重验：idx0 保留基任务的 translated 终态（全量校验下会判 english-residue 需重译）
-    expect(byIdx.get(0)).toMatchObject({ state: 'translated', channel: 'reused' });
+    expect(byIdx.get(0)).toMatchObject({ state: 'translated', origin: 'reused' });
     expect(byIdx.get(1)?.state).toBe('translated');
     // 非复用行照常校验：idx2 英文残留判需重译，idx3 通过
     expect(byIdx.get(2)?.state).toBe('needs_retranslate');

@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   source_hash TEXT NOT NULL,
   target TEXT,
   source TEXT,
-  channel TEXT,
+  origin TEXT,
   node_id TEXT,
   attempts INTEGER DEFAULT 0,
   error TEXT,
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS entry_versions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id TEXT NOT NULL,
   idx INTEGER NOT NULL,
+  source_hash TEXT NOT NULL DEFAULT '',
   target TEXT,
   node_id TEXT,
   selected INTEGER NOT NULL DEFAULT 0,
@@ -276,7 +277,7 @@ function ensureColumns(db: DatabaseSync): void {
   const specs: Record<string, string[]> = {
     tasks: ['id TEXT', "profile TEXT NOT NULL DEFAULT ''", "status TEXT NOT NULL DEFAULT 'pending'", 'created_at INTEGER NOT NULL DEFAULT 0', 'updated_at INTEGER NOT NULL DEFAULT 0', 'name TEXT', 'display_name TEXT', 'delete_after INTEGER', 'run_started_at INTEGER', 'run_finished_at INTEGER'],
     queue: ["task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''", "status TEXT NOT NULL DEFAULT 'pending'", 'failed_source TEXT', 'preferred_node TEXT', 'priority INTEGER NOT NULL DEFAULT 0', 'avoid_node TEXT'],
-    ledger: ["task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''", 'target TEXT', 'source TEXT', 'channel TEXT', 'node_id TEXT', 'attempts INTEGER DEFAULT 0', 'error TEXT', 'duration_ms INTEGER', "state TEXT NOT NULL DEFAULT 'untranslated'", 'state_reason TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', "validate_sig TEXT NOT NULL DEFAULT ''"],
+    ledger: ["task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''", 'target TEXT', 'source TEXT', 'origin TEXT', 'node_id TEXT', 'attempts INTEGER DEFAULT 0', 'error TEXT', 'duration_ms INTEGER', "state TEXT NOT NULL DEFAULT 'untranslated'", 'state_reason TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', "validate_sig TEXT NOT NULL DEFAULT ''"],
     checkpoint: ["task_id TEXT NOT NULL DEFAULT ''", "stage TEXT NOT NULL DEFAULT ''", "data TEXT NOT NULL DEFAULT ''", "checksum TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
     nodes: ['id TEXT', "type TEXT NOT NULL DEFAULT ''", 'enabled INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 0', 'max_chars INTEGER NOT NULL DEFAULT 500', 'max_concurrent INTEGER NOT NULL DEFAULT 5', 'batch INTEGER NOT NULL DEFAULT 1', 'adult INTEGER NOT NULL DEFAULT 0', 'config TEXT', "circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0', 'last_failure_type TEXT'],
     audit_log: ['id TEXT', 'task_id TEXT', "actor TEXT NOT NULL DEFAULT ''", "action TEXT NOT NULL DEFAULT ''", 'target TEXT', 'result TEXT', 'ts INTEGER NOT NULL DEFAULT 0', 'meta TEXT'],
@@ -285,7 +286,7 @@ function ensureColumns(db: DatabaseSync): void {
     proxy_endpoints: ['id TEXT', "host TEXT NOT NULL DEFAULT ''", 'port INTEGER NOT NULL DEFAULT 0', "protocol TEXT NOT NULL DEFAULT ''", 'healthy INTEGER NOT NULL DEFAULT 1', 'latency INTEGER NOT NULL DEFAULT -1', 'last_check INTEGER NOT NULL DEFAULT 0', 'fail_count INTEGER NOT NULL DEFAULT 0', 'active INTEGER NOT NULL DEFAULT 0', 'upstream_subscription TEXT', 'ping_fail_count INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 100', 'last_success_at INTEGER NOT NULL DEFAULT 0'],
     proxy_subscriptions: ['id TEXT', "url TEXT NOT NULL DEFAULT ''", 'fail_count INTEGER NOT NULL DEFAULT 0', 'last_refresh_at INTEGER NOT NULL DEFAULT 0', 'last_error TEXT', "status TEXT NOT NULL DEFAULT 'active'", 'removed_at INTEGER'],
     proxy_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
-    entry_versions: ['id INTEGER', "task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', 'target TEXT', 'node_id TEXT', 'selected INTEGER NOT NULL DEFAULT 0', 'created_at INTEGER NOT NULL DEFAULT 0'],
+    entry_versions: ['id INTEGER', "task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', 'target TEXT', 'node_id TEXT', 'selected INTEGER NOT NULL DEFAULT 0', 'created_at INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''"],
     artifacts: ['id TEXT', 'task_id TEXT', 'task_name TEXT', "file_name TEXT NOT NULL DEFAULT ''", "file_path TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT 'final'", 'target_lang TEXT', 'size_bytes INTEGER NOT NULL DEFAULT 0', 'source_file_name TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', 'expires_at INTEGER NOT NULL DEFAULT 0', 'deleted_at INTEGER', 'fingerprint TEXT'],
     app_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
   };
@@ -354,12 +355,14 @@ export function backfillLedgerState(db: DatabaseSync, opts?: { dryRun?: boolean 
   try {
     for (const r of db.prepare('PRAGMA table_info(ledger)').all() as Array<{ name?: unknown }>) cols.add(String(r.name ?? ''));
   } catch { report.skipped = true; return report; }
-  const required = ['state', 'state_reason', 'ok', 'retranslate', 'retranslated', 'retranslate_reason', 'channel', 'target', 'error', 'attempts', 'source'];
+  const required = ['state', 'state_reason', 'ok', 'retranslate', 'retranslated', 'retranslate_reason', 'target', 'error', 'attempts', 'source'];
   if (required.some((c) => !cols.has(c))) { report.skipped = true; return report; }
+  const originCol = cols.has('origin') ? 'origin' : (cols.has('channel') ? 'channel' : '');
+  if (!originCol) { report.skipped = true; return report; }
 
   const key = (taskId: unknown, idx: unknown) => String(taskId ?? '') + '|' + String(Number(idx ?? 0));
   type OldRow = { task_id?: unknown; idx?: unknown; source?: unknown; target?: unknown; channel?: unknown; ok?: unknown; retranslate?: unknown; retranslated?: unknown; retranslate_reason?: unknown; error?: unknown; attempts?: unknown; state?: unknown };
-  const rows = db.prepare('SELECT task_id, idx, source, target, channel, ok, retranslate, retranslated, retranslate_reason, error, attempts, state FROM ledger').all() as OldRow[];
+  const rows = db.prepare(`SELECT task_id, idx, source, target, ${originCol} AS channel, ok, retranslate, retranslated, retranslate_reason, error, attempts, state FROM ledger`).all() as OldRow[];
 
   const queueFailed = new Set<string>();
   const queueRows = (db.prepare('SELECT task_id, idx, status FROM queue').all() as Array<{ task_id?: unknown; idx?: unknown; status?: unknown }>);
@@ -455,11 +458,16 @@ export function backfillLedgerState(db: DatabaseSync, opts?: { dryRun?: boolean 
 
   if (opts?.dryRun) return report;
 
-  const upd = db.prepare('UPDATE ledger SET state=?, state_reason=?, target=?, channel=?, error=? WHERE task_id=? AND idx=?');
+  const hasOrigin = cols.has('origin'); const hasLegacy = cols.has('channel');
+  const upd = hasOrigin && hasLegacy
+    ? db.prepare('UPDATE ledger SET state=?, state_reason=?, target=?, channel=?, origin=?, error=? WHERE task_id=? AND idx=?')
+    : hasOrigin
+      ? db.prepare('UPDATE ledger SET state=?, state_reason=?, target=?, origin=?, error=? WHERE task_id=? AND idx=?')
+      : db.prepare('UPDATE ledger SET state=?, state_reason=?, target=?, channel=?, error=? WHERE task_id=? AND idx=?');
   const clearSel = db.prepare('UPDATE entry_versions SET selected=0 WHERE id=?');
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const p of planned) upd.run(p.state, p.reason, p.target, p.channel, p.error, p.taskId, p.idx);
+    for (const p of planned) { if (hasOrigin && hasLegacy) upd.run(p.state, p.reason, p.target, p.channel, p.channel, p.error, p.taskId, p.idx); else upd.run(p.state, p.reason, p.target, p.channel, p.error, p.taskId, p.idx); }
     for (const id of clearIds) clearSel.run(id);
     db.prepare("DELETE FROM queue WHERE status IN ('done','failed')").run();
     db.prepare("UPDATE queue SET status='pending' WHERE status='claimed'").run();

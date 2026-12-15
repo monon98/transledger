@@ -88,7 +88,7 @@ describe('async task import (POST /tasks)', () => {
     await ctx.whenImportSettled(id);
     const db = storage.db as any;
     expect(db.prepare('SELECT status FROM tasks WHERE id=?').get(id).status).toBe('done');
-    expect(db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='translated' AND channel='imported'").get(id).c).toBe(3);
+    expect(db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='translated' AND origin='imported'").get(id).c).toBe(3);
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=?').get(id).c).toBe(0);
   });
 
@@ -280,7 +280,7 @@ describe('async task import (POST /tasks)', () => {
     await callPost({ id, entries, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
 
-    // 状态落点：state='no_translation'、target=原文、channel 不写 no-translation（纯溯源）；未入队
+    // 状态落点：state='no_translation'、target=原文、origin 不写 no-translation（纯溯源）；未入队
     const ntRows = db.prepare("SELECT idx, source, target, state FROM ledger WHERE task_id=? AND state='no_translation' ORDER BY idx").all(id);
     expect(ntRows.length).toBe(7);
     expect(ntRows.map((r: any) => r.target)).toEqual(numericSources);

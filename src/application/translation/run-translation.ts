@@ -570,7 +570,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             }
             
             // 写入 ledger
-            appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: sourceText, target: targetToSave, channel: reuseHit ? 'reused' : 'free', nodeId: itemNodeId, attempts: 1, error: rr.ok ? ((resolved.state === 'gate_failed' || pendingSelection) ? gateFailNames.join(',') : (rr.error ?? '')) : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) }, undefined, sourceText)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, state: resolved.state, stateReason: resolved.stateReason });
+            appendLedger(storage.db, { taskId: id, idx: b.idx, sourceHash: b.sourceHash, source: sourceText, target: targetToSave, origin: reuseHit ? 'reused' : 'free', nodeId: itemNodeId, attempts: 1, error: rr.ok ? ((resolved.state === 'gate_failed' || pendingSelection) ? gateFailNames.join(',') : (rr.error ?? '')) : `${classifyTranslationFailure({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) }, undefined, sourceText)}${rr.error ? ': ' + rr.error : ''}`, durationMs: Date.now()-t0, state: resolved.state, stateReason: resolved.stateReason });
             
             // t13 F2/t8g：仅采纳态（translated）写版本行，且与最新版本 target 相同不重复入册（全部引擎版本已在尝试期入册，此处兜底最终采纳版）
             if (rr.ok && (rr.text ?? '').trim().length > 0 && resolved.state === 'translated') {

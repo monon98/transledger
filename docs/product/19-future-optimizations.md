@@ -78,17 +78,17 @@
 
 ### 14. `channel` 列改名 `origin`
 
-- **状态**：未实现，留待二期（本轮不动列名以免扩大改动面，见 34 §3）。
+- **状态**：已实现（2026-12-15）。代码全仓改名 `origin`（迁移回填保留旧列名双兼容读取）；生产库经一次性脚本备份后 `RENAME COLUMN`，守护进程重启已验证健康。
 - **优先级**：低。
 
 ### 15. `entry_versions` 按 `source_hash` 去重迁移
 
-- **状态**：暂缓（版本表无 `source_hash` 列，需 v3 迁移；见 34 §7）。
+- **状态**：已实现（2026-12-15）。`entry_versions` 加 `source_hash` 列（insertEntryVersion 按台账行回填），一次性脚本回填存量并按 `(task_id, idx, source_hash, target)` 去重（待选择条目版本不参与去重；存量无重复组，删除 0 行）。
 - **优先级**：低。
 
 ### 16. DROP 死列 v3 迁移
 
-- **状态**：未做（`ok`/`retranslate`/`retranslated`/`retranslate_reason` 死列仍在存量库中，见 34 §7 与 git 历史存档）。
+- **状态**：已实现（2026-12-15）。一次性脚本备份后 DROP 四死列（备份 `data/translate.sqlite.bak-storagewindow-20261215-232201`）；新建库规格本不含死列，回填函数旧列守卫在现代库自动跳过。
 - **优先级**：低。
 
 ## 五、可观测与质量门禁

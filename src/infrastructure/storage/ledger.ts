@@ -14,7 +14,7 @@ export interface LedgerEntry {
   sourceHash: string;
   source?: string | undefined;
   target?: string | undefined;
-  channel?: string | undefined;
+  origin?: string | undefined;
   nodeId?: string | undefined;
   attempts: number;
   error?: string | undefined;
@@ -29,12 +29,12 @@ export interface LedgerEntry {
  * @param e 台账条目。
  */
 export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
-  const stmt = db.prepare(`INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, duration_ms, state, state_reason, created_at)
+  const stmt = db.prepare(`INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, duration_ms, state, state_reason, created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id, idx) DO UPDATE SET
-      target=excluded.target, channel=excluded.channel, node_id=excluded.node_id,
+      target=excluded.target, origin=excluded.origin, node_id=excluded.node_id,
       attempts=excluded.attempts, error=excluded.error,
       duration_ms=excluded.duration_ms, state=excluded.state, state_reason=excluded.state_reason, created_at=excluded.created_at`);
-  stmt.run(e.taskId, e.idx, e.sourceHash, e.source ?? null, e.target ?? null, e.channel ?? null,
+  stmt.run(e.taskId, e.idx, e.sourceHash, e.source ?? null, e.target ?? null, e.origin ?? null,
     e.nodeId ?? null, e.attempts, e.error ?? null,
     e.durationMs ?? null, e.state, e.stateReason ?? null, Date.now());
 }
@@ -132,7 +132,7 @@ export function getLedger(db: DatabaseSync, taskId: string, idx: number): Ledger
   const row = LedgerRowSchema.nullable().parse(db.prepare('SELECT * FROM ledger WHERE task_id=? AND idx=?').get(taskId, idx));
   if (!row) return undefined;
   return { taskId: row.task_id, idx: row.idx, sourceHash: row.source_hash, source: row.source ?? undefined,
-    target: row.target ?? undefined, channel: row.channel ?? undefined, nodeId: row.node_id ?? undefined, attempts: row.attempts,
+    target: row.target ?? undefined, origin: row.origin ?? undefined, nodeId: row.node_id ?? undefined, attempts: row.attempts,
     error: row.error ?? undefined, durationMs: row.duration_ms ?? undefined, state: row.state, stateReason: row.state_reason ?? undefined };
 }
 

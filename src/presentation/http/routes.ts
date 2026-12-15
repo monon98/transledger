@@ -42,7 +42,7 @@ type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
 type GlossaryGateRow = { term?: unknown; kind?: unknown; target?: unknown };
 type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown };
-type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; channel?: unknown };
+type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; origin?: unknown };
 type GlossaryListRow = { term: string; kind?: unknown; target?: unknown; task_id?: unknown; count?: number; [k: string]: unknown };
 
 export interface RouteContext {

@@ -11,7 +11,7 @@ import { isUntranslatableShape } from '../../domain/text/special.js';
 /** 队列服务接口。 */
 export interface QueueService {
   enqueueAll(taskId: string, entries: { idx: number; sourceHash: string; source?: string | undefined; preferredNode?: string | null; priority?: number; avoidNode?: string | null }[]): void;
-  processNext(taskId: string, handler: (idx: number, sourceHash: string, preferredNode?: string | null, avoidNode?: string | null) => Promise<{ ok: boolean; target?: string | undefined; source?: string | undefined; channel?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; isRetranslation: boolean; hasHistoryVersions: boolean; termGateOk: boolean; qaStructureFailed: boolean; qaStructureExhausted: boolean; qaSemanticFailed: boolean; keepOriginalHit: boolean; failureType?: string }>): Promise<boolean>;
+  processNext(taskId: string, handler: (idx: number, sourceHash: string, preferredNode?: string | null, avoidNode?: string | null) => Promise<{ ok: boolean; target?: string | undefined; source?: string | undefined; origin?: string | undefined; nodeId?: string | undefined; error?: string | undefined; attempts: number; durationMs: number; isRetranslation: boolean; hasHistoryVersions: boolean; termGateOk: boolean; qaStructureFailed: boolean; qaStructureExhausted: boolean; qaSemanticFailed: boolean; keepOriginalHit: boolean; failureType?: string }>): Promise<boolean>;
 }
 
 /**
@@ -78,7 +78,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       // 写入 ledger
       appendLedger(db, {
         taskId, idx: c.idx, sourceHash: c.sourceHash, source: r.source, target: targetToSave,
-        channel: r.channel, nodeId: r.nodeId, attempts: r.attempts,
+        origin: r.origin, nodeId: r.nodeId, attempts: r.attempts,
         error: r.error, durationMs: r.durationMs, state: resolved.state, stateReason: resolved.stateReason,
       });
 

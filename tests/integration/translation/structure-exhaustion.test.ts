@@ -55,7 +55,7 @@ describe('runTask structure exhaustion wiring (t13 F1)', () => {
       .run(TASK_ID, 'txt', 'pending', now, now, TASK_ID, TASK_ID);
     const sources = ['Hello {0} world', 'Goodbye {0} moon'];
     sources.forEach((source, idx) => {
-      db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(TASK_ID, idx, `h${idx}`, source, null, null, null, 0, null, 'untranslated', null, now);
       db.prepare('INSERT INTO queue (task_id, idx, source_hash, status, priority) VALUES (?,?,?, ?, ?)')
         .run(TASK_ID, idx, `h${idx}`, 'pending', 0);

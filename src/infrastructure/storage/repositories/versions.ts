@@ -11,9 +11,10 @@ export interface EntryVersionRow {
   [key: string]: unknown;
 }
 
-export function insertEntryVersion(db: DatabaseSync, v: { taskId: string; idx: number; target: string; nodeId: string | null; selected: number; createdAt: number }): void {
-  cachedPrepare(db, 'INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)')
-    .run(v.taskId, v.idx, v.target, v.nodeId, v.selected, v.createdAt);
+export function insertEntryVersion(db: DatabaseSync, v: { taskId: string; idx: number; target: string; nodeId: string | null; selected: number; createdAt: number; sourceHash?: string }): void {
+  const sh = v.sourceHash ?? (cachedGet<{ source_hash?: unknown }>(db, 'SELECT source_hash FROM ledger WHERE task_id=? AND idx=?', v.taskId, v.idx)?.source_hash) ?? '';
+  cachedPrepare(db, 'INSERT INTO entry_versions (task_id, idx, source_hash, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?,?)')
+    .run(v.taskId, v.idx, String(sh), v.target, v.nodeId, v.selected, v.createdAt);
 }
 
 export function hasEntryVersions(db: DatabaseSync, taskId: string, idx: number): boolean {
@@ -38,7 +39,7 @@ export function getLatestVersionTarget(db: DatabaseSync, taskId: string, idx: nu
 }
 
 export function listEntryVersionsByTask(db: DatabaseSync, taskId: string): EntryVersionRow[] {
-  return cachedAll<EntryVersionRow>(db, 'SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at', taskId);
+  return cachedAll<EntryVersionRow>(db, 'SELECT id, idx, source_hash, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at', taskId);
 }
 
 /** 仅取指定 idx 集的版本（分页/状态过滤页避免整表版本载入）；每 500 个 idx 一发查询。 */
@@ -47,7 +48,7 @@ export function listEntryVersionsByTaskIdxs(db: DatabaseSync, taskId: string, id
   for (let k = 0; k < idxs.length; k += 500) {
     const part = idxs.slice(k, k + 500);
     if (part.length === 0) continue;
-    out.push(...cachedAll<EntryVersionRow>(db, `SELECT id, idx, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx IN (${part.map(() => '?').join(',')}) ORDER BY idx, created_at`, taskId, ...part));
+    out.push(...cachedAll<EntryVersionRow>(db, `SELECT id, idx, source_hash, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx IN (${part.map(() => '?').join(',')}) ORDER BY idx, created_at`, taskId, ...part));
   }
   return out;
 }

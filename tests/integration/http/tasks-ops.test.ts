@@ -36,7 +36,7 @@ describe('tasks ops: pause-all, export by original structure, dynamic retention'
       insertImportingTask(storage.db, { id, profile: 'test', name: id, now });
       setTaskStatus(storage.db, id, st, now);
     }
-    storage.db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?,?,?,?,?,?,?,?)')
+    storage.db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?,?,?,?,?,?,?,?)')
       .run('ops-run', 0, '', 'Hello', '你好', 'reused', 'translated', now);
     mkdirSync('data/tasks', { recursive: true });
     writeFileSync('data/tasks/ops-run.rvpacker.json', JSON.stringify({

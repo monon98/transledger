@@ -53,7 +53,7 @@ describe('zip import/export', () => {
         capturedBody = b as Record<string, unknown>;
         capturedEntries = Array.isArray(b.entries) ? b.entries : [];
         const now = Date.now();
-        const insL = storage.db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?,?,?,?,?,?,?,?)');
+        const insL = storage.db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?,?,?,?,?,?,?,?)');
         const insQ = storage.db.prepare("INSERT INTO queue (task_id, idx, source_hash, status) VALUES (?,?,?,'pending')");
         capturedEntries.forEach((e, j) => {
           const src = String(e.source ?? '');
@@ -277,7 +277,7 @@ describe('zip import/export', () => {
     const db = storage.db;
     const id = 'exp-cache-task';
     const now = Date.now();
-    const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?,?,?,?,?,?,?,?)');
+    const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?,?,?,?,?,?,?,?)');
     insL.run(id, 0, '', 'Cache source A', '缓存译文A', 'free', 'translated', now);
     insL.run(id, 1, '', 'Cache source B', '缓存译文B', 'free', 'translated', now);
     const outPath = join('data', 'output', `${id}.json`);

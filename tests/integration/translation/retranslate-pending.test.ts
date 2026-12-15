@@ -69,7 +69,7 @@ function seedRetranslateTask(db: Storage['db'], taskId: string) {
   db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?, ?, ?)')
     .run(taskId, 'txt', 'pending', now, now, taskId, taskId);
   const source = 'Attack the Dragon now';
-  db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+  db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(taskId, 0, 'hpend0', source, '旧译文', 'free', 'bing', 1, null, 'needs_retranslate', 'glossary', now);
   db.prepare('INSERT INTO queue (task_id, idx, source_hash, status, priority) VALUES (?,?,?, ?, ?)')
     .run(taskId, 0, 'hpend0', 'pending', 0);
@@ -141,7 +141,7 @@ describe('pending selection select + export fallback', () => {
     const now = Date.now();
     db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?, ?, ?)')
       .run(id, 'txt', 'done', now, now, id, id);
-    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(id, 0, 'hpsel0', 'Attack the Dragon now', 'Attack the Dragon now', 'free', 'google-free', 1, 'english-residue', 'retranslated', 'gate', now);
     db.prepare("INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,0,'旧译文','bing',0,?)").run(id, now - 2000);
     const v2 = db.prepare("INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,0,'攻击 Dragon 现在','google-free',0,?) RETURNING id").get(id, now - 1000) as any;

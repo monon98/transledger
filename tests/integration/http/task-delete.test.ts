@@ -49,7 +49,7 @@ describe('task delete export resolution', () => {
 
   it('delete with translations exports selected-first resolved targets and marks pending delete', async () => {
     const { db, now } = seedTask('TD1', 'paused');
-    const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?,?,?,?,?,?,?,?)');
+    const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?,?,?,?,?,?,?,?)');
     insL.run('TD1', 1, '', '第一条原文', '旧译文一', 'free', 'translated', now);
     insL.run('TD1', 2, '', '第二条原文', '旧译文二', 'free', 'translated', now);
     insL.run('TD1', 3, '', '第三条原文', '', 'free', 'untranslated', now);
@@ -74,7 +74,7 @@ describe('task delete export resolution', () => {
 
   it('delete pending task without translations deletes immediately', async () => {
     const { db, now } = seedTask('TD2', 'pending');
-    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?,?,?,?,?,?,?,?)')
+    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?,?,?,?,?,?,?,?)')
       .run('TD2', 1, '', '未译原文', '', 'free', 'untranslated', now);
     const res = await app.inject({ method: 'DELETE', url: '/tasks/TD2' });
     expect(res.statusCode).toBe(200);

@@ -67,7 +67,7 @@ function seedTask(db: Storage['db'], taskId: string) {
   db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?, ?, ?)')
     .run(taskId, 'txt', 'pending', now, now, taskId, taskId);
   const source = 'Attack the Dragon with Zephyr Blade now';
-  db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+  db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(taskId, 0, 'hph0', source, null, null, null, 0, null, 'untranslated', null, now);
   db.prepare('INSERT INTO queue (task_id, idx, source_hash, status, priority) VALUES (?,?,?, ?, ?)')
     .run(taskId, 0, 'hph0', 'pending', 0);

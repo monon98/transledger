@@ -50,7 +50,7 @@ async function main() {
     const e = entries.find(x => x.idx === idx)!;
     const t0 = Date.now();
     const r = await node.translate({ text: e.source, targetLang: profile.targetLang });
-    return { ok: r.ok, target: r.text, channel: 'free', nodeId: node.id, error: r.error, attempts: 1, durationMs: Date.now() - t0, isRetranslation: false, hasHistoryVersions: false, termGateOk: true, qaStructureFailed: false, qaStructureExhausted: false, qaSemanticFailed: false, keepOriginalHit: false };
+    return { ok: r.ok, target: r.text, origin: 'free', nodeId: node.id, error: r.error, attempts: 1, durationMs: Date.now() - t0, isRetranslation: false, hasHistoryVersions: false, termGateOk: true, qaStructureFailed: false, qaStructureExhausted: false, qaSemanticFailed: false, keepOriginalHit: false };
   })) { done++; process.stdout.write(`\r${done}/${entries.length}`); }
   process.stdout.write('\n');
 

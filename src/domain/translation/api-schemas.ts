@@ -169,7 +169,7 @@ export const LedgerRowSchema = z.object({
   source_hash: z.union([z.string(), z.number()]).transform(String),
   source: nullableString.optional(),
   target: nullableString.optional(),
-  channel: nullableString.optional(),
+  origin: nullableString.optional(),
   node_id: nullableString.optional(),
   attempts: z.union([z.string(), z.number()]).transform(Number).default(0),
   error: nullableString.optional(),

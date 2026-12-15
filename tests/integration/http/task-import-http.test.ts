@@ -103,9 +103,9 @@ describe('task import via real Fastify server', () => {
     const handler = handlers.get('POST /ledger/:taskId/:idx/retranslate');
     const res = await handler({ params: { taskId: id, idx: '0' }, body: { keepOriginal: true } }, fakeReply());
     expect(res.ok).toBe(true);
-    const row = db.prepare('SELECT source, target, channel, state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
+    const row = db.prepare('SELECT source, target, origin, state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
     expect(row.target).toBe(row.source);
-    expect(row.channel).not.toBe('no-translation');
+    expect(row.origin).not.toBe('no-translation');
     expect(row.state).toBe('kept_original');
     expect(row.state_reason).toBe('manual_keep');
     expect(db.prepare('SELECT COUNT(*) c FROM queue WHERE task_id=? AND idx=0').get(id).c).toBe(0);

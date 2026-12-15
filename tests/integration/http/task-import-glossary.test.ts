@@ -79,7 +79,7 @@ describe('glossary deletion and pagination (async task import)', () => {
     await ctx.whenImportSettled(id);
     // 全部置已译（target 保留译文）；idx3 为手动条目应豁免
     db.prepare("UPDATE ledger SET state='translated', target='译文' || idx WHERE task_id=? AND idx IN (0,1,2)").run(id);
-    db.prepare("UPDATE ledger SET state='translated', channel='manual', target='手工译文' WHERE task_id=? AND idx=3").run(id);
+    db.prepare("UPDATE ledger SET state='translated', origin='manual', target='手工译文' WHERE task_id=? AND idx=3").run(id);
     const postTerm = handlers.get('POST /glossary/:term');
     const delHandler = handlers.get('DELETE /glossary/:term');
     const states = () => db.prepare("SELECT idx,state,state_reason FROM ledger WHERE task_id=? ORDER BY idx").all(id);

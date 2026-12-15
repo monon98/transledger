@@ -60,7 +60,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         // 版本留痕：不再删版本行，仅取消选中；无版本行但有真实旧译文时留痕为未选中历史版本
         try { clearSelectedByIdx(db, taskId, idx); } catch {}
         if (!hasHistory && priorTarget && priorTarget !== String(row.source ?? '')) {
-          try { insertEntryVersion(db, { taskId, idx, target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+          try { insertEntryVersion(db, { taskId, idx, target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
         }
         affected++;
       }
@@ -203,7 +203,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
         try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
         if (!hasHistory && priorTarget && priorTarget !== String(row.source ?? '')) {
-          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
         }
         return { ok: true, keepOriginal: true };
       }
@@ -266,7 +266,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         // 版本留痕：保留历史版本仅取消选中；无版本行但有真实旧译文时先留痕为未选中版本（不再删版本行）
         try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
         if (!hasHistory && priorIsRealTranslation) {
-          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
         }
       } else {
         applyLedgerTranslation(storage.db, taskId, Number(idx), text, nodeId ?? 'manual', (isRetranslation || hasHistory) ? 'retranslated' : 'translated', null);
@@ -275,7 +275,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
         // 无版本行但手工改译前已有真实旧译文：先把旧译文留痕为未选中历史版本，版本列表才能看到改译前后两版
         if (!hasHistory && priorIsRealTranslation) {
-          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.channel ? String(priorRow.channel) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
+          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
         }
         // 写入新版本
         try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: text, nodeId: nodeId ?? 'manual', selected: 1, createdAt: Date.now() }); } catch {}

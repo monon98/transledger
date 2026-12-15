@@ -1,6 +1,6 @@
 /**
  * 运行复用接线测试：同任务同 source_hash 已有已译兄弟行时，
- * 待译条目直接复用兄弟译文结算（channel=reused）、不调用节点适配器；
+ * 待译条目直接复用兄弟译文结算（origin=reused）、不调用节点适配器；
  * 无兄弟条目照常发送翻译。兄弟行本身不被改写。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';
@@ -53,7 +53,7 @@ describe('runTask sibling reuse (same source_hash)', () => {
     const now = Date.now();
     db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?, ?, ?)')
       .run(TASK_ID, 'txt', 'pending', now, now, TASK_ID, TASK_ID);
-    const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+    const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
     // idx0：已译兄弟行（不被触碰）；idx1/idx2：同 hash 待译；idx3：无兄弟待译
     insL.run(TASK_ID, 0, 'hdup', 'Hello dup', '兄弟译文', 'free', 'google-free', 1, null, 'translated', null, now);
     insL.run(TASK_ID, 1, 'hdup', 'Hello dup', null, null, null, 0, null, 'untranslated', null, now);
@@ -90,15 +90,15 @@ describe('runTask sibling reuse (same source_hash)', () => {
     }
     expect(runningTasks.has(TASK_ID)).toBe(false);
 
-    const rows = db.prepare('SELECT idx, target, channel, state FROM ledger WHERE task_id=? ORDER BY idx').all(TASK_ID) as Array<Record<string, unknown>>;
+    const rows = db.prepare('SELECT idx, target, origin, state FROM ledger WHERE task_id=? ORDER BY idx').all(TASK_ID) as Array<Record<string, unknown>>;
     const byIdx = new Map(rows.map((r) => [Number(r.idx), r]));
     // 兄弟行原样不动
-    expect(byIdx.get(0)).toMatchObject({ target: '兄弟译文', channel: 'free', state: 'translated' });
+    expect(byIdx.get(0)).toMatchObject({ target: '兄弟译文', origin: 'free', state: 'translated' });
     // idx1/idx2 复用兄弟译文结算，未走节点
-    expect(byIdx.get(1)).toMatchObject({ target: '兄弟译文', channel: 'reused', state: 'translated' });
-    expect(byIdx.get(2)).toMatchObject({ target: '兄弟译文', channel: 'reused', state: 'translated' });
+    expect(byIdx.get(1)).toMatchObject({ target: '兄弟译文', origin: 'reused', state: 'translated' });
+    expect(byIdx.get(2)).toMatchObject({ target: '兄弟译文', origin: 'reused', state: 'translated' });
     // idx3 正常翻译
-    expect(byIdx.get(3)).toMatchObject({ target: '节点译文', channel: 'free', state: 'translated' });
+    expect(byIdx.get(3)).toMatchObject({ target: '节点译文', origin: 'free', state: 'translated' });
     expect(translateCalls.join('\n')).toContain('Unique line here');
     expect(translateCalls.join('\n')).not.toContain('Hello dup');
     const qLeft = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id=?").get(TASK_ID) as { c: number }).c);

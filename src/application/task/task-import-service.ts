@@ -282,20 +282,20 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       const skipWork = pendingWork.filter((e) => !e.target && classifyEntryText(e.source, entryCtx(e)).skipReason !== null);
       const skipIdx = new Set(skipWork.map((e) => e.idx));
       const pendingEntries = pendingWork.filter((e) => !e.target && !skipIdx.has(e.idx));
-      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; channel: string | null; state: string; stateReason?: string | null; nodeId?: string | null; attempts?: number; durationMs?: number };
+      type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; origin: string | null; state: string; stateReason?: string | null; nodeId?: string | null; attempts?: number; durationMs?: number };
       const rows: LedgerRow[] = [];
       const workByIdx = new Map(work.map((e) => [e.idx, e]));
       for (const r of reusedRows) {
         const priorState = r.state ?? 'translated';
         const priorReason = r.stateReason ?? null;
-        rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: workByIdx.get(r.idx)?.source ?? null, target: r.target ?? null, channel: 'reused', state: priorState, stateReason: priorReason, nodeId: r.nodeId ?? null, attempts: r.attempts ?? 0, durationMs: r.durationMs ?? 0 });
+        rows.push({ idx: r.idx, sourceHash: r.sourceHash, source: workByIdx.get(r.idx)?.source ?? null, target: r.target ?? null, origin: 'reused', state: priorState, stateReason: priorReason, nodeId: r.nodeId ?? null, attempts: r.attempts ?? 0, durationMs: r.durationMs ?? 0 });
       }
-      for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, channel: 'imported', state: 'translated', stateReason: null });
-      for (const e of skipWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), channel: null, state: 'no_translation', stateReason: classifyEntryText(e.source, entryCtx(e)).skipReason });
-      for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, channel: null, state: 'untranslated', stateReason: null });
+      for (const e of importedWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.target ?? null, origin: 'imported', state: 'translated', stateReason: null });
+      for (const e of skipWork) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: e.source.trim(), origin: null, state: 'no_translation', stateReason: classifyEntryText(e.source, entryCtx(e)).skipReason });
+      for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, origin: null, state: 'untranslated', stateReason: null });
 
       broadcastImportProgress(id, 'ledger', 0, total);
-      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, state, state_reason, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, state, state_reason, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
       const queueStmt = importDb.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?,?,?,?,?,?,?)');
       const now = Date.now();
       for (let i = 0; i < rows.length; i += IMPORT_BATCH) {
@@ -303,7 +303,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         const batch = rows.slice(i, i + IMPORT_BATCH);
         runInTransaction(() => {
           for (const r of batch) {
-            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.channel, r.nodeId ?? null, r.attempts ?? 0, r.state, r.stateReason ?? null, r.durationMs ?? 0, now);
+            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.origin, r.nodeId ?? null, r.attempts ?? 0, r.state, r.stateReason ?? null, r.durationMs ?? 0, now);
             if (r.state === 'untranslated' || r.state === 'needs_retranslate') queueStmt.run(id, r.idx, r.sourceHash, 'pending', null, 0, null);
           }
         });

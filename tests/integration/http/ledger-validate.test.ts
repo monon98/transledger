@@ -20,7 +20,7 @@ describe('ledger validate-all + batch-keep-original', () => {
     await app.ready();
     const db = storage.db;
     db.prepare("INSERT INTO glossary (task_id, term, kind, target, created_at) VALUES ('', 'mana', 'fixed', '魔力', ?)").run(Date.now());
-    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     const now = Date.now();
     ins.run('T', 1, '', 'You have 10 mana', '你有10点魔力', 'free', 'translated', now);
     ins.run('T', 2, '', 'You have 10 mana', '你有10点', 'free', 'translated', now);
@@ -75,7 +75,7 @@ describe('ledger validate-all + batch-keep-original', () => {
   it('batch-translated clears needs_retranslate marks to translated (empty target to untranslated)', async () => {
     const db = storage.db;
     const now = Date.now();
-    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, state_reason, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     ins.run('T6', 1, '', 'Hello brave new world', '你好勇敢新世界', 'free', 'needs_retranslate', 'qa', 'english-residue', now);
     ins.run('T6', 2, '', 'Good morning', '', 'free', 'needs_retranslate', 'qa', 'non-empty-target', now);
     ins.run('T6', 3, '', 'Kept line', 'Kept line', 'imported', 'kept_original', 'keep_original', null, now);
@@ -103,7 +103,7 @@ describe('ledger validate-all + batch-keep-original', () => {
   it('validate-all recheck releases mis-kept/gate_failed/mis-skipped entries', async () => {
     const db = storage.db;
     db.prepare("INSERT OR IGNORE INTO glossary (task_id, term, kind, target, created_at) VALUES ('', 'Zephyr', 'keep', 'Zephyr', ?)").run(Date.now());
-    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     const now = Date.now();
     ins.run('T2', 1, '', 'Hello World', 'Hello World', 'imported', 'kept_original', 'keep_original', now);
     ins.run('T2', 2, '', 'Zephyr rises', 'Zephyr rises', 'imported', 'kept_original', 'keep_original', now);
@@ -132,7 +132,7 @@ describe('ledger validate-all + batch-keep-original', () => {
   it('validate-all releases untranslated rows matching skip rules to no_translation', async () => {
     const db = storage.db;
     const now = Date.now();
-    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('T3', 1, '', 'img/doodads/', null, null, 'untranslated', now);
+    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('T3', 1, '', 'img/doodads/', null, null, 'untranslated', now);
     db.prepare("INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES ('T3', 1, '', 'pending', NULL, 0, NULL)").run();
     const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T3' } });
     expect(res.statusCode).toBe(200);
@@ -147,7 +147,7 @@ describe('ledger validate-all + batch-keep-original', () => {
   it('validate-all rechecks needs_retranslate rows and exempts manual-final entries', async () => {
     const db = storage.db;
     const now = Date.now();
-    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     ins.run('T4', 1, '', 'Hello World', '你好世界', 'free', 'needs_retranslate', 'qa', now);
     ins.run('T4', 2, '', 'Some English residue', 'English residue words here', 'free', 'needs_retranslate', 'qa', now);
     ins.run('T4', 3, '', 'Some English residue', 'English residue words here', 'manual', 'translated', null, now);
@@ -172,7 +172,7 @@ describe('ledger validate-all + batch-keep-original', () => {
   it('validate-all applies text-rule dispositions (R1 no-translation / R2 kept-original) and records failed checks', async () => {
     const db = storage.db;
     const now = Date.now();
-    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     // R1 命中（dollar-ref 代码）→ no_translation；R2 同文无可译形态（重复词元）→ kept_original
     ins.run('T5', 1, '', '$gold', '$gold', 'imported', 'translated', null, now);
     ins.run('T5', 2, '', 'WOW WOW WOW!', 'WOW WOW WOW!', 'imported', 'translated', null, now);
@@ -197,7 +197,7 @@ describe('ledger validate-all + batch-keep-original', () => {
   it('GET /ledger paged applies status/keyword/regex filters server-side with counts', async () => {
     const db = storage.db;
     const now = Date.now();
-    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     ins.run('TP', 1, '', 'Alpha mana', '阿尔法魔力', 'free', 'translated', now);
     ins.run('TP', 2, '', 'Beta Gamma', 'Beta残留', 'free', 'needs_retranslate', now);
     ins.run('TP', 3, '', 'alpha beta', '阿尔法贝塔', 'free', 'translated', now);
@@ -223,7 +223,7 @@ describe('ledger validate-all + batch-keep-original', () => {
 
   it('GET /ledger unpaged rejects oversized tasks with paged hint', async () => {
     const db = storage.db;
-    db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 50001) INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) SELECT 'BIGP', n, '', 's' || n, 't' || n, 'free', 'translated', 0 FROM seq`);
+    db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 50001) INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) SELECT 'BIGP', n, '', 's' || n, 't' || n, 'free', 'translated', 0 FROM seq`);
     const res = await app.inject({ method: 'GET', url: '/ledger?taskId=BIGP' });
     expect(res.statusCode).toBe(400);
     const body = JSON.parse(res.payload);
@@ -263,7 +263,7 @@ describe('ledger validate-all + batch-keep-original', () => {
     const db = storage.db;
     const now = Date.now();
     db.prepare("INSERT OR IGNORE INTO tasks (id, profile, status, created_at, updated_at) VALUES ('TC', '', 'pending', ?, ?)").run(now, now);
-    db.prepare("INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES ('TC',1,'','Hello brave new world','Hello brave new world','free','translated',?)").run(now);
+    db.prepare("INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES ('TC',1,'','Hello brave new world','Hello brave new world','free','translated',?)").run(now);
     await expect(validateAllEntries({ db, taskId: 'TC', shouldAbort: () => { throw new Error('validate cancelled'); } })).rejects.toThrow('validate cancelled');
     const row = db.prepare("SELECT state FROM ledger WHERE task_id='TC' AND idx=1").get() as { state: string };
     expect(row.state).toBe('translated');

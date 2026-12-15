@@ -22,7 +22,7 @@ import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 type SqlVal = string | number | bigint | null | Uint8Array;
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown };
-type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; channel?: unknown };
+type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; origin?: unknown };
 
 const log = childLogger('daemon');
 
@@ -51,7 +51,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   /**
    * 术语变更联动重置：源文命中该术语的已结算词条（translated/retranslated/kept_original/
    * gate_failed/failed，由 markLedgerRetranslate 状态门禁把关）置 needs_retranslate(reason=glossary)
-   * 并入队，译文保留在台账 target。手动条目（channel=manual / manual_keep）豁免；
+   * 并入队，译文保留在台账 target。手动条目（origin=manual / manual_keep）豁免；
    * 全局范围时仍保有同名任务级术语行的任务跳过（由任务级术语管辖）。
    * matchKinds：命中判定口径——keep 词边界、fixed 子串；类型切换时两口径都跑。
    */
@@ -64,7 +64,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const tid = String(r.task_id ?? '');
         const idx = Number(r.idx);
         if (!tid || !Number.isFinite(idx)) continue;
-        if (String(r.channel ?? '') === 'manual' || String(r.state_reason ?? '') === 'manual_keep') continue;
+        if (String(r.origin ?? '') === 'manual' || String(r.state_reason ?? '') === 'manual_keep') continue;
         const src = String(r.source ?? '');
         const hit = matchKinds.some((k) => (k === 'keep' ? containsKeepTerm(src, term) : src.includes(term)));
         if (!hit) continue;

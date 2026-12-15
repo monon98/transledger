@@ -81,7 +81,7 @@ describe('same-batch same-hash dedup', () => {
       .run(taskId, 'txt', 'pending', now, now, taskId, taskId);
     const source = 'Attack now';
     for (const idx of [0, 1]) {
-      db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(taskId, idx, 'hdup', source, null, null, null, 0, null, 'untranslated', null, now);
       db.prepare('INSERT INTO queue (task_id, idx, source_hash, status, priority) VALUES (?,?,?, ?, ?)')
         .run(taskId, idx, 'hdup', 'pending', 0);
