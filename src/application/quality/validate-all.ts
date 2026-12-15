@@ -53,6 +53,8 @@ export interface ValidateAllDeps {
   yieldToLoop?: () => Promise<void>;
   /** 每页后进度回调（done=已处理条数）。 */
   onProgress?: (done: number, total: number) => void;
+  /** 只验给定 idx 集（基于旧任务导入时跳过复用条目；缺省全量）。过滤外条目不计入 checked/passed，summary.total 为过滤集大小。 */
+  idxFilter?: ReadonlySet<number>;
 }
 
 /** 审计落库（旁路：失败吞掉，绝不阻断校验主流程）。 */
@@ -61,7 +63,7 @@ function auditValidate(db: DatabaseSync, taskId: string, result: string, meta: R
 }
 
 export async function validateAllEntries(deps: ValidateAllDeps): Promise<ValidateAllSummary> {
-  const { db, taskId, log, shouldAbort, yieldToLoop, onProgress } = deps;
+  const { db, taskId, log, shouldAbort, yieldToLoop, onProgress, idxFilter } = deps;
   const validateStart = Date.now();
   // 按 100 行分块事务：块内写入合并提交（减少逐行 autocommit 的 fsync)，让步点提交并释放写锁；BEGIN 失败（外部写事务中）降级 autocommit
   let txnOpen = false;
@@ -81,8 +83,9 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const sigOf = (source: string, target: string): string => createHash('sha256').update(`${source.length}:${source}${target.length}:${target}${termsDigest}${RULES_VERSION}`).digest('hex').slice(0, 32);
     // 流式分批扫描：总数先取计数，逐页读取逐条判定，避免一次性载入整个任务行集（15 万行级）压爆内存上限
     const total = countLedgerByTask(db, taskId);
-    log?.info({ taskId, total, terms: terms.length }, 'validate-all started');
-    auditValidate(db, taskId, 'started', { total, terms: terms.length });
+    const progressTotal = idxFilter ? idxFilter.size : total;
+    log?.info({ taskId, total, scope: idxFilter ? 'incremental' : 'full', terms: terms.length }, 'validate-all started');
+    auditValidate(db, taskId, 'started', { total, scope: idxFilter ? 'incremental' : 'full', terms: terms.length });
     let checked = 0; let passed = 0; let skipped = 0;
     let releasedKept = 0; let releasedGate = 0; let releasedNoTranslation = 0;
     let releasedToNoTranslation = 0;
@@ -141,13 +144,14 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
       const pageRows = listLedgerEntriesByTaskPage(db, taskId, pageOffset, VALIDATE_PAGE_SIZE);
       beginTxn();
       for (const row of pageRows) {
+        const idx = Number(row.idx);
+        if (!Number.isFinite(idx)) { skipped++; continue; }
+        if (idxFilter && !idxFilter.has(idx)) continue;
         processed++;
-        if (processed % 10000 === 0) log?.debug({ taskId, processed, total, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
+        if (processed % 10000 === 0) log?.debug({ taskId, processed, total: progressTotal, checked, skipped, durationMs: Date.now() - validateStart }, 'validate-all progress');
         // 每 100 行让出事件循环：逐行门禁为同步 CPU 工作，大任务整页连跑会把 HTTP 卡 1s+（2026-12-15 实测全量校验期间界面无反应）
         if (processed % 100 === 0) { commitTxn(); await new Promise<void>((resolve) => setImmediate(resolve)); beginTxn(); }
-        const idx = Number(row.idx);
         const state = String(row.state ?? '');
-        if (!Number.isFinite(idx)) { skipped++; continue; }
         const source = String(row.source ?? '');
         const target = String(row.target ?? '');
         // 手动调整到最终状态的词条不参与复核（手动录入译文 channel=manual / 手动保留原文 manual_keep）；
@@ -250,15 +254,15 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         }
       }
       commitTxn();
-      onProgress?.(processed, total);
+      onProgress?.(processed, progressTotal);
       // 默认每页让步事件循环（setImmediate）：调用方未传 yieldToLoop 时全量校验也不整段占住循环（手动接口即此路径）
       await (yieldToLoop ? yieldToLoop() : new Promise<void>((r) => setImmediate(r)));
     }
     const durationMs = Date.now() - validateStart;
     const needsRetranslate = byReason.term + byReason.qa + byReason.term_qa;
-    log?.info({ taskId, total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs }, 'validate-all done');
-    auditValidate(db, taskId, 'ok', { total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs });
-    return { ok: true, taskId, total, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs };
+    log?.info({ taskId, total: progressTotal, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs }, 'validate-all done');
+    auditValidate(db, taskId, 'ok', { total: progressTotal, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs });
+    return { ok: true, taskId, total: progressTotal, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedGate, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs };
   } catch (e) {
     rollbackTxn();
     // 导入中止信号（IMPORT_ABORTED）不是校验失败：不写 failed 审计、原样上抛由导入协程处置

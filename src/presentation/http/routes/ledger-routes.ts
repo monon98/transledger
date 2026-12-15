@@ -20,9 +20,10 @@ const log = childLogger('daemon');
 export interface LedgerRouteDeps {
   app: FastifyInstance;
   storage: Storage;
+  broadcast?: (msg: unknown) => void;
 }
 
-export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
+export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDeps): void {
   app.post('/ledger/batch-retranslate', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
@@ -86,7 +87,7 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
 
   // 全量校验为长时同步密集工作：进程内单飞执行（并发两个大任务校验会叠加阻塞事件循环），第二个请求直接拒绝；
   // async=true 时改为后台任务：立即返回 jobId，前端轮询 GET /ledger/validate-all/:jobId 获取进度与结果（默认同步路径保持旧调用方兼容）
-  interface ValidateJob { id: string; taskId: string; status: 'running' | 'done' | 'failed'; startedAt: number; finishedAt: number; processed: number; total: number; summary: Record<string, unknown> | null; error?: string }
+  interface ValidateJob { id: string; taskId: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt: number; processed: number; total: number; summary: Record<string, unknown> | null; error?: string; cancelled?: boolean }
   const validateJobs = new Map<string, ValidateJob>();
   let runningValidateJob: ValidateJob | null = null;
   const pruneValidateJobs = (): void => { const finished = [...validateJobs.values()].filter((j) => j.status !== 'running').sort((a, b) => a.startedAt - b.startedAt); while (finished.length > 20) { const j = finished.shift(); if (j) validateJobs.delete(j.id); } };
@@ -94,13 +95,20 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
   const runValidateJob = (job: ValidateJob): void => {
     void (async () => {
       try {
-        const summary = await validateAllEntries({ db: storage.db, taskId: job.taskId, log, onProgress: (done, total) => { job.processed = done; job.total = total; } });
+        const summary = await validateAllEntries({ db: storage.db, taskId: job.taskId, log, shouldAbort: () => { if (job.cancelled) throw new Error('validate cancelled'); }, onProgress: (done, total) => { job.processed = done; job.total = total; } });
         job.status = 'done'; job.summary = validateSummaryPayload(summary); job.processed = summary.total;
-      } catch (e) { job.status = 'failed'; job.error = e instanceof Error ? e.message : String(e); }
-      finally { job.finishedAt = Date.now(); if (runningValidateJob === job) runningValidateJob = null; pruneValidateJobs(); }
+      } catch (e) { job.status = job.cancelled ? 'cancelled' : 'failed'; job.error = e instanceof Error ? e.message : String(e); }
+      finally {
+        job.finishedAt = Date.now(); if (runningValidateJob === job) runningValidateJob = null; pruneValidateJobs();
+        try { broadcast?.({ type: 'validate-done', jobId: job.id, taskId: job.taskId, status: job.status, processed: job.processed, total: job.total, ...(job.summary ? { summary: job.summary } : {}), ...(job.error ? { error: job.error } : {}) }); } catch {}
+      }
     })();
   };
-  const jobView = (j: ValidateJob) => ({ jobId: j.id, taskId: j.taskId, status: j.status, processed: j.processed, total: j.total, startedAt: j.startedAt, finishedAt: j.finishedAt || undefined, summary: j.summary, error: j.error });
+  const jobView = (j: ValidateJob) => {
+    const elapsedMs = Math.max(0, (j.finishedAt || Date.now()) - j.startedAt);
+    const etaMs = j.status === 'running' && j.processed > 0 && j.total > j.processed ? Math.round((elapsedMs / j.processed) * (j.total - j.processed)) : null;
+    return { jobId: j.id, taskId: j.taskId, status: j.status, processed: j.processed, total: j.total, startedAt: j.startedAt, finishedAt: j.finishedAt || undefined, elapsedMs, etaMs, summary: j.summary, error: j.error };
+  };
   app.get('/ledger/validate-all/current', async () => {
     const j = runningValidateJob ?? [...validateJobs.values()].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
     return j ? jobView(j) : { status: 'idle' };
@@ -109,6 +117,13 @@ export function registerLedgerRoutes({ app, storage }: LedgerRouteDeps): void {
     const j = validateJobs.get(String(req.params?.jobId ?? ''));
     if (!j) return { error: 'job not found' };
     return jobView(j);
+  });
+  app.post('/ledger/validate-all/:jobId/cancel', async (req: import('fastify').FastifyRequest<{ Params: { jobId: string } }>) => {
+    const j = validateJobs.get(String(req.params?.jobId ?? ''));
+    if (!j) return { error: 'job not found' };
+    if (j.status !== 'running') return { ok: false, error: 'already finished', status: j.status };
+    j.cancelled = true;
+    return { ok: true, jobId: j.id, status: j.status };
   });
   app.post('/ledger/validate-all', { schema: { body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' }, async: { type: 'boolean' } }, additionalProperties: false } } }, async (req: import('fastify').FastifyRequest<{ Body: { taskId?: unknown; async?: unknown } }>, reply: import('fastify').FastifyReply) => {
     const body = (req.body ?? null) as { taskId?: unknown; async?: unknown } | null;

@@ -66,19 +66,15 @@ describe('task import inheritance and auto validation', () => {
     expect(copiedVers.length).toBe(1);
     expect(copiedVers[0].node_id).toBe('bing');
     // 重译标记透传：需重译状态与基任务一致
-    // idx0 原文含 keep 术语 InheritedKeep 而译文缺失，导入自动全量校验判术语门禁失败，维持 needs_retranslate/term
-    // 轮询等待自动校验收尾后的终态（settle 后个别状态仍可能在收敛，重载下直读会假阴性）
+    // 基于旧任务导入走增量校验：3 条全部复用不重验，保留基任务终态（idx0 需重译为基任务标记，idx1/idx2 已译）
     await vi.waitFor(() => {
       const r0 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
       expect(r0.state).toBe('needs_retranslate');
       expect(r0.state_reason).toBe('term');
-      // 两态收敛后补充提取术语默认 keep：Zephyr 成 keep 术语，idx1/idx2 译文缺词同样判 needs_retranslate/term
       const r1 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=1').get(id);
-      expect(r1.state).toBe('needs_retranslate');
-      expect(r1.state_reason).toBe('term');
+      expect(r1.state).toBe('translated');
       const r2 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=2').get(id);
-      expect(r2.state).toBe('needs_retranslate');
-      expect(r2.state_reason).toBe('term');
+      expect(r2.state).toBe('translated');
     }, { timeout: 10000, interval: 50 });
     // 重译标记端点给复用词条补 queue 行（此前无 queue 行则 UPDATE 0 行、/run 直接停止）
     const markedHandler = handlers.get('POST /tasks/:id/retranslate-marked');
@@ -145,5 +141,41 @@ describe('task import inheritance and auto validation', () => {
     expect(task.status).toBe('pending');
     const audit = db.prepare("SELECT result, meta FROM audit_log WHERE task_id=? AND action='ledger.validate-all' ORDER BY CAST(meta AS TEXT)").all(id);
     expect(audit.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('base-task import validates only non-reused entries and keeps reused dispositions', { timeout: 30000 }, async () => {
+    const baseId = `imp-inc-base-${Date.now()}`;
+    const id = `imp-inc-${Date.now()}`;
+    trackFile(baseId);
+    trackFile(id);
+    const db = storage.db as any;
+    // 基任务 idx0 将被手工改成"已译但译文为英文残留"的存量行（全量校验下应判需重译）
+    await callPost({ id: baseId, skipTermAnalysis: true, entries: [
+      { idx: 0, source: 'Shared hello world', target: '共享译文零' },
+      { idx: 1, source: 'Base only line', target: '基线译文一' },
+    ] });
+    await ctx.whenImportSettled(baseId);
+    db.prepare("UPDATE ledger SET target='Hello brave new world', state='translated', state_reason=NULL WHERE task_id=? AND idx=0").run(baseId);
+
+    const entries = [
+      { idx: 0, source: 'Shared hello world' },
+      { idx: 1, source: 'Base only line' },
+      { idx: 2, source: 'Hello brave new world', target: 'Hello brave new world' },
+      { idx: 3, source: 'Fresh good line', target: '新鲜好译文' },
+    ];
+    await callPost({ id, entries, baseTaskId: baseId, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+
+    const rows = db.prepare('SELECT idx, state, channel FROM ledger WHERE task_id=? ORDER BY idx').all(id);
+    const byIdx = new Map(rows.map((r: any) => [r.idx, r]));
+    // 复用行不重验：idx0 保留基任务的 translated 终态（全量校验下会判 english-residue 需重译）
+    expect(byIdx.get(0)).toMatchObject({ state: 'translated', channel: 'reused' });
+    expect(byIdx.get(1)?.state).toBe('translated');
+    // 非复用行照常校验：idx2 英文残留判需重译，idx3 通过
+    expect(byIdx.get(2)?.state).toBe('needs_retranslate');
+    expect(byIdx.get(3)?.state).toBe('translated');
+    const ckpt = JSON.parse(db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id).data);
+    expect(ckpt.validation.scope).toBe('incremental');
+    expect(ckpt.validation.reusedSkipped).toBe(2);
   });
 });

@@ -906,6 +906,14 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
               }
             }
             scheduleLoadAll();
+          } else if (msg.type === 'validate-done') {
+            // 手动全量校验后台任务结束通知：停留在复核页时由轮询收尾提示，此处只补切页场景并刷新列表
+            if (currentRoute() !== 'review') {
+              if (msg.status === 'done') showToast('全量校验完成：任务 ' + String(msg.taskId ?? ''), 'ok');
+              else if (msg.status === 'cancelled') showToast('全量校验已取消：任务 ' + String(msg.taskId ?? ''), 'error');
+              else if (msg.error) showToast('全量校验失败：' + String(msg.error), 'error');
+            }
+            scheduleLoadAll();
           } else if (msg.type === 'task-import-error') {
             if (state.importJob && !state.importJob.done && msg.id && String(msg.id) === String(state.importJob.taskId)) {
               // 标记失败供轮询/主流程感知；UI 立即反馈

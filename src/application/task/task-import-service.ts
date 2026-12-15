@@ -416,6 +416,14 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       let validationError: string | null = null;
       let finalPending = pendingEntries.length;
       let finalNoTranslation = skipWork.length;
+      // 基于旧任务导入：复用条目保留基任务判定状态与译文不重验，只验非复用条目（新/变更/待分类）；
+      // 无基任务或零复用时退化为全量校验（语义与改造前一致）。取舍：复用行不再用新任务术语表重过门禁，
+      // 存量任务仍可手动全量校验兜底。
+      const reusedIdxSet = new Set(reusedRows.map((r) => r.idx));
+      const incrementalValidate = Boolean(baseTaskId && reusedRows.length > 0);
+      const validateIdxFilter: ReadonlySet<number> | undefined = incrementalValidate
+        ? new Set(work.map((e) => e.idx).filter((i) => !reusedIdxSet.has(i)))
+        : undefined;
       try {
         broadcastImportProgress(id, 'validate', 0, total);
         validationSummary = await validateAllEntries({
@@ -424,6 +432,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           log,
           shouldAbort: () => throwIfImportAborted(id),
           yieldToLoop,
+          ...(validateIdxFilter ? { idxFilter: validateIdxFilter } : {}),
           onProgress: (done, tot) => broadcastImportProgress(id, 'validate', done, tot),
         });
         const postCounts = importDb.prepare("SELECT COALESCE(SUM(state IN ('untranslated','needs_retranslate')),0) AS pending, COALESCE(SUM(state='no_translation'),0) AS no_translation FROM ledger WHERE task_id=?").get(id) as { pending?: unknown; no_translation?: unknown } | undefined;
@@ -436,7 +445,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import-validate', target: id, result: 'failed', ts: Date.now(), meta: JSON.stringify({ total, error: validationError }) }); } catch {}
       }
       const validationMeta = validationSummary
-        ? { validation: { checked: validationSummary.checked, passed: validationSummary.passed, needsRetranslate: validationSummary.needsRetranslate, byReason: validationSummary.byReason, byCheck: validationSummary.byCheck, byDisposition: validationSummary.byDisposition, durationMs: validationSummary.durationMs } }
+        ? { validation: { checked: validationSummary.checked, passed: validationSummary.passed, needsRetranslate: validationSummary.needsRetranslate, byReason: validationSummary.byReason, byCheck: validationSummary.byCheck, byDisposition: validationSummary.byDisposition, scope: incrementalValidate ? 'incremental' : 'full', ...(incrementalValidate ? { reusedSkipped: reusedRows.length } : {}), durationMs: validationSummary.durationMs } }
         : validationError
           ? { validationError }
           : {};

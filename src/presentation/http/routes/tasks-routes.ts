@@ -3,15 +3,15 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
-import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
-import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
+import { upsertArtifact, getArtifactByTaskAndFileName } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositories/glossary.js';
 import { isTxtTemplate, renderTxt, renderTxtFromEntries } from '../../../application/format/txt.js';
 import { isZipManifest, renderZipFiles, buildZipBuffer, renderJsonSkeletonText, type ZipManifest, type ZipFileRecord } from '../../../application/format/zip.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, createReadStream, existsSync, statSync } from 'node:fs';
 import { join as pathJoin, basename as pathBasename } from 'node:path';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
 
@@ -97,17 +97,25 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
 
       const id = sanitizeName(req.params?.id);
       const rows = listLedgerExportRows(storage.db, id);
-      // 版本选择：若有 selected 版本则用其 target，否则用最新版本，否则用 ledger target；
+      // 版本选择：整批预载选中/最新版本映射（替代逐行两次同步查询）；
       // 待选择（retranslated）/需重译未采纳时一律以源文展示，不用任何版本行
+      const exportTargets = getVersionTargetsByIdxs(storage.db, id, rows.map((r) => Number(r.idx ?? 0)));
       const resolveTarget = (idx: number, fallback: string, state?: string, source?: string) => {
         if (state === 'retranslated' || state === 'needs_retranslate') return source ?? fallback;
-        try {
-          const sel = getSelectedVersionTarget(storage.db, id, idx);
-          if (sel) return sel;
-          const latest = getLatestVersionTarget(storage.db, id, idx);
-          if (latest) return latest;
-        } catch {}
+        const sel = exportTargets.selected.get(idx);
+        if (sel) return String(sel);
+        const latest = exportTargets.latest.get(idx);
+        if (latest) return String(latest);
         return fallback;
+      };
+      // 产物指纹：与已存产物指纹一致时直接流式下载已存文件，跳过重渲染/重打包（重复下载不再重新生成）
+      const exportFp = getLedgerExportFingerprint(storage.db, id);
+      const serveCachedArtifact = (fileName: string, filePath: string): boolean => {
+        try {
+          const art = getArtifactByTaskAndFileName(storage.db, id, fileName);
+          if (!art?.fingerprint || art.fingerprint !== exportFp) return false;
+          return existsSync(filePath);
+        } catch { return false; }
       };
       // txt 导出（?format=txt，旧值 rvpacker-txt 仍可读）：按存储结构分发——
       // 有导入模板则按模板逐行渲染（raw 行原样、词条行保留原文首段+台账译文，
@@ -128,6 +136,13 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       } catch {}
       if (effectiveFormat === 'zip' || (!effectiveFormat && zipManifest)) {
         if (!zipManifest) return reply.code(404).send({ error: 'zip manifest not found' });
+        const zipFileName = `${id}.zip`;
+        const zipPath = `data/output/${id}.zip`;
+        if (serveCachedArtifact(zipFileName, zipPath)) {
+          reply.header('Content-Disposition', `attachment; filename="${id}.zip"`);
+          try { reply.header('Content-Length', String(statSync(zipPath).size)); } catch {}
+          return reply.type('application/zip').send(createReadStream(zipPath));
+        }
         const targets = new Map<number, string>();
         for (const r of rows) {
           if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
@@ -164,6 +179,13 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         return reply.type('application/zip').send(buf);
       }
       if (effectiveFormat === 'txt' || effectiveFormat === 'rvpacker-txt') {
+        const txtFileName = `${id}.txt`;
+        const txtPath = `data/output/${id}.txt`;
+        if (serveCachedArtifact(txtFileName, txtPath)) {
+          reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
+          try { reply.header('Content-Length', String(statSync(txtPath).size)); } catch {}
+          return reply.type('text/plain; charset=utf-8').send(createReadStream(txtPath));
+        }
         const targets = new Map<number, string>();
         for (const r of rows) {
           if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
@@ -188,7 +210,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
-            upsertArtifact(storage.db, { id: `artifact-${id}-rvpacker`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.txt`, filePath: `data/output/${id}.txt`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.txt`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+            upsertArtifact(storage.db, { id: `artifact-${id}-rvpacker`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.txt`, filePath: `data/output/${id}.txt`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.txt`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
           } catch {}
         } catch {}
         reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
@@ -196,6 +218,14 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       }
       const shaped = (!effectiveFormat || effectiveFormat === 'json') ? await readJsonSkeleton(id) : null;
       if (shaped) {
+        const shapedFileName = `${id}.json`;
+        const shapedPath = `data/output/${id}.json`;
+        if (serveCachedArtifact(shapedFileName, shapedPath)) {
+          reply.header('Content-Type', 'application/json');
+          reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
+          try { reply.header('Content-Length', String(statSync(shapedPath).size)); } catch {}
+          return reply.send(createReadStream(shapedPath));
+        }
         const stargets = new Map<number, string>();
         for (const r of rows) {
           if (!r.target || r.state === 'untranslated' || r.state === 'failed') continue;
@@ -211,25 +241,33 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
-            upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+            upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
           } catch {}
         } catch {}
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
         return reply.send(stext);
       }
+      const plainFileName = `${id}.json`;
+      const plainPath = `data/output/${id}.json`;
+      if (serveCachedArtifact(plainFileName, plainPath)) {
+        reply.header('Content-Type', 'application/json');
+        reply.header('Content-Disposition', `attachment; filename="${id}.json"`);
+        try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch {}
+        return reply.send(createReadStream(plainPath));
+      }
       const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? '')) })));
       try {
         const fsPromises = await import('node:fs/promises');
         await fsPromises.mkdir('data/output', { recursive: true });
         await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
-        // 登记产物记录（与删除路径共用同一 artifact-${id}/${id}.json，重复下载直接覆盖更新）
+        // 登记产物记录（与删除路径共用同一 artifact-${id}/${id}.json，重复下载指纹命中时直接复用该文件）
         try {
           const stat = await fsPromises.stat(`data/output/${id}.json`);
           const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
           const now = Date.now();
           const taskRow = getTaskNameRow(storage.db, id);
-          upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+          upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
         } catch {}
       } catch {}
       try {

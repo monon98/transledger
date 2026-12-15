@@ -103,7 +103,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   const { proxyPool, applyProxySettingsSnapshot } = registerProxyRoutes({ app, storage });
   registerNodesRoutes({ app, storage, sanitizeName });
   registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop });
-  registerLedgerRoutes({ app, storage });
+  registerLedgerRoutes({ app, storage, broadcast });
   registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, setSetting, getRetentionDays, getEntryConcurrency });
 
 

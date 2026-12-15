@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
@@ -272,6 +272,40 @@ describe('zip import/export', () => {
     expect(parsed[n - 1]?.target).toBe(`译文-${n - 1}`);
     // 旧实现逐编辑整串重拼在该规模需数十秒；单遍拼接应在 2s 内（实测约百毫秒级）
     expect(elapsed).toBeLessThan(2000);
+  });
+  it('export reuses cached artifact until ledger fingerprint changes', async () => {
+    const db = storage.db;
+    const id = 'exp-cache-task';
+    const now = Date.now();
+    const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES (?,?,?,?,?,?,?,?)');
+    insL.run(id, 0, '', 'Cache source A', '缓存译文A', 'free', 'translated', now);
+    insL.run(id, 1, '', 'Cache source B', '缓存译文B', 'free', 'translated', now);
+    const outPath = join('data', 'output', `${id}.json`);
+    try {
+      const r1 = await app.inject({ method: 'GET', url: `/tasks/${id}/export` });
+      expect(r1.statusCode).toBe(200);
+      const body1 = JSON.parse(r1.payload) as Record<string, string>;
+      expect(body1['Cache source A']).toBe('缓存译文A');
+      const art1 = db.prepare("SELECT fingerprint FROM artifacts WHERE task_id=? AND file_name=?").get(id, `${id}.json`) as { fingerprint?: unknown } | undefined;
+      expect(art1?.fingerprint).toBeTruthy();
+      const m1 = statSync(outPath).mtimeMs;
+      const r2 = await app.inject({ method: 'GET', url: `/tasks/${id}/export` });
+      expect(r2.statusCode).toBe(200);
+      expect(JSON.parse(r2.payload)).toEqual(body1);
+      // 指纹命中：直接下载已存文件，未重新生成（mtime 不变）
+      expect(statSync(outPath).mtimeMs).toBe(m1);
+      // 变更译文并新增版本 → 指纹变化 → 重新生成
+      db.prepare("UPDATE ledger SET target='缓存译文A2' WHERE task_id=? AND idx=0").run(id);
+      db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(id, 0, '缓存译文A2', 'free', 1, now + 1);
+      const r3 = await app.inject({ method: 'GET', url: `/tasks/${id}/export` });
+      const body3 = JSON.parse(r3.payload) as Record<string, string>;
+      expect(body3['Cache source A']).toBe('缓存译文A2');
+    } finally {
+      try { rmSync(outPath, { force: true }); } catch {}
+      try { db.prepare('DELETE FROM artifacts WHERE task_id=?').run(id); } catch {}
+      try { db.prepare('DELETE FROM ledger WHERE task_id=?').run(id); } catch {}
+      try { db.prepare('DELETE FROM entry_versions WHERE task_id=?').run(id); } catch {}
+    }
   });
 
 });

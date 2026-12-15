@@ -219,6 +219,13 @@ export const MIGRATIONS: Migration[] = [
       try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_task_state_done ON ledger(task_id, state, (target IS NOT NULL AND target != ''))`); } catch {}
     },
   },
+  {
+    version: 5,
+    up: (db) => {
+      // v5 产物指纹列：导出端点按台账指纹命中已生成文件直接下载，跳过重复渲染（见 getLedgerExportFingerprint）。
+      try { db.exec(`ALTER TABLE artifacts ADD COLUMN fingerprint TEXT`); } catch {}
+    },
+  },
 ];
 
 function tableExists(db: DatabaseSync, table: string): boolean {
@@ -279,7 +286,7 @@ function ensureColumns(db: DatabaseSync): void {
     proxy_subscriptions: ['id TEXT', "url TEXT NOT NULL DEFAULT ''", 'fail_count INTEGER NOT NULL DEFAULT 0', 'last_refresh_at INTEGER NOT NULL DEFAULT 0', 'last_error TEXT', "status TEXT NOT NULL DEFAULT 'active'", 'removed_at INTEGER'],
     proxy_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
     entry_versions: ['id INTEGER', "task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', 'target TEXT', 'node_id TEXT', 'selected INTEGER NOT NULL DEFAULT 0', 'created_at INTEGER NOT NULL DEFAULT 0'],
-    artifacts: ['id TEXT', 'task_id TEXT', 'task_name TEXT', "file_name TEXT NOT NULL DEFAULT ''", "file_path TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT 'final'", 'target_lang TEXT', 'size_bytes INTEGER NOT NULL DEFAULT 0', 'source_file_name TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', 'expires_at INTEGER NOT NULL DEFAULT 0', 'deleted_at INTEGER'],
+    artifacts: ['id TEXT', 'task_id TEXT', 'task_name TEXT', "file_name TEXT NOT NULL DEFAULT ''", "file_path TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT 'final'", 'target_lang TEXT', 'size_bytes INTEGER NOT NULL DEFAULT 0', 'source_file_name TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', 'expires_at INTEGER NOT NULL DEFAULT 0', 'deleted_at INTEGER', 'fingerprint TEXT'],
     app_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
   };
   for (const [table, cols] of Object.entries(specs)) {

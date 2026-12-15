@@ -173,6 +173,18 @@ export function listLedgerPage(db: DatabaseSync, q: LedgerPageQuery): LedgerPage
   return { rows, total, counts };
 }
 
+/**
+ * 导出产物指纹（廉价聚合）：条目数 + 译文总长 + 版本表最大 id + 状态分布。
+ * 导出端点据此命中已生成文件直接下载，避免重复全量渲染/打包（文本变更、状态流转、版本新增都会改变指纹）。
+ */
+export function getLedgerExportFingerprint(db: DatabaseSync, taskId: string): string {
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
+  const agg = cachedGet<{ c?: unknown; len?: unknown }>(db, "SELECT COUNT(*) AS c, COALESCE(SUM(LENGTH(COALESCE(target,''))),0) AS len FROM ledger WHERE task_id=?", taskId);
+  const ver = cachedGet<{ m?: unknown }>(db, 'SELECT COALESCE(MAX(id),0) AS m FROM entry_versions WHERE task_id=?', taskId);
+  const states = cachedAll<{ state?: unknown; c?: unknown }>(db, 'SELECT state, COUNT(*) AS c FROM ledger WHERE task_id=? GROUP BY state ORDER BY state', taskId);
+  return `${num(agg?.c)}|${num(agg?.len)}|${num(ver?.m)}|${states.map((s) => `${String(s.state ?? '')}:${num(s.c)}`).join(',')}`;
+}
+
 export function listLedgerRecent(db: DatabaseSync, limit: number): LedgerRow[] {
   return cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger ORDER BY task_id, idx LIMIT ?`, limit);
 }

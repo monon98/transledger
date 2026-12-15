@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { registerLedgerRoutes } from '../../../src/presentation/http/routes/ledger-routes.js';
+import { validateAllEntries } from '../../../src/application/quality/validate-all.js';
 
 describe('ledger validate-all + batch-keep-original', () => {
   let app: ReturnType<typeof Fastify>;
@@ -252,5 +253,19 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(missing.error).toContain('job not found');
     const current = JSON.parse((await app.inject({ method: 'GET', url: '/ledger/validate-all/current' })).payload);
     expect(current.jobId).toBe(started.jobId);
+    expect(typeof current.elapsedMs).toBe('number');
+    expect(current.etaMs).toBeNull();
+    const cancel = await app.inject({ method: 'POST', url: '/ledger/validate-all/' + started.jobId + '/cancel' });
+    expect(JSON.parse(cancel.payload).ok).toBe(false);
+  });
+
+  it('validateAllEntries honors shouldAbort before processing any row', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    db.prepare("INSERT OR IGNORE INTO tasks (id, profile, status, created_at, updated_at) VALUES ('TC', '', 'pending', ?, ?)").run(now, now);
+    db.prepare("INSERT INTO ledger (task_id, idx, source_hash, source, target, channel, state, created_at) VALUES ('TC',1,'','Hello brave new world','Hello brave new world','free','translated',?)").run(now);
+    await expect(validateAllEntries({ db, taskId: 'TC', shouldAbort: () => { throw new Error('validate cancelled'); } })).rejects.toThrow('validate cancelled');
+    const row = db.prepare("SELECT state FROM ledger WHERE task_id='TC' AND idx=1").get() as { state: string };
+    expect(row.state).toBe('translated');
   });
 });
