@@ -4,7 +4,7 @@ import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
 import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByChannel, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry } from '../../../infrastructure/storage/repositories/ledger.js';
-import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
+import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
@@ -443,22 +443,27 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         return { ok: true, deleted: true, immediate: true };
       }
       const rows = listLedgerExportRowsForDelete(storage.db, id);
-      const resolveTargetDel = (idx: number, fallback: string) => {
-        try {
-          const sel = getSelectedVersionTarget(storage.db, id, idx);
-          if (sel) return sel;
-          const latest = getLatestVersionTarget(storage.db, id, idx);
-          if (latest) return latest;
-        } catch {}
+      const exportedRows = rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed');
+      // 整批预载版本目标（选中优先、其次最新），替代逐行两次同步查询（大任务删除导出耗时主因之一）
+      const delTargets = getVersionTargetsByIdxs(storage.db, id, exportedRows.map((r) => Number(r.idx ?? 0)));
+      const resolveTargetDel = (idx: number, fallback: string): string => {
+        const sel = delTargets.selected.get(idx);
+        if (sel) return String(sel);
+        const latest = delTargets.latest.get(idx);
+        if (latest) return String(latest);
         return fallback;
       };
-      const exportedRows = rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed');
       const shapedDel = await readJsonSkeleton(id);
       let exportedText: string;
       let exportedCount: number;
       if (shapedDel) {
         const dt = new Map<number, string>();
-        for (const r of exportedRows) dt.set(Number(r.idx ?? 0), String(resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? ''))));
+        let delN = 0;
+        for (const r of exportedRows) {
+          dt.set(Number(r.idx ?? 0), resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')));
+          // 大任务导出分片让步，避免长同步循环占住事件循环
+          if ((++delN % 5000) === 0) await new Promise<void>((res) => setImmediate(res));
+        }
         exportedText = renderJsonSkeletonText(shapedDel.kind, shapedDel.text, dt);
         exportedCount = exportedRows.length;
       } else {

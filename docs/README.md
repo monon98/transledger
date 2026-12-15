@@ -47,6 +47,7 @@
 - [24 · TransLedger v2：节点排序、产物管理、日志分批、代理池 UI 与自动重译条件改进](design/24-ui-proxy-artifacts-v2.md)
 - [25 UI placement status v3](design/25-ui-placement-status-v3.md)
 - [34 · 词条状态管理（统一）](design/34-entry-state-management.md)
+- [36 · 大任务删除/导出卡顿修复建议方案](design/36-delete-export-stall-fix.md)
 - [27 · 批分隔符与 hash 转义](design/27-batch-separator-and-hash-escape.md)
 - [28 · txt 格式层](design/28-txt-format-layer.md)
 - [29 · zip 导入与往返导出](design/29-zip-import-export.md)

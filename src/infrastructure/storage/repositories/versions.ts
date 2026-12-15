@@ -52,6 +52,24 @@ export function listEntryVersionsByTaskIdxs(db: DatabaseSync, taskId: string, id
   return out;
 }
 
+export interface VersionTargetMaps {
+  selected: Map<number, unknown>;
+  latest: Map<number, unknown>;
+}
+
+/** 按 idx 集预载选中/最新版本译文映射（查询序 idx, created_at 升序，latest 取最后写入）；
+ *  供整表导出等场景批量解析，替代逐行两次查询（大任务删除导出实测逐行查询与拼装叠加致长时阻塞）。 */
+export function getVersionTargetsByIdxs(db: DatabaseSync, taskId: string, idxs: number[]): VersionTargetMaps {
+  const selected = new Map<number, unknown>();
+  const latest = new Map<number, unknown>();
+  for (const r of listEntryVersionsByTaskIdxs(db, taskId, idxs)) {
+    const k = Number(r.idx);
+    latest.set(k, r.target);
+    if (r.selected) selected.set(k, r.target);
+  }
+  return { selected, latest };
+}
+
 export function getEntryVersionById(db: DatabaseSync, versionId: number, taskId: string): { idx: number; target?: unknown } | undefined {
   return cachedGet<{ idx: number; target?: unknown }>(db, 'SELECT idx, target FROM entry_versions WHERE id=? AND task_id=?', versionId, taskId);
 }

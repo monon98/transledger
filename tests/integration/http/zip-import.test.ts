@@ -11,7 +11,7 @@ import { registerTaskImportRoutes } from '../../../src/presentation/http/routes/
 import { registerTasksRoutes } from '../../../src/presentation/http/routes/tasks-routes.js';
 import { deleteTask } from '../../../src/infrastructure/storage/repositories/tasks.js';
 import { sanitizeName, errMsg, rowCount, getRetentionDays } from '../../../src/presentation/http/http-helpers.js';
-import { processZipBuffer, renderZipFiles, buildZipBuffer, ZipImportError, type ZipFileRecord } from '../../../src/application/format/zip.js';
+import { processZipBuffer, renderZipFiles, buildZipBuffer, renderJsonSkeletonText, ZipImportError, type ZipFileRecord } from '../../../src/application/format/zip.js';
 
 function multipartBody(buf: Buffer, filename: string, fields?: Record<string, string>, trailingFields?: Record<string, string>): { body: Buffer; contentType: string } {
   const boundary = '----zip-test-boundary';
@@ -257,6 +257,21 @@ describe('zip import/export', () => {
     try { storage.db.prepare('DELETE FROM ledger WHERE task_id=?').run(parsed.id); } catch {}
     try { storage.db.prepare('DELETE FROM queue WHERE task_id=?').run(parsed.id); } catch {}
     try { rmSync(join('data', 'tasks', parsed.id), { recursive: true, force: true }); } catch {}
+  });
+  it('renderJsonSkeletonText renders a large skeleton in linear time (regression: quadratic edit application)', () => {
+    const n = 20000;
+    const elems = Array.from({ length: n }, (_, i) => ({ idx: i, source: `source-${i}`, sourceHash: 'h'.repeat(40), kind: 'json-array' }));
+    const skeleton = JSON.stringify(elems);
+    const targets = new Map(elems.map((e, i) => [i, `译文-${i}`]));
+    const t0 = Date.now();
+    const out = renderJsonSkeletonText('json-array', skeleton, targets);
+    const elapsed = Date.now() - t0;
+    const parsed = JSON.parse(out) as Array<Record<string, unknown>>;
+    expect(parsed).toHaveLength(n);
+    expect(parsed[0]?.target).toBe('译文-0');
+    expect(parsed[n - 1]?.target).toBe(`译文-${n - 1}`);
+    // 旧实现逐编辑整串重拼在该规模需数十秒；单遍拼接应在 2s 内（实测约百毫秒级）
+    expect(elapsed).toBeLessThan(2000);
   });
 
 });

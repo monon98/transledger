@@ -406,10 +406,20 @@ function jsonStringPropValue(text: string, prop: JsonObjectProp | undefined): st
 }
 
 function applyJsonEdits(text: string, edits: JsonTextEdit[]): string {
-  const sorted = [...edits].sort((a, b) => b.start - a.start);
-  let out = text;
-  for (const e of sorted) out = out.slice(0, e.start) + e.text + out.slice(e.end);
-  return out;
+  if (edits.length === 0) return text;
+  // 单遍拼接：按 start 升序一次切段 join，复杂度 O(文本长度 + 编辑数)。
+  // 旧实现逐编辑整串重拼为 O(编辑数 × 文本长度)，大骨架（数万条）会阻塞分钟级（2026-12-15 删除大任务实测）。
+  const sorted = [...edits].sort((a, b) => a.start - b.start);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const e of sorted) {
+    if (e.start < cursor) continue; // 重叠编辑跳过后序（解析器不产生重叠，此为防御）
+    if (e.start > cursor) parts.push(text.slice(cursor, e.start));
+    parts.push(e.text);
+    cursor = e.end;
+  }
+  parts.push(text.slice(cursor));
+  return parts.join('');
 }
 
 function jsonTextStart(text: string): number {
