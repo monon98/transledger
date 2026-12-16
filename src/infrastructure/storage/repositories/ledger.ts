@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare, cachedAll, cachedGet } from '../statement-cache.js';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+import { listEntryBackupsByTaskIdxs } from './entry-backups.js';
 
 export type EntryState = typeof ENTRY_STATES[number];
 
@@ -144,6 +145,15 @@ export interface LedgerPageResult {
   counts: Record<string, number>;
 }
 
+function attachBackupTargets(db: DatabaseSync, taskId: string, rows: LedgerRow[]): LedgerRow[] {
+  const backups = listEntryBackupsByTaskIdxs(db, taskId, rows.map((r) => Number(r.idx)));
+  for (const row of rows) {
+    const b = backups.get(Number(row.idx));
+    row.backup_target = b?.target ?? null;
+  }
+  return rows;
+}
+
 /**
  * 台账服务端分页查询（状态/关键词下推 SQL；正则模式在 SQL 过滤结果上再做 JS 正则过滤后切片）。
  * counts 为该任务全量按状态分组计数（不带过滤条件），供复核页汇总展示。
@@ -173,11 +183,11 @@ export function listLedgerPage(db: DatabaseSync, q: LedgerPageQuery): LedgerPage
     let rows = cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger WHERE ${whereSql} ORDER BY idx`, ...params);
     if (q.sourceRegex) rows = rows.filter((r) => q.sourceRegex!.test(String(r.source ?? '')));
     if (q.targetRegex) rows = rows.filter((r) => q.targetRegex!.test(String(r.target ?? '')));
-    return { rows: rows.slice(q.offset, q.offset + q.limit), total: rows.length, counts };
+    return { rows: attachBackupTargets(db, q.taskId, rows.slice(q.offset, q.offset + q.limit)), total: rows.length, counts };
   }
   const total = countOf(db, `SELECT COUNT(*) AS c FROM ledger WHERE ${whereSql}`, ...params);
   const rows = cachedAll<LedgerRow>(db, `SELECT ${LEDGER_COLUMNS} FROM ledger WHERE ${whereSql} ORDER BY idx LIMIT ? OFFSET ?`, ...params, q.limit, q.offset);
-  return { rows, total, counts };
+  return { rows: attachBackupTargets(db, q.taskId, rows), total, counts };
 }
 
 /**
@@ -422,10 +432,11 @@ export function updateLedgerNeedsRetranslateReason(db: DatabaseSync, taskId: str
   return Number(info?.changes ?? 0);
 }
 
-export function keepOriginalLedgerEntry(db: DatabaseSync, taskId: string, idx: number): void {
+export function keepOriginalLedgerEntry(db: DatabaseSync, taskId: string, idx: number): number {
   // no_translation 除外（幂等不变更）；origin 为纯溯源、不在此改写
   // 手动保留原文（reason=manual_keep，与自动判定 keep_original 分源；origin 纯溯源保持不变）
-  cachedPrepare(db, "UPDATE ledger SET target=source, state='kept_original', state_reason='manual_keep', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
+  const info = cachedPrepare(db, "UPDATE ledger SET target=source, state='kept_original', state_reason='manual_keep', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
+  return Number(info?.changes ?? 0);
 }
 
 export function applyLedgerTranslation(db: DatabaseSync, taskId: string, idx: number, target: string, origin: string, state: EntryState, stateReason?: string | null): void {

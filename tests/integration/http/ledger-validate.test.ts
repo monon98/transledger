@@ -65,9 +65,16 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(body).toMatchObject({ ok: true, affected: 2 });
     const row1 = storage.db.prepare("SELECT target, state, state_reason FROM ledger WHERE task_id='T' AND idx=1").get() as { target: string; state: string; state_reason: string | null };
     expect(row1).toMatchObject({ target: 'You have 10 mana', state: 'kept_original', state_reason: 'manual_keep' });
-    // 版本留痕：无历史版本时旧译文留痕为未选中版本（不再删版本行）
+    // 统一口径：手动保留原文清空候选版本，旧译文写入单条备份表并审计
     const vers1 = storage.db.prepare("SELECT target, selected FROM entry_versions WHERE task_id='T' AND idx=1").all() as Array<{ target: string; selected: number }>;
-    expect(vers1).toEqual([{ target: '你有10点魔力', selected: 0 }]);
+    expect(vers1).toEqual([]);
+    const backup1 = storage.db.prepare("SELECT target FROM entry_backups WHERE task_id='T' AND idx=1").get() as { target: string } | undefined;
+    expect(backup1).toEqual({ target: '你有10点魔力' });
+    const backup5 = storage.db.prepare("SELECT target FROM entry_backups WHERE task_id='T' AND idx=5").get();
+    expect(backup5).toBeUndefined();
+    const audit = storage.db.prepare("SELECT action, meta FROM audit_log WHERE action='ledger.keep-original' AND target='T#1'").all() as Array<{ action: string; meta: string }>;
+    expect(audit).toHaveLength(1);
+    expect(JSON.parse(audit[0].meta)).toMatchObject({ state: 'kept_original', prevTarget: '你有10点魔力', backup: true, batch: true });
     const row5 = storage.db.prepare("SELECT state FROM ledger WHERE task_id='T' AND idx=5").get() as { state: string };
     expect(row5.state).toBe('no_translation');
   });

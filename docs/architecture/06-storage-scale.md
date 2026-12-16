@@ -22,8 +22,8 @@
 |---|---|---|
 | WAL 模式 | ✅ 已实现 | `openDb` 设置 `PRAGMA journal_mode = WAL` |
 | 批量事务 | ✅ 已实现 | 调度器/worker 批量写入 |
-| 索引 | ✅ 已实现 | `idx_ledger_task_idx`、`idx_ledger_task_hash`、`idx_queue_task_status`、`idx_versions_task_idx` |
-| SQLite 主存储 + JSON 导出 | ✅ 已实现 | ledger/checkpoint/queue/tasks/glossary/proxy/entry_versions |
+| 索引 | ✅ 已实现 | `idx_ledger_task_idx`、`idx_ledger_task_hash`、`idx_queue_task_status`、`idx_versions_task_idx`、`idx_entry_backups_task` |
+| SQLite 主存储 + JSON 导出 | ✅ 已实现 | ledger/checkpoint/queue/tasks/glossary/proxy/entry_versions/entry_backups |
 | 权威状态机 | ✅ 已实现 | pipeline 状态持久化 + checkpoint |
 | 任务队列按任务 id | ✅ 已实现 | queue PK `(task_id, idx)` |
 | 有界缓存 (LRU) | ⚠️ 未实现/规划 | 代码未见 LRU 容量控制 |
@@ -54,7 +54,7 @@ ledger 写入与 checkpoint 在同一事务（先 ledger commit，再 checkpoint
 - `Storage` Port：KV/文档/账本。
 - 实现：`node:sqlite`（同步 API，WAL + busy_timeout 5000ms + foreign_keys）+ FS。
 - 账本追加式；索引支持；**无流式读取**（未实现）。
-- 表：tasks, ledger, entry_versions, glossary, nodes, proxy_subscriptions, proxy_endpoints, audit_log, process_log。
+- 表：tasks, ledger, entry_versions, entry_backups, glossary, nodes, proxy_subscriptions, proxy_endpoints, audit_log, process_log。
 - 迁移：`ALTER TABLE ... ADD COLUMN` 兼容旧库。
 - 未实现：LRU 缓存、内容寻址、异步 spawn、JSONL 导出自动。
 - 测试：`tests/integration/storage/storage.test.ts`。

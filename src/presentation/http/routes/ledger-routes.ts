@@ -8,7 +8,8 @@ import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, getLedgerTargetNode, listLedgerByTask, listLedgerRecent, listLedgerPage, countLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
-import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx } from '../../../infrastructure/storage/repositories/versions.js';
+import { deleteEntryVersionsByIdx } from '../../../infrastructure/storage/repositories/versions.js';
+import { saveEntryBackup, getEntryBackup, deleteEntryBackup } from '../../../infrastructure/storage/repositories/entry-backups.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
@@ -23,6 +24,51 @@ export interface LedgerRouteDeps {
   app: FastifyInstance;
   storage: Storage;
   broadcast?: (msg: unknown) => void;
+}
+
+/**
+ * 手动保留原文统一口径：先备份旧译文（单条快照，独立于 entry_versions），
+ * 再落 kept_original/manual_keep、删队列与全部候选版本、写审计。
+ * no_translation 幂等跳过（保持原状态，不产生备份）。
+ */
+function keepOriginalWithBackup(
+  db: Storage['db'],
+  taskId: string,
+  idx: number,
+  source: string,
+  priorRow: { state?: unknown; target?: unknown; origin?: unknown } | undefined,
+  batch: boolean,
+): { backupSaved: boolean; priorTarget: string } {
+  const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
+  if (String(priorRow?.state ?? '') === 'no_translation') return { backupSaved: false, priorTarget };
+  const nodeId = priorRow?.origin != null && String(priorRow.origin) ? String(priorRow.origin) : 'manual';
+  let backupSaved = false;
+  if (priorTarget && priorTarget !== source) {
+    saveEntryBackup(db, { taskId, idx, target: priorTarget, nodeId, createdAt: Date.now() });
+    backupSaved = true;
+  }
+  keepOriginalLedgerEntry(db, taskId, idx);
+  try { deleteQueueEntry(db, taskId, idx); } catch (e) { logSwallowed('ledger-routes.ts', e); }
+  try { deleteEntryVersionsByIdx(db, taskId, idx); } catch (e) { logSwallowed('ledger-routes.ts', e); }
+  try {
+    insertAudit(db, {
+      id: randomUUID(),
+      taskId,
+      actor: 'user',
+      action: 'ledger.keep-original',
+      target: `${taskId}#${idx}`,
+      result: 'ok',
+      ts: Date.now(),
+      meta: JSON.stringify({
+        state: 'kept_original',
+        nodeId,
+        prevTarget: priorTarget ? priorTarget.slice(0, 120) : null,
+        backup: backupSaved,
+        batch,
+      }),
+    });
+  } catch (e) { logSwallowed('ledger-routes.ts', e); }
+  return { backupSaved, priorTarget };
 }
 
 export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDeps): void {
@@ -55,15 +101,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         const row = getLedgerSource(db, taskId, idx);
         if (!row) continue;
         const priorRow = getLedgerState(db, taskId, idx);
-        const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
-        const hasHistory = hasEntryVersions(db, taskId, idx);
-        keepOriginalLedgerEntry(db, taskId, idx);
-        try { deleteQueueEntry(db, taskId, idx); } catch (e) { logSwallowed('ledger-routes.ts', e); }
-        // 版本留痕：不再删版本行，仅取消选中；无版本行但有真实旧译文时留痕为未选中历史版本
-        try { clearSelectedByIdx(db, taskId, idx); } catch (e) { logSwallowed('ledger-routes.ts', e); }
-        if (!hasHistory && priorTarget && priorTarget !== String(row.source ?? '')) {
-          try { insertEntryVersion(db, { taskId, idx, target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
-        }
+        keepOriginalWithBackup(db, taskId, idx, String(row.source ?? ''), priorRow, true);
         affected++;
       }
       return { ok: true, affected };
@@ -195,27 +233,51 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
     const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown } | null;
     try {
       if (body?.keepOriginal) {
-        // 保持原文：target=原文、state=kept_original、state_reason=manual_keep（手动分源），删除队列行（不再送翻译节点）；版本行保留仅取消选中，无历史时留痕旧译文
+        // 保持原文：旧译文先写入 entry_backups，再落 target=原文/kept_original/manual_keep，清队列与候选版本，审计留痕
         const row = getLedgerSource(storage.db, taskId, Number(idx));
         if (!row) return { error: 'entry not found' };
         const priorRow = getLedgerState(storage.db, taskId, Number(idx));
-        const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
-        const hasHistory = hasEntryVersions(storage.db, taskId, Number(idx));
-        keepOriginalLedgerEntry(storage.db, taskId, Number(idx));
-        try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
-        try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
-        if (!hasHistory && priorTarget && priorTarget !== String(row.source ?? '')) {
-          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
-        }
-        return { ok: true, keepOriginal: true };
+        const kept = keepOriginalWithBackup(storage.db, taskId, Number(idx), String(row.source ?? ''), priorRow, false);
+        return { ok: true, keepOriginal: true, backupSaved: kept.backupSaved, backupTarget: kept.backupSaved ? kept.priorTarget : null };
       }
       if (body?.retranslate) {
-        // 置为需重译：保留历史版本（仅置状态，不改译文本身）
+        // 置为需重译：清空 candidate 版本行，保留 current target 与独立旧译文备份（entry_backups）
         markLedgerRetranslate(storage.db, taskId, Number(idx));
       } else {
         clearLedgerRetranslate(storage.db, taskId, Number(idx));
       }
       return { ok: true };
+    } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+  });
+
+  app.post('/ledger/:taskId/:idx/restore-backup', { schema: { params: { type: 'object', required: ['taskId', 'idx'], properties: { taskId: { type: 'string' }, idx: { type: 'string' } } } } }, async (req) => {
+    // 找回旧译文：消耗单条备份，恢复为手动采纳译文（origin=manual），清队列与候选版本并写审计
+    const { taskId, idx } = req.params as { taskId: string; idx: string };
+    const n = Number(idx);
+    try {
+      if (!Number.isFinite(n)) return { error: 'invalid idx' };
+      const row = getLedgerSource(storage.db, taskId, n);
+      if (!row) return { error: 'entry not found' };
+      const backup = getEntryBackup(storage.db, taskId, n);
+      const target = backup?.target != null ? String(backup.target) : '';
+      if (!target.trim()) return { error: 'backup not found' };
+      applyLedgerTranslation(storage.db, taskId, n, target, 'manual', 'translated', null);
+      try { deleteQueueEntry(storage.db, taskId, n); } catch (e) { logSwallowed('ledger-routes.ts', e); }
+      try { deleteEntryVersionsByIdx(storage.db, taskId, n); } catch (e) { logSwallowed('ledger-routes.ts', e); }
+      deleteEntryBackup(storage.db, taskId, n);
+      try {
+        insertAudit(storage.db, {
+          id: randomUUID(),
+          taskId,
+          actor: 'user',
+          action: 'ledger.restore-backup',
+          target: `${taskId}#${n}`,
+          result: 'ok',
+          ts: Date.now(),
+          meta: JSON.stringify({ state: 'translated', nodeId: backup?.node_id ?? 'manual', target: target.slice(0, 120), backupCreatedAt: backup?.created_at ?? null }),
+        });
+      } catch (e) { logSwallowed('ledger-routes.ts', e); }
+      return { ok: true, target };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
@@ -253,11 +315,20 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
       const row = getLedgerSource(storage.db, taskId, Number(idx));
       if (!row) return { error: 'entry not found' };
       if (!text.trim()) return { error: 'text required' };
-      const isOriginal = text === String(row.source ?? '');
+      const source = String(row.source ?? '');
+      const isOriginal = text === source;
       const prevTarget = getLedgerTargetNode(storage.db, taskId, Number(idx))?.target;
+      let backupSaved = false;
 
       if (isOriginal) {
-        applyLedgerTranslation(storage.db, taskId, Number(idx), String(row.source ?? ''), nodeId ?? 'manual', 'kept_original', 'manual_keep');
+        // 手动把译文改为源文等同手动保留原文：先备份旧译文，再落 kept_original
+        const priorRow = getLedgerState(storage.db, taskId, Number(idx));
+        const priorTarget = prevTarget != null ? String(prevTarget) : '';
+        if (priorTarget && priorTarget !== source) {
+          saveEntryBackup(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin != null && String(priorRow.origin) ? String(priorRow.origin) : 'manual', createdAt: Date.now() });
+          backupSaved = true;
+        }
+        applyLedgerTranslation(storage.db, taskId, Number(idx), source, nodeId ?? 'manual', 'kept_original', 'manual_keep');
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
         // 统一口径：采纳即清除全部版本记录（保留原文译文=源文已落 ledger）
         try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
@@ -269,7 +340,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       }
       // 手动应用审计：记录来源与新旧译文摘要，供审计页追溯手动词条
-      try { insertAudit(storage.db, { id: randomUUID(), taskId, actor: 'user', action: 'ledger.apply-translation', target: `${taskId}#${idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ state: isOriginal ? 'kept_original' : 'translated', nodeId: nodeId ?? 'manual', prevTarget: prevTarget != null ? String(prevTarget).slice(0, 120) : null, newTarget: text.slice(0, 120) }) }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
+      try { insertAudit(storage.db, { id: randomUUID(), taskId, actor: 'user', action: 'ledger.apply-translation', target: `${taskId}#${idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ state: isOriginal ? 'kept_original' : 'translated', nodeId: nodeId ?? 'manual', prevTarget: prevTarget != null ? String(prevTarget).slice(0, 120) : null, newTarget: text.slice(0, 120), ...(isOriginal ? { backup: backupSaved } : {}) }) }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       return { ok: true };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });

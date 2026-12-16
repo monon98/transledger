@@ -64,6 +64,9 @@ describe('runCleanup rotated-log handling', () => {
     insG.run('孤儿术语', 'fixed', '孤儿译文', 'GONE', now);
     db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)')
       .run('DELAYED', 1, '旧译文', 'free', 0, now);
+    const insB = db.prepare('INSERT INTO entry_backups (task_id, idx, target, node_id, created_at) VALUES (?,?,?,?,?)');
+    insB.run('DELAYED', 1, '旧译文', 'free', now);
+    insB.run('ORPHAN', 1, '孤儿旧译文', 'free', now);
 
     await runCleanup(storage, () => {}, () => {});
 
@@ -71,6 +74,8 @@ describe('runCleanup rotated-log handling', () => {
     expect(Number(taskRow.c)).toBe(0);
     const versionsRow = db.prepare("SELECT COUNT(*) AS c FROM entry_versions WHERE task_id='DELAYED'").get() as { c: number };
     expect(Number(versionsRow.c)).toBe(0);
+    const backupsRow = db.prepare('SELECT COUNT(*) AS c FROM entry_backups').get() as { c: number };
+    expect(Number(backupsRow.c)).toBe(0);
     const left = db.prepare('SELECT term, task_id FROM glossary').all() as { term: string; task_id: string }[];
     expect(left.map((r) => `${r.term}:${r.task_id}`).sort()).toEqual(['保留术语:ALIVE', '全局术语:'].sort());
   });

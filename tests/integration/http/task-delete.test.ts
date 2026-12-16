@@ -80,6 +80,8 @@ describe('task delete export resolution', () => {
       .run('未译术语', 'keep', null, 'TD2', now);
     db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)')
       .run('TD2', 1, '旧译文', 'free', 0, now);
+    db.prepare('INSERT INTO entry_backups (task_id, idx, target, node_id, created_at) VALUES (?,?,?,?,?)')
+      .run('TD2', 1, '保留原文前旧译文', 'free', now);
     const res = await app.inject({ method: 'DELETE', url: '/tasks/TD2' });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
@@ -92,5 +94,7 @@ describe('task delete export resolution', () => {
     expect(Number(glossaryLeft.c)).toBe(0);
     const versionsLeft = db.prepare("SELECT COUNT(*) AS c FROM entry_versions WHERE task_id='TD2'").get() as { c: number };
     expect(Number(versionsLeft.c)).toBe(0);
+    const backupsLeft = db.prepare("SELECT COUNT(*) AS c FROM entry_backups WHERE task_id='TD2'").get() as { c: number };
+    expect(Number(backupsLeft.c)).toBe(0);
   });
 });

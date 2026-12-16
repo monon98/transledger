@@ -340,9 +340,24 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
       try {
         const r = await postJson(ledgerEntryPath(tid, idx, 'retranslate'), { keepOriginal: true });
         if (r && r.error) throw new Error(String(r.error));
-        showToast('已保留原文（译文回退原文，旧译文保留在历史版本中）', 'ok');
+        showToast(r && r.backupSaved ? '已保留原文（旧译文已备份，可用“找回旧译文”恢复）' : '已保留原文', 'ok');
       } catch {
         showToast('保留原文失败，请稍后重试', 'error');
+      }
+      ctx.loadReview();
+      ctx.loadRetranslate();
+      return;
+    }
+    case 'restore-backup': {
+      const backup = button.title || '';
+      const preview = backup.length > 200 ? backup.slice(0, 200) + '…' : backup;
+      if (!confirm('找回旧译文并覆盖当前译文？' + (preview ? '\n\n旧译文：' + preview : ''))) return;
+      try {
+        const r = await postJson(ledgerEntryPath(tid, idx, 'restore-backup'), {});
+        if (r && r.error) throw new Error(String(r.error));
+        showToast('已找回旧译文', 'ok');
+      } catch (e) {
+        showToast('找回失败：' + errorMessage(e), 'error');
       }
       ctx.loadReview();
       ctx.loadRetranslate();
@@ -362,9 +377,12 @@ function renderReviewRows(ctx: AppContext, tbody: HTMLElement, pageEntries: Reco
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : nrReason ? `${reviewStatusZh(st)}（${nrReason}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translation' && st !== 'untranslated';
     const manualBadge = (String(r.origin || '') === 'manual' || String(r.state_reason || '') === 'manual_keep') ? ' <span class="manual-badge" title="手动录入/手动选择，豁免自动校验与术语联动重置">手动</span>' : '';
+    const backupTarget = r.backup_target != null ? String(r.backup_target) : '';
+    const backupBtn = backupTarget ? ` <button data-action="restore-backup" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" title="${esc(backupTarget)}">找回旧译文</button>` : '';
     tr.innerHTML = `<td>${esc(r.idx)}</td><td class="cell-wrap">${esc(r.source || '-')}</td><td class="cell-wrap">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}${manualBadge}</td>
       <td>
         <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
+        ${backupBtn}
         ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为需重译</button>` : ''}
         <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为翻译完成</button>
         ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button> <button data-action="mark-no-translation" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">置为需重译</button>` : ''}

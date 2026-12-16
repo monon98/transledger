@@ -48,31 +48,33 @@ function buildVersionListHtml(entry: Record<string, unknown>, group: string, tid
     const full = String(v.target || '-');
     const label = esc(full.length > 120 ? full.slice(0, 120) + '…' : full);
     if (group === 'retranslate') {
-      // 待重译组：版本仅只读参照，不给选择/对比入口（旧版本已随标记清除，正常为空）
+      // 待重译组：版本仅只读参照，不给选择/对比入口（标记时版本已清空，旧译文保留在 entry_backups 备份中可找回）
       return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span></div>`;
     }
     return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span> <button class="small-btn" data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">${v.selected ? '已选' : '选择'}</button> <button class="small-btn" data-action="compare-version" data-version="${esc(v.id)}" data-idx="${esc(entry.idx)}">对比</button></div>`;
   }).join('');
   if (html) return html;
   return group === 'retranslate'
-    ? '<span class="empty-note">无历史版本（标记时已清除，旧译文见译文列）</span>'
+    ? '<span class="empty-note">无历史版本（标记时已清除；旧译文备份用「找回旧译文」恢复）</span>'
     : '<span class="empty-note">无历史版本</span>';
 }
 
 function buildTargetCells(entry: Record<string, unknown>, group: string, tid: string): { targetCell: string; actionsCell: string } {
+  const backupTarget = entry.backupTarget != null ? String(entry.backupTarget) : '';
+  const backupBtn = backupTarget ? ` <button class="small-btn" data-action="restore-backup" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}" title="${esc(backupTarget)}">找回旧译文</button>` : '';
   if (group === 'retranslate') {
     const reasonParts: string[] = [];
     const reasonLabel = retranslateReasonZh(entry.stateReason);
     if (reasonLabel) reasonParts.push('标记原因：' + reasonLabel);
     if (entry.error) reasonParts.push('失败检查：' + String(entry.error));
     const targetCell = `${esc(entry.currentTarget || '-')} <span class="note-faint">(旧译文参照${reasonParts.length ? ' · ' + esc(reasonParts.join(' · ')) : ''})</span>`;
-    const actionsCell = `<button class="small-btn" data-action="run-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">开始重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保持原文</button>`;
+    const actionsCell = `<button class="small-btn" data-action="run-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">开始重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保持原文</button>${backupBtn}`;
     return { targetCell, actionsCell };
   }
   const st = reviewStatusOf(entry);
   const statusLabel = reviewStatusZh(st);
   const targetCell = `${esc(entry.currentTarget || '-')} <span class="note-faint">(${esc(statusLabel)})</span>`;
-  const actionsCell = `<button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">需重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保持原文</button>`;
+  const actionsCell = `<button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">需重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保持原文</button>${backupBtn}`;
   return { targetCell, actionsCell };
 }
 
@@ -101,7 +103,7 @@ function toggleVersionCompare(button: HTMLButtonElement, entries: Record<string,
 async function applyPageSelectionBulk(ctx: AppContext, tid: string, button: HTMLButtonElement, selectionIdxs: number[], keepOriginal: boolean): Promise<void> {
   if (!tid || selectionIdxs.length === 0) return;
   const confirmText = keepOriginal
-    ? '将本页 ' + selectionIdxs.length + ' 条待选择全部保留原文？版本行将被删除。'
+    ? '将本页 ' + selectionIdxs.length + ' 条待选择全部保留原文？版本行将被删除，旧译文会备份，可在「找回旧译文」中恢复。'
     : '将本页 ' + selectionIdxs.length + ' 条待选择全部置为需重译？候选版本将清除，随后可开始重译生成新译文。';
   if (!confirm(confirmText)) return;
   button.disabled = true;
@@ -182,9 +184,26 @@ async function handleRetranslateAction(ctx: AppContext, tid: string, button: HTM
       try {
         const r = await postJson(ledgerEntryPath(t, idx, 'retranslate'), { keepOriginal: true });
         if (r && r.error) throw new Error(String(r.error));
-        showToast('已保留原文', 'ok');
+        showToast(r && r.backupSaved ? '已保留原文（旧译文已备份，可用「找回旧译文」恢复）' : '已保留原文', 'ok');
       } catch {
         showToast('保持原文失败', 'error');
+      }
+      ctx.loadRetranslate(t);
+      ctx.loadReview();
+      return;
+    }
+    case 'restore-backup': {
+      const t = button.dataset.task;
+      const idx = button.dataset.idx;
+      const backup = button.title || '';
+      const preview = backup.length > 200 ? backup.slice(0, 200) + '…' : backup;
+      if (!confirm('找回旧译文并覆盖当前译文？' + (preview ? '\n\n旧译文：' + preview : ''))) return;
+      try {
+        const r = await postJson(ledgerEntryPath(t, idx, 'restore-backup'), {});
+        if (r && r.error) throw new Error(String(r.error));
+        showToast('已找回旧译文', 'ok');
+      } catch (e) {
+        showToast('找回失败：' + errorMessage(e), 'error');
       }
       ctx.loadRetranslate(t);
       ctx.loadReview();

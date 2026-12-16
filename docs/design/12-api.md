@@ -19,10 +19,10 @@
 - `DELETE /tasks/:id`：删除（pending 且无译文立即删除；否则标记 `pending_delete`，5 分钟后物理删除；不再自动导出，返回 `{ ok, pendingDelete, message }`）
 - `POST /tasks/:id/retry-failed`：重试失败条目（重置 failed→pending，保存旧译文版本）
 - `POST /tasks/:id/retranslate-marked`：重译已标记（retranslate=1）条目
-- `GET /tasks/:id/versions`（可选 `?managed=1`）：词条版本列表
+- `GET /tasks/:id/versions`（可选 `?managed=1`）：词条版本列表；每个条目附 `backupTarget`（当前条目的旧译文备份，无则 null）
 - `POST /tasks/:id/versions/:versionId/select`：选择版本替换当前译文
 - `POST /tasks/:id/versions/:idx/clear-selection`：清除版本选择
-- `GET /tasks/:id/retranslate-entries`：仅返回 `entry_versions` 计数 >= 2 的 idx（字段含 `versionCount`）；支持 `?includePendingDelete=false`（默认 false）
+- `GET /tasks/:id/retranslate-entries`：仅返回 `entry_versions` 计数 >= 2 的 idx（字段含 `versionCount`、`backupTarget`）；支持 `?includePendingDelete=false`（默认 false）
 
 ## 节点
 - `GET /nodes`：节点列表（按 `priority DESC, id ASC` 排序）
@@ -79,7 +79,9 @@
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询
-- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译
+- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则手动保留原文（旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）
+- `POST /ledger/:taskId/:idx/restore-backup`：找回手动保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`）
+- `POST /ledger/batch-keep-original`：批量手动保留原文（逐条备份旧译文、清候选版本、写审计 `ledger.keep-original`）
 - `GET /audit`：审计日志（最近 100 条）
 - `GET /audit/export`：导出
 - `GET /logs`：日志

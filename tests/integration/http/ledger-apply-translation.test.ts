@@ -78,9 +78,22 @@ describe('ledger apply-translation manual adoption (方案A)', () => {
     expect(versionRows(3)).toEqual([]);
   });
 
-  it('applying source text keeps kept_original branch unchanged', async () => {
+  it('applying source text keeps kept_original, backs up old target and can restore it', async () => {
     const res = await app.inject({ method: 'POST', url: '/ledger/T/4/apply-translation', payload: { text: 'Keep me' } });
     expect(res.statusCode).toBe(200);
     expect(ledgerRow(4).state).toBe('kept_original');
+    expect(versionRows(4)).toEqual([]);
+    const backup = storage.db.prepare("SELECT target, node_id FROM entry_backups WHERE task_id='T' AND idx=4").get() as { target: string; node_id: string };
+    expect(backup.target).toBe('旧译文四');
+    const applyAudit = storage.db.prepare("SELECT meta FROM audit_log WHERE action='ledger.apply-translation' AND target='T#4'").get() as { meta: string };
+    expect(JSON.parse(applyAudit.meta)).toMatchObject({ state: 'kept_original', backup: true, prevTarget: '旧译文四' });
+
+    const restored = await app.inject({ method: 'POST', url: '/ledger/T/4/restore-backup', payload: {} });
+    expect(restored.statusCode).toBe(200);
+    expect(JSON.parse(restored.payload)).toMatchObject({ ok: true, target: '旧译文四' });
+    expect(ledgerRow(4)).toEqual({ state: 'translated', target: '旧译文四' });
+    expect(storage.db.prepare("SELECT COUNT(*) AS c FROM entry_backups WHERE task_id='T' AND idx=4").get()).toEqual({ c: 0 });
+    const restoreAudit = storage.db.prepare("SELECT meta FROM audit_log WHERE action='ledger.restore-backup' AND target='T#4'").get() as { meta: string };
+    expect(JSON.parse(restoreAudit.meta)).toMatchObject({ state: 'translated', target: '旧译文四' });
   });
 });

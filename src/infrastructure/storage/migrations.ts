@@ -129,6 +129,15 @@ CREATE TABLE IF NOT EXISTS entry_versions (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_versions_task_idx ON entry_versions(task_id, idx);
+CREATE TABLE IF NOT EXISTS entry_backups (
+  task_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  target TEXT NOT NULL,
+  node_id TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, idx)
+);
+CREATE INDEX IF NOT EXISTS idx_entry_backups_task ON entry_backups(task_id);
 CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY,
   task_id TEXT,
@@ -300,6 +309,7 @@ function ensureColumns(db: DatabaseSync): void {
     proxy_subscriptions: ['id TEXT', "url TEXT NOT NULL DEFAULT ''", 'fail_count INTEGER NOT NULL DEFAULT 0', 'last_refresh_at INTEGER NOT NULL DEFAULT 0', 'last_error TEXT', "status TEXT NOT NULL DEFAULT 'active'", 'removed_at INTEGER'],
     proxy_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
     entry_versions: ['id INTEGER', "task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', 'target TEXT', 'node_id TEXT', 'selected INTEGER NOT NULL DEFAULT 0', 'created_at INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''"],
+    entry_backups: ["task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', "target TEXT NOT NULL DEFAULT ''", 'node_id TEXT', 'created_at INTEGER NOT NULL DEFAULT 0'],
     artifacts: ['id TEXT', 'task_id TEXT', 'task_name TEXT', "file_name TEXT NOT NULL DEFAULT ''", "file_path TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT 'final'", 'target_lang TEXT', 'size_bytes INTEGER NOT NULL DEFAULT 0', 'source_file_name TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', 'expires_at INTEGER NOT NULL DEFAULT 0', 'deleted_at INTEGER', 'fingerprint TEXT'],
     app_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
   };

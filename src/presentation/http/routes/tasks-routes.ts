@@ -5,6 +5,7 @@ import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
 import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
+import { listEntryBackupsByTaskIdxs, deleteEntryBackupsByTask } from '../../../infrastructure/storage/repositories/entry-backups.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { upsertArtifact, getArtifactByTaskAndFileName } from '../../../infrastructure/storage/repositories/artifacts.js';
@@ -353,7 +354,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const idxs = rows.map((r) => r.idx);
       if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
       for (const r of rows) {
-        // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
+        // 重译标记只清候选版本行，旧译文备份保存在 entry_backups（保留原文路径生成），不重复保存
         // 保留 source 字段，仅重置 target，避免原文丢失
         // 复用/导入已译词条从未入队，先补 queue 行（否则 UPDATE 影响0行、/run 无 pending 可领直接停止）
         try { insertQueueOrIgnoreForRetranslate(storage.db, { taskId: id, idx: r.idx, sourceHash: String(r.source_hash ?? ''), avoidNode: r.node_id != null ? String(r.node_id) : null }); } catch (e) { logSwallowed('tasks-routes.ts', e); }
@@ -381,6 +382,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       else if (managed) ledgerRows = listLedgerVersionRowsByStates(storage.db, id, ['retranslated', 'needs_retranslate']);
       else ledgerRows = listLedgerVersionRows(storage.db, id);
       const versions = listEntryVersionsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
+      const backups = listEntryBackupsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
       type VersionRow = { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
       const byIdx = new Map<number, VersionRow[]>();
       for (const v of versions) {
@@ -401,6 +403,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           versions: vs,
           selectedVersionId: selected ? selected.id : null,
           selectedTarget: selected ? selected.target : r.target,
+          backupTarget: backups.get(Number(r.idx))?.target ?? null,
         };
       });
       // 重译词条管理：只展示待选择（retranslated）与需重译词条；已采纳的translated不再出现
@@ -422,6 +425,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       } catch (e) { logSwallowed('tasks-routes.ts', e); }
       const ledgerRows = listLedgerVersionRowsByStates(storage.db, id, ['retranslated', 'needs_retranslate']);
       const versions = listEntryVersionsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
+      const backups = listEntryBackupsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
       type VersionRow = { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
       const byIdx = new Map<number, VersionRow[]>();
       for (const v of versions) {
@@ -440,6 +444,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             error: r.error ?? null,
             versionCount: vs.length,
             versions: vs,
+            backupTarget: backups.get(Number(r.idx))?.target ?? null,
           };
         })
         .filter((e) => e.state === 'retranslated' || e.state === 'needs_retranslate');
@@ -481,6 +486,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         deleteLedgerByTask(storage.db, id);
         deleteCheckpointByTask(storage.db, id);
         deleteEntryVersionsByTask(storage.db, id);
+        deleteEntryBackupsByTask(storage.db, id);
         deleteGlossaryByTask(storage.db, id);
         deleteTask(storage.db, id);
         try { const { cleanupAllTaskFiles } = await import('../../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch (e) { logSwallowed('tasks-routes.ts', e); }
@@ -494,6 +500,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         deleteLedgerByTask(storage.db, id);
         deleteCheckpointByTask(storage.db, id);
         deleteEntryVersionsByTask(storage.db, id);
+        deleteEntryBackupsByTask(storage.db, id);
         deleteGlossaryByTask(storage.db, id);
         deleteTask(storage.db, id);
         try { const { cleanupAllTaskFiles } = await import('../../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch (e) { logSwallowed('tasks-routes.ts', e); }

@@ -9,6 +9,7 @@ import { deleteQueueByTask, resetClaimedQueue } from '../../infrastructure/stora
 import { deleteLedgerByTask } from '../../infrastructure/storage/repositories/ledger.js';
 import { deleteCheckpointByTask } from '../../infrastructure/storage/repositories/checkpoint.js';
 import { deleteEntryVersionsByTask } from '../../infrastructure/storage/repositories/versions.js';
+import { deleteEntryBackupsByTask, deleteOrphanEntryBackups } from '../../infrastructure/storage/repositories/entry-backups.js';
 import { deleteGlossaryByTask, deleteOrphanGlossary } from '../../infrastructure/storage/repositories/glossary.js';
 import { listExpiredOrDeletedArtifacts, deleteArtifactById, countArtifactsByTask } from '../../infrastructure/storage/repositories/artifacts.js';
 import { deleteAuditOlderThan } from '../../infrastructure/storage/repositories/audit.js';
@@ -25,6 +26,7 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
       try { deleteLedgerByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       try { deleteCheckpointByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       try { deleteEntryVersionsByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      try { deleteEntryBackupsByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       try { deleteGlossaryByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       // clean task files and exported output
       try {
@@ -36,6 +38,12 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
       } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       try { broadcast({ type: 'task-deleted', id }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
     }
+  } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+
+  // 孤儿旧译文备份清理：任务已不存在的备份行（任务删除中途崩溃等）兜底清理
+  try {
+    const removed = deleteOrphanEntryBackups(storage.db);
+    if (removed > 0) log(`orphan entry backup cleanup: removed ${removed} row(s)`);
   } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
   // 孤儿术语清理：删除任务已不存在的任务级术语行，保留全局行（task_id=''）
