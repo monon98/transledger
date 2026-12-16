@@ -303,8 +303,13 @@ describe('async task import (POST /tasks)', () => {
 
     // 导出语义一致：{原文: 译文} 映射，纯数字条目译文=原文导出，未完成条目不导出
     const exportHandler = handlers.get('GET /tasks/:id/export');
-    const exported = await exportHandler({ params: { id } }, fakeReply());
-    expect(Array.isArray(exported)).toBe(false);
+    const exportReply = fakeReply();
+    await exportHandler({ params: { id } }, exportReply);
+    // 映射导出改为流式写盘后经 reply.send(文件流)：读 payload 流还原 JSON 文本
+    const exportedText = exportReply.payload && typeof exportReply.payload.on === 'function'
+      ? await new Promise<string>((res, rej) => { let s = ''; exportReply.payload.on('data', (c: any) => { s += String(c); }); exportReply.payload.on('end', () => res(s)); exportReply.payload.on('error', rej); })
+      : String(exportReply.payload ?? '');
+    const exported = JSON.parse(exportedText);
     for (let i = 0; i < numericSources.length; i++) {
       expect(exported[numericSources[i]]).toBe(numericSources[i]);
     }

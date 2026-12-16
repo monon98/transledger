@@ -189,7 +189,8 @@ export function getLedgerExportFingerprint(db: DatabaseSync, taskId: string): st
   const agg = cachedGet<{ c?: unknown; len?: unknown }>(db, "SELECT COUNT(*) AS c, COALESCE(SUM(LENGTH(COALESCE(target,''))),0) AS len FROM ledger WHERE task_id=?", taskId);
   const ver = cachedGet<{ m?: unknown }>(db, 'SELECT COALESCE(MAX(id),0) AS m FROM entry_versions WHERE task_id=?', taskId);
   const states = cachedAll<{ state?: unknown; c?: unknown }>(db, 'SELECT state, COUNT(*) AS c FROM ledger WHERE task_id=? GROUP BY state ORDER BY state', taskId);
-  return `${num(agg?.c)}|${num(agg?.len)}|${num(ver?.m)}|${states.map((s) => `${String(s.state ?? '')}:${num(s.c)}`).join(',')}`;
+  // v2：导出改流式写盘且键序为 source 字典序，令存量缓存产物失效并按新序重生成
+  return `v2|${num(agg?.c)}|${num(agg?.len)}|${num(ver?.m)}|${states.map((s) => `${String(s.state ?? '')}:${num(s.c)}`).join(',')}`;
 }
 
 export function listLedgerRecent(db: DatabaseSync, limit: number): LedgerRow[] {
@@ -204,6 +205,11 @@ export function listLedgerExportRows(db: DatabaseSync, taskId: string): LedgerEx
 
 export function listLedgerExportRowsForDelete(db: DatabaseSync, taskId: string): LedgerExportRow[] {
   return cachedAll<LedgerExportRow>(db, 'SELECT idx, source, source_hash, target, state FROM ledger WHERE task_id=? ORDER BY idx', taskId);
+}
+
+/** 流式导出迭代：按 source 字典序（BINARY）、同组 idx 升序逐行产出，避免全量行数组物化（调用方须完整消费迭代器）。 */
+export function iterateLedgerExportRowsSorted(db: DatabaseSync, taskId: string): Iterable<LedgerExportRow> {
+  return db.prepare('SELECT idx, source, target, state FROM ledger WHERE task_id=? ORDER BY source COLLATE BINARY, idx ASC').iterate(taskId) as unknown as Iterable<LedgerExportRow>;
 }
 
 export interface LedgerVersionRow { idx: number; source?: unknown; target?: unknown; node_id?: unknown; state?: unknown; state_reason?: unknown; error?: unknown }
@@ -420,5 +426,3 @@ export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, i
 export function deleteLedgerByTask(db: DatabaseSync, taskId: string): void {
   cachedPrepare(db, 'DELETE FROM ledger WHERE task_id=?').run(taskId);
 }
-
-

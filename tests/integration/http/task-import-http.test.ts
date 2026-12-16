@@ -121,9 +121,13 @@ describe('task import via real Fastify server', () => {
     db.prepare("UPDATE ledger SET target='你好世界', state='translated' WHERE task_id=? AND idx=0").run(id);
     db.prepare("UPDATE ledger SET target='早上好', state='translated' WHERE task_id=? AND idx=1").run(id);
     const handler = handlers.get('GET /tasks/:id/export');
-    const res = await handler({ params: { id } }, fakeReply());
-    expect(Array.isArray(res)).toBe(false);
-    expect(res).toEqual({ 'Hello World': '你好世界', 'Good Morning': '早上好' });
+    const reply = fakeReply();
+    await handler({ params: { id } }, reply);
+    // 映射导出改为流式写盘后经 reply.send(文件流)：读 payload 流还原 JSON 文本
+    const payloadText = reply.payload && typeof reply.payload.on === 'function'
+      ? await new Promise<string>((res, rej) => { let s = ''; reply.payload.on('data', (c: any) => { s += String(c); }); reply.payload.on('end', () => res(s)); reply.payload.on('error', rej); })
+      : String(reply.payload ?? '');
+    expect(JSON.parse(payloadText)).toEqual({ 'Hello World': '你好世界', 'Good Morning': '早上好' });
   });
 
   it('glossary scope=all dedupes by term and hides orphan rows of deleted tasks', async () => {

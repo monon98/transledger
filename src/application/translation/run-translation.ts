@@ -35,6 +35,7 @@ import {
 } from '../../domain/translation/api-schemas.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
 import { recordEntryVersionAttempt } from '../../infrastructure/storage/repositories/versions.js';
+import { iterateLedgerExportRowsSorted } from '../../infrastructure/storage/repositories/ledger.js';
 import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
@@ -42,6 +43,7 @@ import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joi
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { classifyEntryText } from '../../domain/text/rules.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
+import { writeSourceSortedExportJson } from '../../application/format/export-json.js';
 
 type DbNodeRow = { id: unknown; type?: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
@@ -80,7 +82,6 @@ async function batchAdultFlags(texts: string[]): Promise<boolean[]> {
     return rs.map((r) => (r.matches ?? []).length > 0);
   } catch { return texts.map(() => false); }
 }
-type ExportRow = { idx?: unknown; source?: unknown; target?: unknown; state?: unknown };
 
 // 节点耗时观测（load-aware 先行）：按任务×节点累计调用数/成功/失败/总耗时，运行结束落 info 日志供后续调度权重分析
 const nodeTiming = new Map<string, Map<string, { calls: number; ok: number; fail: number; totalMs: number }>>();
@@ -144,15 +145,6 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     (info) => log.debug(info, 'global budget wait'),
     resourceMonitor,
   );
-  const buildExportMap = (rows: ExportRow[]): Record<string, string> => {
-    const map: Record<string, string> = {};
-    for (const r of rows) {
-      if (!r.source || !r.target || r.state === 'untranslated' || r.state === 'failed') continue;
-      map[String(r.source)] = String(r.target);
-    }
-    return map;
-  };
-
   const runTask = async (rawId: string, targetLangInput?: string): Promise<Record<string, unknown>> => {
     const id = sanitizeName(rawId);
     const targetLang = typeof targetLangInput === 'string' && targetLangInput ? targetLangInput : 'zh-CN';
@@ -915,31 +907,37 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         } else {
         // 完成后生成最终输出文件
         try {
-          const rows = LedgerRowSchema.partial().array().parse(storage.db.prepare('SELECT idx, source, target, state FROM ledger WHERE task_id=? ORDER BY idx').all(id));
           const fsPromises = await import('node:fs/promises');
           await fsPromises.mkdir('data/output', { recursive: true });
-          let outText = JSON.stringify(buildExportMap(rows), null, 2);
+          let skeletonText: string | null = null;
           try {
             const man = JSON.parse(await fsPromises.readFile(`data/tasks/${id}/manifest.json`, 'utf-8')) as { format?: unknown; files?: Array<{ kind?: unknown; skeletonFile?: unknown }> };
             const rec = man.format === 'json' && Array.isArray(man.files) ? man.files[0] : undefined;
             if (rec && (rec.kind === 'json-array' || rec.kind === 'json-map') && typeof rec.skeletonFile === 'string') {
+              const rows = LedgerRowSchema.partial().array().parse(storage.db.prepare('SELECT idx, source, target, state FROM ledger WHERE task_id=? ORDER BY idx').all(id));
               const skel = await fsPromises.readFile(`data/tasks/${id}/${rec.skeletonFile.split(/[\\/]/).pop()}`, 'utf-8');
               const tmap = new Map<number, string>();
               for (const r of rows) { if (r.target && r.state !== 'untranslated' && r.state !== 'failed') tmap.set(Number(r.idx ?? 0), String(r.target)); }
-              outText = renderJsonSkeletonText(rec.kind, skel, tmap);
+              skeletonText = renderJsonSkeletonText(rec.kind, skel, tmap);
             }
           } catch {}
-          // 分片写盘并让出事件循环：整文件一次性 writeFile 在大任务下会长时间占住 HTTP/WS（按字节切片避免代理对切断乱码）
-          {
+          if (skeletonText !== null) {
+            // 骨架保形：整串分片写盘并让出事件循环（按字节切片避免代理对切断乱码）
             const fh = await fsPromises.open(`data/output/${id}.json`, 'w');
             try {
-              const buf = Buffer.from(outText, 'utf-8');
+              const buf = Buffer.from(skeletonText, 'utf-8');
               const CHUNK = 1024 * 1024;
               for (let off = 0; off < buf.length; off += CHUNK) {
                 await fh.write(buf.subarray(off, off + CHUNK));
                 if (off + CHUNK < buf.length) await new Promise<void>((resolve) => setImmediate(resolve));
               }
             } finally { await fh.close(); }
+          } else {
+            // 映射导出流式写盘：SQL 按 source 字典序迭代，避免全量行/映射/整串三重内存尖峰
+            await writeSourceSortedExportJson(`data/output/${id}.json`, iterateLedgerExportRowsSorted(storage.db, id), (r) => {
+              if (!r.source || !r.target || r.state === 'untranslated' || r.state === 'failed') return null;
+              return String(r.target);
+            });
           }
           try {
             const stat = await fsPromises.stat(`data/output/${id}.json`);

@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
-import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
@@ -11,6 +11,7 @@ import { upsertArtifact, getArtifactByTaskAndFileName } from '../../../infrastru
 import { deleteGlossaryByTask } from '../../../infrastructure/storage/repositories/glossary.js';
 import { isTxtTemplate, renderTxt, renderTxtFromEntries } from '../../../application/format/txt.js';
 import { isZipManifest, renderZipFiles, buildZipBuffer, renderJsonSkeletonText, type ZipManifest, type ZipFileRecord } from '../../../application/format/zip.js';
+import { writeSourceSortedExportJson } from '../../../application/format/export-json.js';
 import { readFileSync, createReadStream, existsSync, statSync } from 'node:fs';
 import { join as pathJoin, basename as pathBasename } from 'node:path';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
@@ -256,11 +257,17 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch {}
         return reply.send(createReadStream(plainPath));
       }
-      const exported = buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? '')) })));
+      // 流式写盘：SQL 按 source 字典序迭代 + 分片写，避免全量映射对象与整串序列化尖峰（键序为 source 字典序）
+      let streamOk = false;
       try {
         const fsPromises = await import('node:fs/promises');
         await fsPromises.mkdir('data/output', { recursive: true });
-        await fsPromises.writeFile(`data/output/${id}.json`, JSON.stringify(exported, null, 2));
+        await writeSourceSortedExportJson(plainPath, iterateLedgerExportRowsSorted(storage.db, id), (r) => {
+          if (!r.target || r.state === 'untranslated' || r.state === 'failed') return null;
+          const resolved = resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? ''));
+          return resolved ? String(resolved) : null;
+        });
+        streamOk = true;
         // 登记产物记录（与删除路径共用同一 artifact-${id}/${id}.json，重复下载指纹命中时直接复用该文件）
         try {
           const stat = await fsPromises.stat(`data/output/${id}.json`);
@@ -273,8 +280,13 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       try {
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${id}.json"`);
+        if (streamOk) { try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch {} }
       } catch {}
-      return exported;
+      // 流式写盘失败兜底：返回内存映射（与旧行为一致）
+      if (!streamOk) {
+        return buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? '')) })));
+      }
+      return reply.send(createReadStream(plainPath));
     });
 
     app.get('/tasks/:id/progress', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
@@ -496,7 +508,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         return fallback;
       };
       const shapedDel = await readJsonSkeleton(id);
-      let exportedText: string;
+      let exportedText: string | null = null;
       let exportedCount: number;
       if (shapedDel) {
         const dt = new Map<number, string>();
@@ -509,14 +521,23 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         exportedText = renderJsonSkeletonText(shapedDel.kind, shapedDel.text, dt);
         exportedCount = exportedRows.length;
       } else {
-        const exported = buildExportMap(exportedRows.map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
-        exportedText = JSON.stringify(exported, null, 2);
-        exportedCount = Object.keys(exported).length;
+        // 流式写盘（source 字典序）；失败兜底回内存整串
+        try {
+          exportedCount = await writeSourceSortedExportJson(`data/output/${id}.json`, iterateLedgerExportRowsSorted(storage.db, id), (r) => {
+            if (!r.target || r.state === 'untranslated' || r.state === 'failed') return null;
+            const resolved = resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? ''));
+            return resolved ? String(resolved) : null;
+          });
+        } catch {
+          const exported = buildExportMap(exportedRows.map((r) => ({ ...r, target: resolveTargetDel(Number(r.idx ?? 0), String(r.target ?? '')) })));
+          exportedText = JSON.stringify(exported, null, 2);
+          exportedCount = Object.keys(exported).length;
+        }
       }
       try {
         const fsPromises = await import('node:fs/promises');
         await fsPromises.mkdir('data/output', { recursive: true });
-        await fsPromises.writeFile(`data/output/${id}.json`, exportedText);
+        if (exportedText !== null) await fsPromises.writeFile(`data/output/${id}.json`, exportedText);
         // 登记产物记录，便于产物管理页下载/删除与保留期清理
         try {
           const stat = await fsPromises.stat(`data/output/${id}.json`);
