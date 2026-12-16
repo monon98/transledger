@@ -94,30 +94,43 @@ const syncNewTermTargetVisibility = () => {
 document.getElementById('newTermKind')?.addEventListener('change', syncNewTermTargetVisibility);
 syncNewTermTargetVisibility();
 document.getElementById('addTermBtn')?.addEventListener('click', async () => {
-  const input = document.getElementById('newTermText')!;
+  const input = document.getElementById('newTermText') as HTMLInputElement | null;
   const term = (input?.value || '').trim();
   if (!term) { showToast('请输入术语', 'error'); return; }
-  const kind = document.getElementById('newTermKind')?.value || 'keep';
-  const targetInput = document.getElementById('newTermTarget') as HTMLInputElement | null;
-  const targetVal = kind === 'fixed' ? (targetInput?.value || '').trim() : '';
-  const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-  // 手动添加术语前先做频次判定：少于 5 次时提示确认
+  const btn = document.getElementById('addTermBtn') as HTMLButtonElement | null;
+  if (btn?.disabled) return;
+  if (btn) btn.disabled = true;
   try {
-    const freq = await api('/glossary/' + encodeURIComponent(String(term)) + '/frequency' + (taskId ? ('?taskId=' + encodeURIComponent(String(taskId))) : '')) as { count?: unknown; lowFrequency?: unknown } | null;
-    const count = Number(freq?.count ?? 0);
-    if (freq?.lowFrequency && !confirm(`术语「${term}」在当前范围仅出现 ${count} 次（少于 5 次），仍要加入术语表吗？`)) return;
-  } catch { /* 预览失败不阻断 */ }
-  const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual', confirmLowFrequency: true }) }).catch(()=>null);
-  if (r && r.ok) {
-    let autoNote = '';
-    if (r.pendingTranslation) {
-      autoNote = '，自动翻译失败（' + String(r.translationError || '无可用节点') + '），已标记待补译，可在列表中重试';
-    } else if (kind === 'fixed' && !targetVal && r.translated) {
-      autoNote = '，已自动翻译：' + String(r.translated);
+    const kind = document.getElementById('newTermKind')?.value || 'keep';
+    const targetInput = document.getElementById('newTermTarget') as HTMLInputElement | null;
+    const targetVal = kind === 'fixed' ? (targetInput?.value || '').trim() : '';
+    const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+    const scopeLabel = taskId ? '当前任务范围' : '全局范围';
+    // 手动添加术语前先做存在性与频次预检：已有术语禁止重复添加（少于 5 次时提示确认）；
+    // 预检失败不阻断，后端 createOnly 仍会兜底拦截并发重复提交。
+    try {
+      const freq = await api('/glossary/' + encodeURIComponent(String(term)) + '/frequency' + (taskId ? ('?taskId=' + encodeURIComponent(String(taskId))) : '')) as { count?: unknown; lowFrequency?: unknown; exists?: unknown } | null;
+      if (freq?.exists) { showToast(`术语「${term}」在${scopeLabel}已存在，请直接编辑列表中已有行`, 'error'); return; }
+      const count = Number(freq?.count ?? 0);
+      if (freq?.lowFrequency && !confirm(`术语「${term}」在当前范围仅出现 ${count} 次（少于 5 次），仍要加入术语表吗？`)) return;
+    } catch { /* 预览失败不阻断 */ }
+    const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual', confirmLowFrequency: true, createOnly: true }) }).catch(()=>null) as { ok?: boolean; error?: string; message?: string; reset?: number; pendingTranslation?: boolean; translationError?: string; translated?: string } | null;
+    if (r && r.ok) {
+      let autoNote = '';
+      if (r.pendingTranslation) {
+        autoNote = '，自动翻译失败（' + String(r.translationError || '无可用节点') + '），已标记待补译，可在列表中重试';
+      } else if (kind === 'fixed' && !targetVal && r.translated) {
+        autoNote = '，已自动翻译：' + String(r.translated);
+      }
+      showToast('已加入术语：' + term + (r.reset && r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + autoNote, r.pendingTranslation ? 'error' : 'ok'); if (input) input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
+    } else if (r && r.error === 'exists') {
+      showToast(String(r.message || ('术语「' + term + '」已存在，无需重复添加')), 'error');
+    } else {
+      showToast('加入术语失败' + (r && r.message ? '：' + String(r.message) : ''), 'error');
     }
-    showToast('已加入术语：' + term + (r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + autoNote, r.pendingTranslation ? 'error' : 'ok'); input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
+  } finally {
+    if (btn) btn.disabled = false;
   }
-  else showToast('加入术语失败', 'error');
 });
 document.getElementById('translateAllTermsBtn')!.addEventListener('click', async () => {
   const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;

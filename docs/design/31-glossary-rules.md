@@ -52,7 +52,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | `target` | 译文；`keep` 行写入时强制置 NULL；`fixed` 允许为空（待补译） |
 | `task_id` | 作用域；`''`=全局 |
 | `retranslate` | 是否待重译标记位，默认 0；翻译回填时清 0 |
-| `count` | 出现频次（抽取写入真实频次；手动新增按统一匹配器统计源文命中数，最低为 1） |
+| `count` | 出现频次（抽取写入真实频次；手动术语新增或编辑时按统一匹配器统计源文命中数，最低为 1；编辑自动抽取术语未显式传 `count` 时保留原频次） |
 | `source` | `extracted`（抽取）/ `manual`（手动）；upsert 时手动来源不被抽取来源覆盖 |
 | `normalized_key` | 归一化键（`normalizeTermKey`），仅作记录；术语匹配与去重不再按它折叠大小写 |
 | `cluster_id` | 聚类簇 ID（聚类输出写入） |
@@ -84,10 +84,10 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 触发（导入路径，`runTaskImport` 术语阶段）：工作集非空（过滤空白词条后 `work.length > 0`）且 `skipTermAnalysis !== true`。纯本地正则处理，无联网翻译（导入期只复用已有译文）。
 
-1. **分块聚合**：文本按 `TERM_CHUNK=200` 分片；逐片收集未过滤频次与跨片全小写词集合；频次按术语原文 `f.term` 精确归并（大小写不同视为不同候选，不折叠），收尾按全量条目数统一阈值过滤。
+1. **分块聚合**：文本按 `TERM_CHUNK=200` 分片；逐片收集未过滤频次与大小写词频（`collectTermCaseCounts`：候选同款正则的大写计数 `capitalized`，以及长度 ≥2 的全小写 token 计数 `lowercase`，句首孤立单大写词同样不计入候选）；跨片计数用 `mergeTermCaseCounts` 合并；频次按术语原文 `f.term` 精确归并（大小写不同视为不同候选，不折叠），收尾按全量条目数统一阈值过滤。
 2. **模式匹配**：`/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g` 匹配大写开头短语，长度 ≥2；>6 词、重复 token 短语（同一词 ≥3 连写/整短语重叠）丢弃；句首孤立单大写词不计（多词短语不受影响）；周几与月份等常见时间专名（`Monday..Sunday`、`January..December`，21 个词，大小写精确）单 token 直接丢弃。
 3. **停用/功能词过滤**：`STOP` 集管单词与首词（全停用词短语、首词为停用词的短语丢弃）；`FUNCTION_WORDS` 管多词短语任意位置，含核心功能词即判句子碎片整短语丢弃。
-4. **大小写一致性**：组成词只要在全文出现过全小写形式（长度 ≥2）的候选整条排除（既大写开头又出现过小写者不是始终大写的专名）。
+4. **大小写一致性（按词计数比较）**：判断单位是候选的每个组成词，比较该词的全小写计数 `lowercase` 与作为候选词出现的大写计数 `capitalized`；仅当某个组成词 `lowercase >= capitalized`（小写出现次数不少于大写候选次数）时整条排除。原本只在全文中零星出现小写形式（如 `Katelyn` 大写 279 次、小写 2 次）的人名/地名不再被误杀；从未出现过小写时 `lowercase = 0 < capitalized`，不会排除。
 5. **频次自适应阈值**（`adaptiveMinCount`，以条目数 N 为据）：
 
    | N | 基础 minCount |
@@ -146,7 +146,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 | 端点 | 现行行为 |
 | --- | --- |
-| `POST /glossary/:term`（新增/改类/改译文） | 按 `(term, task_id)` 主键 upsert（taskId 缺省为全局 `''`）：kind 缺省沿用既存行、否则 `keep`（`normKind`）；`kind=keep` 强制 `target=NULL`；`source=manual` 受保护不被后续抽取覆盖；手动新增缺省按统一匹配器统计源文命中数为 `count`（最低 1），`count < 5` 且未传 `confirmLowFrequency` 时返回 `{ok:false, lowFrequency:true, needsConfirm:true}` 不入库。仅在新增、kind 切换或 fixed target 变化时重置命中已结算条目。**空 fixed 服务端自动补译**见下。 |
+| `POST /glossary/:term`（新增/改类/改译文） | 按 `(term, task_id)` 主键 upsert（taskId 缺省为全局 `''`）：kind 缺省沿用既存行、否则 `keep`（`normKind`）；`kind=keep` 强制 `target=NULL`；`source=manual` 受保护不被后续抽取覆盖，请求未传 `source` 时保留既有来源；`count` 显式传入优先，否则手动术语（新增或编辑，含 source 缺省的编辑）按统一匹配器重算源文命中数（最低 1），自动抽取术语编辑时保留原频次（不覆写为 1）；手动新增且 `count < 5`、未传 `confirmLowFrequency` 时返回 `{ok:false, lowFrequency:true, needsConfirm:true}` 不入库。**重复添加拦截**：新增入口（页面「手动加入」或显式传 `createOnly:true`）若当前作用域已存在同名术语，直接返回 `{ok:false, error:'exists', existing:{kind,target,source,count}}`，不写入、不重置；内联编辑/改类/改译文不传 `createOnly`，保持 upsert 行为。仅在新增、kind 切换或 fixed target 变化时重置命中已结算条目。**空 fixed 服务端自动补译**见下。 |
 | 空 fixed 自动补译（POST 内固定链路） | `kind=fixed` 且 target 为空时：若由 keep 切 fixed 先重置受 keep 约束条目（即使补译失败也不沿用旧 keep）；随后 `autoTranslateTerm` 走**多节点共识** `translateTermConsensus`：对已启用节点（DB 顺序；配置缺失时回落适配器全集）取前最多 3 个节点并行直译、经 `validTermTranslation` 校验后按译文合并投票，最高票胜出（多数票 `votes*2 > sampled` 为一致；并列时按节点顺序取先出现者，非一致记日志）。成功：只回填当前作用域（taskId 精确）的 fixed 行（绝不写 keep），并以新译文联动重置命中条目，返回 `{ok:true, reset, translated, nodeId, autoTranslated:true, votes, sampled}`。失败：行保留空 target 不重置 fixed 约束，返回 `{ok:true, reset, pendingTranslation:true, translationError}`；页面显示“待补译”，可再次保存、走单条/一键翻译或批量补译队列。补译为空期间门禁跳过该 fixed。单节点调用统一受超时与有限重试约束（见本节末尾节点边界）。 |
 | `POST /glossary/:term/translate-single`（单条翻译） | 请求体 `{nodeId?, node_id?, taskId?, task_id?, scope?}`；`taskId/task_id/scope` 为 `''`/`global`/`all` 时按全局，其他按任务作用域处理。未指定 `nodeId`：走**多节点共识** `translateTermConsensus`（最多 3 个已启用节点并行），返回候选列表（按票数降序，每项带 `votes`）、推荐译文 `recommended`、`votes/sampled/unanimous/tie`（并列即非一致且无多数票时为 true），`needsSelection:true` 供挑选，**不落库**；指定节点：只检查/回填当前作用域的行（任务级 keep 行拒绝：`keep term cannot be translated; switch to fixed first`；当前作用域无行但其他作用域或全库有行时拒绝：`term not found in scope`；仅全库无任何行时新建全局 fixed 行）；经该节点适配器（缺失时回落 `google-free`，响应与审计标出 `resolvedNodeId/fallback`）译为 zh-CN，空结果以术语原文兜底，**只回填当前作用域的 fixed 行（清 `retranslate`），不修改其他作用域与 keep 行**；当前作用域 fixed 行译文变化时只联动重置该作用域命中条目（全局作用域默认跳过仍有同名任务级术语行的任务）。审计 `taskId` 记作用域，元数据含 `scope/resolvedNodeId/fallback`。 |
 | `POST /glossary/translate-all`（一键翻译） | 对当前作用域的 **fixed 行**逐术语经 `translateTermConsensus` 多节点共识翻译（最多 3 个已启用节点并行投票；节点失败自动跳过，全部无有效译文计失败），成功只回填 fixed 行译文并清 `retranslate`（keep 行不翻译不写 target）、译文变化时联动重置；返回总数与逐条成功/失败结果（成功项含 `nodeId` 与 `votes`）。抽取期自动翻译与此无关，见 §2 第 8 步 |
@@ -173,7 +173,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 直连与节点边界：单条/一键/空 fixed 自动补译走已配置翻译节点适配器（非导入期谷歌直连抓取）；每个节点调用统一包一层超时（默认 15000ms，`GlossaryRouteDeps.termTranslateTimeoutMs` 可注入）与有限重试（默认最多 2 次尝试，`termTranslateMaxAttempts` 可注入，上限 3），仅对抛错/超时/`ok:false` 重试，译文有效性校验失败不重试；共识投票中失败节点跳过，全部无有效译文才计失败。仍无跨请求配额/限流控制。
 
-术语页交互（`web/src/pages/glossary.ts`、`web/src/main.ts`）：列表支持“仅待补译”筛选（传 `pending=1`）；单条翻译按当前选择的作用域传 `taskId`（全局/全部不传），回退节点时提示实际节点；“补译待补译”按钮按当前作用域调用批量补译队列并轮询进度，运行中显示“取消补译”按钮（取消后展示已处理进度与成功数）；术语页下方展示 `GET /glossary/conflicts` 返回的冲突提醒（最多前 10 条 + 其余计数），仅提醒不自动修改词条；单条翻译弹窗候选附带票数。
+术语页交互（`web/src/pages/glossary.ts`、`web/src/main.ts`）：列表支持“仅待补译”筛选（传 `pending=1`）；单条翻译按当前选择的作用域传 `taskId`（全局/全部不传），回退节点时提示实际节点；“补译待补译”按钮按当前作用域调用批量补译队列并轮询进度，运行中显示“取消补译”按钮（取消后展示已处理进度与成功数）；术语页下方展示 `GET /glossary/conflicts` 返回的冲突提醒（最多前 10 条 + 其余计数），仅提醒不自动修改词条；单条翻译弹窗候选附带票数。「手动加入」前先调 `GET /glossary/:term/frequency`（返回 `count`/`lowFrequency` 及 `exists`/`existing`）：当前范围已存在同名术语时前端直接提示并拒绝添加（提示去列表编辑已有行），请求进行中禁用按钮防连点，并发歧义由后端 `createOnly` 兜底返回 `error:'exists'`；确认不存在且频次 <5 时仍走二次确认。
 
 ## 附录：与旧文档的关系
 

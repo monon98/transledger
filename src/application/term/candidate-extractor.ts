@@ -110,33 +110,78 @@ export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[
 }
 
 /**
- * 收集文本中以全小写形式出现过的单词集合（缓存）：同一词若既以首字母大写形式被
- * 提取为候选、又在文本中以全小写形式出现过（如句首大写的普通词 Sitting/sitting），
- * 说明它并非始终大写的专名/术语，应排除。分片场景由调用方逐片收集后并集传入过滤。
+ * 词级大小写出现次数统计（跨片合并后传入过滤步骤）：
+ * - lowercase：全小写形式（长度 ≥2 的纯小写 token）出现次数；
+ * - capitalized：首字母大写形式出现次数，句首孤立的单大写词不计（与候选提取规则一致）。
+ * 分片场景由调用方逐片收集后 mergeTermCaseCounts 合并。
  */
-export function collectLowercaseWordSet(texts: string[]): Set<string> {
-  const set = new Set<string>();
+export interface TermCaseCounts {
+  lowercase: Map<string, number>;
+  capitalized: Map<string, number>;
+}
+
+/** 创建空的大小写统计容器（分片累加用）。 */
+export function emptyTermCaseCounts(): TermCaseCounts {
+  return { lowercase: new Map<string, number>(), capitalized: new Map<string, number>() };
+}
+
+/** 收集文本中单词的大小写出现次数。 */
+export function collectTermCaseCounts(texts: string[]): TermCaseCounts {
+  const counts = emptyTermCaseCounts();
   for (const t of texts) {
-    const tokens = t.match(/[A-Za-z]+/g) ?? [];
-    for (const tok of tokens) {
-      if (tok.length >= 2 && tok === tok.toLowerCase()) set.add(tok);
+    // 与候选提取同一模式收集首字母大写片段；句首孤立的单大写词不计数（多为句首普通词大写）。
+    const matches = t.matchAll(/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g);
+    for (const mm of matches) {
+      const raw = mm[0] ?? '';
+      const words = raw.split(/\s+/).filter(Boolean);
+      if (words.length === 1 && isSentenceStartAt(t, mm.index ?? 0)) continue;
+      for (const w of words) {
+        if (w.length < 2) continue;
+        counts.capitalized.set(w, (counts.capitalized.get(w) ?? 0) + 1);
+      }
+    }
+    for (const tok of t.match(/[A-Za-z]+/g) ?? []) {
+      if (tok.length >= 2 && tok === tok.toLowerCase()) {
+        counts.lowercase.set(tok, (counts.lowercase.get(tok) ?? 0) + 1);
+      }
     }
   }
-  return set;
+  return counts;
+}
+
+/** 把 source 的大小写计数累加到 target（分片聚合）。 */
+export function mergeTermCaseCounts(target: TermCaseCounts, source: TermCaseCounts): TermCaseCounts {
+  for (const [w, c] of source.lowercase) target.lowercase.set(w, (target.lowercase.get(w) ?? 0) + c);
+  for (const [w, c] of source.capitalized) target.capitalized.set(w, (target.capitalized.get(w) ?? 0) + c);
+  return target;
+}
+
+/**
+ * 大小写一致性判定：组成词的全小写出现次数达到/超过其首字母大写出现次数时，
+ * 说明该词并非稳定专名（如句首普通词 Sitting 与正文 sitting 各半），整词/整短语排除。
+ * 仅零星全小写形态（错拼、对白、JSON 噪声）不再误杀高频专名（Katelyn/Valorn/Camilla 类）。
+ */
+function isCaseInconsistent(words: string[], counts: TermCaseCounts): boolean {
+  return words.some((w) => {
+    const lower = counts.lowercase.get(w.toLowerCase()) ?? 0;
+    if (lower === 0) return false;
+    const upper = counts.capitalized.get(w) ?? 0;
+    return lower >= upper;
+  });
 }
 
 /**
  * 按频次阈值过滤候选（自适应阈值基于全量文本条目数）。
  * 长度加权：多词术语阈值降低 1，单词术语阈值提高 1；含停用词短语提高 2。
- * 传入 lowercaseWords（collectLowercaseWordSet 的并集缓存）时，任一组成词在文本中
- * 出现过全小写形式的候选一律排除——术语的组成单词必须全部始终以首字母大写出现。
+ * 传入 caseCounts（collectTermCaseCounts 的分片合并结果）时，按词级频次对比排除：
+ * 某组成词的全小写出现次数 ≥ 其首字母大写出现次数即认为大小写不一致，整条候选排除。
  */
-export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCount: number, minCount = 0, lowercaseWords?: ReadonlySet<string>): CandidateTerm[] {
+export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCount: number, minCount = 0, caseCounts?: TermCaseCounts): CandidateTerm[] {
   const baseMin = minCount > 0 ? minCount : adaptiveMinCount(entryCount, 0);
   return freqs.filter((c) => {
     const words = c.term.split(/\s+/).filter(Boolean);
     if (words.length === 1 && TIME_NOISE_WORDS.has(words[0]!)) return false;
-    if (lowercaseWords && words.some((w) => lowercaseWords.has(w.toLowerCase()))) return false;
+    if (caseCounts && isCaseInconsistent(words, caseCounts)) return false;
     const wordCount = words.length;
     const hasStop = words.some(w => STOP.has(w.toLowerCase()));
     const adjustedMin = (wordCount >= 2 ? Math.max(1, baseMin - 1) : baseMin + 1) + (hasStop ? 2 : 0);
@@ -150,5 +195,5 @@ export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCou
  * 否则逐片过滤会丢掉跨片累计才达标的术语。
  */
 export function extractCandidateTerms(texts: string[], minCount = 0): CandidateTerm[] {
-  return filterCandidateTermsByFrequency(extractCandidateTermFrequencies(texts), texts.length, minCount, collectLowercaseWordSet(texts));
+  return filterCandidateTermsByFrequency(extractCandidateTermFrequencies(texts), texts.length, minCount, collectTermCaseCounts(texts));
 }

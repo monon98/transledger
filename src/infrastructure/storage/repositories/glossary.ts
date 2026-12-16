@@ -23,8 +23,8 @@ export function listGlossaryByTask(db: DatabaseSync, taskId: string): GlossaryRo
   return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary WHERE task_id=?`, taskId);
 }
 
-export function getGlossaryKindTarget(db: DatabaseSync, term: string, taskId: string): { kind?: unknown; target?: unknown } | undefined {
-  return cachedGet<{ kind?: unknown; target?: unknown }>(db, 'SELECT kind, target FROM glossary WHERE term=? AND task_id=?', term, taskId);
+export function getGlossaryKindTarget(db: DatabaseSync, term: string, taskId: string): { kind?: unknown; target?: unknown; source?: unknown; count?: unknown } | undefined {
+  return cachedGet<{ kind?: unknown; target?: unknown; source?: unknown; count?: unknown }>(db, 'SELECT kind, target, source, count FROM glossary WHERE term=? AND task_id=?', term, taskId);
 }
 
 export function upsertGlossary(db: DatabaseSync, g: {

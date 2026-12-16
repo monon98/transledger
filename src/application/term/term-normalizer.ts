@@ -2,7 +2,7 @@
  * 应用层：术语归一化服务 —— 整合提取、归一化、聚类为统一管线。
  */
 
-import { extractCandidateTerms, extractCandidateTermFrequencies, filterCandidateTermsByFrequency, collectLowercaseWordSet, type CandidateTerm } from './candidate-extractor.js';
+import { extractCandidateTerms, extractCandidateTermFrequencies, filterCandidateTermsByFrequency, collectTermCaseCounts, mergeTermCaseCounts, emptyTermCaseCounts, type CandidateTerm, type TermCaseCounts } from './candidate-extractor.js';
 import { normalizeTermKey, normalizeVariants, areNormalizedEqual } from '../../domain/term/normalize.js';
 import { clusterCandidateTerms, clusterOnlyExtraction, type ClusteredTerm } from '../../domain/term/cluster.js';
 
@@ -17,13 +17,18 @@ export function collectCandidateFrequencies(texts: string[]): CandidateTerm[] {
   return extractCandidateTermFrequencies(texts);
 }
 
+export type { TermCaseCounts };
+
 /**
- * 分片聚合用：收集本片文本中出现过全小写形式的单词（缓存）。
- * 调用方跨片并集后传入 processTermsFromFrequencies，排除既大写开头又出现过全小写的词。
+ * 分片聚合用：收集本片文本的词级大小写出现次数。
+ * 调用方逐片收集并用 mergeTermCaseCounts 合并后传入 processTermsFromFrequencies，
+ * 按「全小写次数 ≥ 首字母大写次数」排除大小写不一致的候选。
  */
-export function collectLowercaseWords(texts: string[]): Set<string> {
-  return collectLowercaseWordSet(texts);
+export function collectCaseCounts(texts: string[]): TermCaseCounts {
+  return collectTermCaseCounts(texts);
 }
+
+export { mergeTermCaseCounts, emptyTermCaseCounts };
 
 export interface NormalizedCandidate extends CandidateTerm {
   /** 归一化键。 */
@@ -106,9 +111,9 @@ export function processTermsFromFrequencies(
   totalTexts: number,
   minCount = 0,
   clusterConfig?: TermClusterConfig,
-  lowercaseWords?: ReadonlySet<string>,
+  caseCounts?: TermCaseCounts,
 ): NormalizedCandidate[] {
-  const filtered = filterCandidateTermsByFrequency(freqs, totalTexts, minCount, lowercaseWords);
+  const filtered = filterCandidateTermsByFrequency(freqs, totalTexts, minCount, caseCounts);
   const capped = [...filtered].sort((a, b) => b.count - a.count).slice(0, 1000);
   return normalizeAndCluster(capped, clusterConfig);
 }

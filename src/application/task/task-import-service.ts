@@ -51,17 +51,18 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     shouldAbort?: () => boolean,
   ): Promise<{ termCount: number; derivedCount: number }> => {
     log.info({ taskId: id, sources: sources.length }, 'term extraction started');
-    const { collectCandidateFrequencies, processTermsFromFrequencies, collectLowercaseWords } = await import('../../application/term/term-normalizer.js');
+    const { collectCandidateFrequencies, processTermsFromFrequencies, collectCaseCounts, mergeTermCaseCounts, emptyTermCaseCounts } = await import('../../application/term/term-normalizer.js');
     // 先分片收集未过滤频次并跨片归并，最后按全量文本数统一阈值收尾：
     // 旧实现逐片 processTerms 会丢掉跨片频次（每片 3 次、全量 120 次的术语在每片都被阈值过滤掉）。
     const freqMerged = new Map<string, CandidateTerm>();
-    // 大小写一致性缓存：跨片并集全小写出现过的单词，收尾统一过滤（既大写开头又出现过全小写的词排除）
-    const lowercaseWords = new Set<string>();
+    // 大小写一致性统计：跨片累加词级大小写出现次数，收尾按「全小写次数 ≥ 大写次数」过滤；
+    // 零星小写出现（错拼/对白/JSON 噪声）不会再把 Katelyn/Valorn/Camilla 类高频专名整条误杀。
+    const caseCounts = emptyTermCaseCounts();
     const TERM_CHUNK = 200;
     for (let k = 0; k < sources.length; k += TERM_CHUNK) {
       if (shouldAbort?.()) throw IMPORT_ABORTED;
       const slice = sources.slice(k, k + TERM_CHUNK);
-      for (const w of collectLowercaseWords(slice)) lowercaseWords.add(w);
+      mergeTermCaseCounts(caseCounts, collectCaseCounts(slice));
       for (const f of collectCandidateFrequencies(slice)) {
         const key = f.term;
         const existing = freqMerged.get(key);
@@ -71,7 +72,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       onProgress?.(Math.min(k + TERM_CHUNK, sources.length), sources.length);
       await yieldToLoop();
     }
-    const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()], sources.length, 0, undefined, lowercaseWords);
+    const normalizedTerms = processTermsFromFrequencies([...freqMerged.values()], sources.length, 0, undefined, caseCounts);
     // 候选上限规模化（替代旧实现固定 candidates.slice(0, 50)）：50 下限、按文本数 5% 线性增长、上限 500，
     // 避免大文件下绝大多数候选被截断、同时保证入库行数与（可选）自动翻译抓取量有界。
     const TERM_CANDIDATE_CAP_MAX = 500;

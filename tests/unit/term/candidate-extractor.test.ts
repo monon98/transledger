@@ -3,6 +3,7 @@ import {
   extractCandidateTerms,
   extractCandidateTermFrequencies,
   filterCandidateTermsByFrequency,
+  collectTermCaseCounts,
 } from '../../../src/application/term/candidate-extractor.js';
 import {
   processTerms,
@@ -184,8 +185,36 @@ describe('case consistency: words must always appear capitalized', () => {
       { term: 'Zephyr', count: 50, kind: 'keep' as const },
       { term: 'Sitting', count: 50, kind: 'keep' as const },
     ];
-    const kept = filterCandidateTermsByFrequency(freqs, 100, 0, new Set(['sitting']));
+    const counts = {
+      lowercase: new Map([['sitting', 5]]),
+      capitalized: new Map([['Zephyr', 50], ['Sitting', 5]]),
+    };
+    const kept = filterCandidateTermsByFrequency(freqs, 100, 0, counts);
     expect(kept.map((t) => t.term)).toEqual(['Zephyr']);
+  });
+
+  it('keeps a high-frequency proper noun with sporadic lowercase occurrences (Katelyn/Valorn/Camilla)', () => {
+    // 回归：全小写零星出现（错拼/对白/JSON 噪声）不再把 400+ 次的高频专名整条误杀。
+    const texts = [
+      ...Array.from({ length: 6 }, () => 'the Katelyn smiled'),
+      ...Array.from({ length: 6 }, () => 'the Valorn rode on'),
+      ...Array.from({ length: 6 }, () => 'the Camilla laughed'),
+      ...Array.from({ length: 10 }, () => 'plain filler text'),
+      'katelyn was wrong',
+      'valorn was wrong',
+      '---camilla---',
+    ];
+    const terms = extractCandidateTerms(texts).map((t) => t.term);
+    expect(terms).toContain('Katelyn');
+    expect(terms).toContain('Valorn');
+    expect(terms).toContain('Camilla');
+  });
+
+  it('case counts ignore sentence-start single capitalized words but count mid-sentence occurrences', () => {
+    const counts = collectTermCaseCounts(['the Katelyn smiled. Sitting down, Katelyn laughed. katelyn']);
+    expect(counts.capitalized.get('Katelyn')).toBe(2);
+    expect(counts.capitalized.get('Sitting')).toBeUndefined();
+    expect(counts.lowercase.get('katelyn')).toBe(1);
   });
 
   it('extracted terms default to fixed (auto-translate pending; keep is explicit only)', () => {

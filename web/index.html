@@ -96,7 +96,6 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
       <div class="row toolbar"><label>全局并发数 <input type="text" inputmode="numeric" id="entryConcurrency" value="5" class="w60"/></label><button id="entryConcurrencySaveBtn">保存</button></div>
       <p class="hint">全局并发数：所有任务同时执行的翻译批次数上限（全局共用，默认 5，无代理时同样生效）；启用代理时，实际并发还会受可用备选数限制，备选不足时以备选数为上限。单个节点一次处理多少条由下表「批量」决定。</p>
       <div class="row toolbar"><label><input type="checkbox" id="showHiddenNodes"/> 显示隐藏节点（含禁用/付费/本地）</label></div>
-      <div class="row toolbar"><label><input type="checkbox" id="showHiddenNodes"/> 显示隐藏节点（含禁用/付费/本地）</label></div>
       <table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>优先级</th><th>最大字符</th><th>批量</th><th>NSFW</th></tr></thead><tbody id="nodesBody"></tbody></table>
       <div id="nodesPager"></div>
     </section>

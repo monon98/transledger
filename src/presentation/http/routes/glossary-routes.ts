@@ -24,7 +24,7 @@ import { insertAudit } from '../../../infrastructure/storage/repositories/audit.
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
-type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown; confirmLowFrequency?: unknown };
+type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown; confirmLowFrequency?: unknown; createOnly?: unknown };
 type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; origin?: unknown };
 
 const log = childLogger('daemon');
@@ -221,16 +221,41 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const taskId = String(req.query?.taskId ?? req.query?.task_id ?? '');
     try {
       const count = countSourceTermHits(term, taskId);
-      return { ok: true, term, taskId, count, lowFrequency: count < 5 };
+      // 同范围已存在同名术语时一并返回，供「加入术语」前置拦截重复添加
+      const existing = getGlossaryKindTarget(storage.db, term, taskId);
+      return {
+        ok: true, term, taskId, count, lowFrequency: count < 5,
+        exists: !!existing,
+        existing: existing ? {
+          kind: normKind(existing.kind),
+          target: existing.target != null ? String(existing.target) : null,
+          source: existing.source === 'manual' ? 'manual' : 'extracted',
+          count: Number(existing.count ?? 1),
+        } : null,
+      };
     } catch (e) { return { ok: false, term, taskId, count: 0, lowFrequency: true, error: errMsg(e) }; }
   });
 
-  app.post('/glossary/:term', { schema: { body: { type: 'object', properties: { kind: { type: 'string' }, target: { type: ['string', 'null'] }, taskId: { type: 'string' }, task_id: { type: 'string' }, source: { type: 'string' }, retranslate: { type: 'boolean' }, count: { type: 'number' }, confirmLowFrequency: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term', { schema: { body: { type: 'object', properties: { kind: { type: 'string' }, target: { type: ['string', 'null'] }, taskId: { type: 'string' }, task_id: { type: 'string' }, source: { type: 'string' }, retranslate: { type: 'boolean' }, count: { type: 'number' }, confirmLowFrequency: { type: 'boolean' }, createOnly: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as GlossaryUpsertBody | null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const taskIdNorm = taskId ? String(taskId) : '';
     const g = getGlossaryKindTarget(storage.db, term, taskIdNorm);
+    // 新增专用入口（前端「加入术语」）：当前范围已有同名行时拒绝重复添加，不覆盖既有 kind/target/source。
+    // 内联编辑不传 createOnly，仍按 upsert 更新既有行。
+    if (body?.createOnly === true && g) {
+      return {
+        ok: false, error: 'exists',
+        message: '术语在当前范围已存在，请直接编辑列表中已有行',
+        existing: {
+          kind: normKind(g.kind),
+          target: g.target != null ? String(g.target) : null,
+          source: g.source === 'manual' ? 'manual' : 'extracted',
+          count: Number(g.count ?? 1),
+        },
+      };
+    }
     const kind = normKind(body?.kind ?? g?.kind ?? 'keep');
     const target = body?.target !== undefined ? body.target : (g?.target ?? null);
     // 保留原文类型不保存译文（选择保留原文时删除对应译文）
@@ -240,13 +265,23 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const prevTarget = g ? (g.target != null ? String(g.target) : null) : null;
     // 变更检测：新增、类型切换、fixed 译文修改才触发联动重置；完全未变不动
     const changed = !g || prevKind !== kind || prevTarget !== finalTargetStr;
-    const sourceIn = body?.source === 'manual' ? 'manual' : 'extracted';
-    // 手动新增术语时按作用域统计一次频次（源文子串命中数）作为原始记录；编辑既有行不重算
-    let countIn = Number(body?.count ?? 1);
-    if (sourceIn === 'manual' && !g && body?.count == null) {
+    // 未显式指定来源时保留既有来源（内联编辑只传 kind/target/taskId，不能把手动术语改回自动抽取）
+    const sourceIn = body?.source === 'manual' || body?.source === 'extracted'
+      ? body.source
+      : (g?.source === 'manual' ? 'manual' : 'extracted');
+    // 频次：显式传入优先；否则手动术语（新增或编辑）按统一匹配器重算源文命中数，
+    // 自动抽取术语编辑时保留原有频次，避免任何编辑路径把手动/自动行的 count 覆写成 1。
+    const prevCountNum = Number(g?.count ?? 1);
+    const prevCount = Number.isFinite(prevCountNum) && prevCountNum >= 1 ? prevCountNum : 1;
+    let countIn: number;
+    if (body?.count != null) {
+      countIn = Number(body.count);
+    } else if (sourceIn === 'manual') {
       try {
         countIn = Math.max(1, countSourceTermHits(term, taskIdNorm));
-      } catch { countIn = 1; }
+      } catch { countIn = prevCount; }
+    } else {
+      countIn = prevCount;
     }
     // 手动新增术语低频确认：少于 5 次时，未显式确认则不入库，返回需确认标记
     if (sourceIn === 'manual' && !g && countIn < 5 && body?.confirmLowFrequency !== true) {
