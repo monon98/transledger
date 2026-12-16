@@ -44,7 +44,6 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     const importing = t.status === 'importing';
     const sc = (t.stateCounts && typeof t.stateCounts === 'object') ? t.stateCounts as Record<string, unknown> : {};
     const noTr = Number(sc.no_translation ?? 0) || 0;
-    const gateFailed = Number(sc.gate_failed ?? 0) || 0;
     const rtPending = Number(t.pendingSelection ?? sc.retranslated ?? 0) || 0;
     const rtNeeds = Number(t.needsRetranslate ?? sc.needs_retranslate ?? 0) || 0;
     const rtDone = Number(t.retranslateDone ?? 0) || 0;
@@ -52,7 +51,6 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     const progressText = ((t.progress && t.progress !== '-') ? '已结算 ' + t.progress : (t.progress || '-'))
       + (noTr > 0 ? ` <span class="status-badge status-no_translation" title="纯数字/纯代码/命令词等规则跳过条目（已结算）">无需翻译 ${noTr}</span>` : '')
       + (keptOriginal > 0 ? ` <span class="status-badge status-kept_original" title="保留原文条目（已结算）">保留原文 ${keptOriginal}</span>` : '')
-      + (gateFailed > 0 ? ` <span class="status-badge status-gate_failed" title="门禁未过、已回落原文的条目，可在检查翻译管理处置">门禁未过 ${gateFailed}</span>` : '')
       + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
       + (rtNeeds > 0 ? ` <span class="status-badge status-needs_retranslate" title="译文被判失效、待重新翻译的条目（旧译文仅作参照）">待重译 ${rtNeeds}</span>` : '')
       + (rtPending > 0 ? ` <span class="status-badge status-retranslated" title="重译已产生新译文、待选择版本的条目">待选择 ${rtPending}</span>` : '')

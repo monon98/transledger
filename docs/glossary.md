@@ -18,7 +18,7 @@
 | `audit_log` | 审计日志 | 导入与校验等关键动作的记录表 |
 | `glossary` | 术语库 | 术语表（`glossary` 表）；`candidate` 候选术语（不参与校验）、`keep` 保留术语、`fixed` 固定译法术语 |
 | `channel` | 来源渠道 | `imported` 导入 / `reused` 复用 / `manual` 人工 / `retranslated` 重译恢复 |
-| `state` | 条目状态 | `translated` 已译 / `untranslated` 未译 / `needs_retranslate` 需重译 / `no_translation` 无需翻译 / `kept_original` 保留原文 / `gate_failed` 门禁未过 |
+| `state` | 条目状态 | `translated` 已译 / `untranslated` 未译 / `needs_retranslate` 需重译 / `no_translation` 无需翻译 / `kept_original` 保留原文 / `retranslated` 待选择（门禁未过、候选保留供挑选） |
 | `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `keep_original`、`manual_keep`、`skipReason` 值等 |
 | `skipReason` | 跳过原因 | 文本分流命中项：`code` 代码 / `numeric` 纯数字 / `id` 标识 / `command` 命令形态 |
 | `classifyEntryText` | 文本分流分类 | 按注册表（R1）判定条目是否属于无需翻译形态 |

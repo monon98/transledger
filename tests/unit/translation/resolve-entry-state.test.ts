@@ -13,7 +13,7 @@ const base = {
 };
 
 describe('resolveEntryState (t8 failure semantics)', () => {
-  it('(b) transport/node error -> requeue, never settles failed/gate_failed', () => {
+  it('(b) transport/node error -> requeue, never settles failed/retranslated', () => {
     const r = resolveEntryState('untranslated', { ...base, ok: false, transportFailed: true, failureType: 'rate_limited' });
     expect(r.requeue).toBe(true);
     expect(r.state).toBe('untranslated');
@@ -22,30 +22,30 @@ describe('resolveEntryState (t8 failure semantics)', () => {
     expect(r2.state).toBe('translated');
   });
 
-  it('(c) structure failure exhausted on all nodes -> gate_failed/structure', () => {
+  it('(c) structure failure exhausted on all nodes -> retranslated/structure', () => {
     const r = resolveEntryState(undefined, { ...base, qaStructureFailed: true, qaStructureExhausted: true });
-    expect(r).toMatchObject({ state: 'gate_failed', stateReason: 'structure' });
+    expect(r).toMatchObject({ state: 'retranslated', stateReason: 'structure' });
   });
 
-  it('(d) node ok but term gate failed -> gate_failed/gate (not needs_retranslate loop)', () => {
+  it('(d) node ok but term gate failed -> retranslated/gate (not needs_retranslate loop)', () => {
     const r = resolveEntryState(undefined, { ...base, termGateOk: false });
-    expect(r).toMatchObject({ state: 'gate_failed', stateReason: 'gate' });
+    expect(r).toMatchObject({ state: 'retranslated', stateReason: 'gate' });
     expect(r.requeue).toBeUndefined();
   });
 
-  it('(d) node ok but semantic QA failed -> gate_failed/gate', () => {
+  it('(d) node ok but semantic QA failed -> retranslated/gate', () => {
     const r = resolveEntryState(undefined, { ...base, qaSemanticFailed: true });
-    expect(r).toMatchObject({ state: 'gate_failed', stateReason: 'gate' });
+    expect(r).toMatchObject({ state: 'retranslated', stateReason: 'gate' });
   });
 
-  it('(d) mixed-batch single structure failure (not exhausted) -> gate_failed/gate, batch-mates unaffected', () => {
+  it('(d) mixed-batch single structure failure (not exhausted) -> retranslated/gate, batch-mates unaffected', () => {
     const r = resolveEntryState(undefined, { ...base, qaStructureFailed: true, qaStructureExhausted: false });
-    expect(r).toMatchObject({ state: 'gate_failed', stateReason: 'gate' });
+    expect(r).toMatchObject({ state: 'retranslated', stateReason: 'gate' });
   });
 
-  it('(d) gate failure regardless of retranslation -> gate_failed/gate', () => {
+  it('(d) gate failure regardless of retranslation -> retranslated/gate', () => {
     const r = resolveEntryState('needs_retranslate', { ...base, isRetranslation: true, hasHistoryVersions: true, termGateOk: false });
-    expect(r).toMatchObject({ state: 'gate_failed', stateReason: 'gate' });
+    expect(r).toMatchObject({ state: 'retranslated', stateReason: 'gate' });
   });
 
   it('(d) keep-original auto-judge hit -> kept_original/keep_original', () => {

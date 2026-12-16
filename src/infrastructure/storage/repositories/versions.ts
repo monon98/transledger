@@ -87,6 +87,10 @@ export function deleteOtherEntryVersions(db: DatabaseSync, taskId: string, idx: 
   cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=? AND idx=? AND id<>?').run(taskId, idx, keepId);
 }
 
+export function deleteEntryVersionsByIdx(db: DatabaseSync, taskId: string, idx: number): void {
+  cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, idx);
+}
+
 export function deleteEntryVersionsByTask(db: DatabaseSync, taskId: string): void {
   cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=?').run(taskId);
 }
@@ -113,4 +117,3 @@ export function recordEntryVersionAttempt(db: DatabaseSync, taskId: string, idx:
   }
   return false;
 }
-

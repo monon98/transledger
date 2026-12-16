@@ -65,7 +65,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       // 处理特殊状态的 target
       if (resolved.state === 'no_translation') {
         targetToSave = r.source?.trim() ?? '';
-      } else if (resolved.state === 'kept_original' || resolved.state === 'gate_failed') {
+      } else if (resolved.state === 'kept_original' || resolved.state === 'retranslated') {
         targetToSave = r.source ?? '';
       } else if (resolved.state === 'failed') {
         // failed 保留旧 target（如有），不导出

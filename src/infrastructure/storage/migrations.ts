@@ -227,6 +227,18 @@ export const MIGRATIONS: Migration[] = [
       try { db.exec(`ALTER TABLE artifacts ADD COLUMN fingerprint TEXT`); } catch {}
     },
   },
+  {
+    version: 6,
+    up: (db) => {
+      // v6 取消 gate_failed 终态：存量 gate_failed/retranslated（待选择）条目改回未翻译、清空翻译版本行、
+      // 补队列行待重新领取（新流程下门禁失败会全节点串行遍历、全败统一待选择，存量不再保留旧候选）；受影响任务回 pending。
+      const run = (sql: string) => { try { db.exec(sql); } catch {} };
+      run(`UPDATE tasks SET status='pending' WHERE status='done' AND id IN (SELECT task_id FROM ledger WHERE state IN ('gate_failed','retranslated'))`);
+      run(`INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status) SELECT task_id, idx, source_hash, 'pending' FROM ledger WHERE state IN ('gate_failed','retranslated')`);
+      run(`DELETE FROM entry_versions WHERE (task_id, idx) IN (SELECT task_id, idx FROM ledger WHERE state IN ('gate_failed','retranslated'))`);
+      run(`UPDATE ledger SET state='untranslated', state_reason=NULL, error=NULL, target='' WHERE state IN ('gate_failed','retranslated')`);
+    },
+  },
 ];
 
 function tableExists(db: DatabaseSync, table: string): boolean {

@@ -100,7 +100,7 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(q2).toBe(0);
   });
 
-  it('validate-all recheck releases mis-kept/gate_failed/mis-skipped entries', async () => {
+  it('validate-all recheck releases mis-kept/mis-skipped entries', async () => {
     const db = storage.db;
     db.prepare("INSERT OR IGNORE INTO glossary (task_id, term, kind, target, created_at) VALUES ('', 'Zephyr', 'keep', 'Zephyr', ?)").run(Date.now());
     const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
@@ -108,20 +108,18 @@ describe('ledger validate-all + batch-keep-original', () => {
     ins.run('T2', 1, '', 'Hello World', 'Hello World', 'imported', 'kept_original', 'keep_original', now);
     ins.run('T2', 2, '', 'Zephyr rises', 'Zephyr rises', 'imported', 'kept_original', 'keep_original', now);
     ins.run('T2', 3, '', 'Hello World', 'Hello World', 'manual', 'kept_original', 'manual_keep', now);
-    ins.run('T2', 4, '', 'Broken gate line here', 'Broken gate line here', 'free', 'gate_failed', 'gate', now);
     ins.run('T2', 5, '', 'Hello World', 'Hello World', 'imported', 'no_translation', 'numeric', now);
     ins.run('T2', 6, '', '42', '42', 'imported', 'no_translation', 'numeric', now);
     ins.run('T2', 7, '', '42', '42', 'manual', 'needs_retranslate', 'manual', now);
     const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T2' } });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body).toMatchObject({ ok: true, total: 7, releasedKept: 1, releasedGate: 1, releasedNoTranslation: 1, releasedToNoTranslation: 1 });
+    expect(body).toMatchObject({ ok: true, total: 6, releasedKept: 1, releasedNoTranslation: 1, releasedToNoTranslation: 1 });
     const rows = db.prepare("SELECT idx, state, state_reason FROM ledger WHERE task_id='T2' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null }>;
     const byIdx = new Map(rows.map((r) => [r.idx, r]));
     expect(byIdx.get(1)).toMatchObject({ state: 'needs_retranslate', state_reason: 'revalidate' });
     expect(byIdx.get(2)?.state).toBe('kept_original');
     expect(byIdx.get(3)?.state).toBe('kept_original');
-    expect(byIdx.get(4)).toMatchObject({ state: 'needs_retranslate', state_reason: 'revalidate' });
     expect(byIdx.get(5)?.state).toBe('untranslated');
     expect(byIdx.get(6)?.state).toBe('no_translation');
     expect(byIdx.get(7)).toMatchObject({ state: 'no_translation', state_reason: 'numeric' });

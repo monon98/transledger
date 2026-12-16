@@ -12,16 +12,16 @@ stateDiagram-v2
     untranslated --> translated: 首次翻译门禁全过
     untranslated --> no_translation: 导入命中跳过规则
     untranslated --> kept_original: 保留判定/无可译形态
-    untranslated --> gate_failed: 门禁未过且重试耗尽
+    untranslated --> retranslated: 全节点遍历仍未过门禁（待选择）
     translated --> needs_retranslate: 手动标记/全量校验未过
-    needs_retranslate --> retranslated: 重译采纳
+    needs_retranslate --> retranslated: 重译全节点遍历仍未过门禁（待选择）
     needs_retranslate --> kept_original: 重译中保留判定命中
     needs_retranslate --> no_translation: 全量校验重分类命中跳过
-    gate_failed --> needs_retranslate: 全量校验释放/手动置重译
-    gate_failed --> no_translation: 全量校验重分类命中跳过
+    retranslated --> needs_retranslate: 手动置需重译
+    retranslated --> no_translation: 全量校验重分类命中跳过
     kept_original --> needs_retranslate: 删保留术语联动/手动置重译
     no_translation --> untranslated: 全量校验重判不再命中
-    translated --> gate_failed: 全量校验复检未过
+    retranslated --> translated: 选择版本采纳
     untranslated --> failed: 节点失败终态
 ```
 
@@ -43,19 +43,18 @@ stateDiagram-v2
 | `untranslated` | 从未译成功（待首次翻译） | NULL | 否 | 不导出 |
 | `translated` | 首次翻译成功（或导入/增量复用带入、手动应用，门禁通过） | 非空译文 | 是 | 导出译文 |
 | `needs_retranslate` | 有译文或候选译文但被标需重译（手动/术语变更/全量校验未过） | 非空旧译文或门禁未过的候选译文 | 是 | 导出当前 target |
-| `retranslated` | 重译已采纳 | 非空译文 | 是 | 导出译文 |
+| `retranslated` | 待选择：全节点遍历仍未过门禁（首译/重译同一终态），候选版本保留供挑选 | = 原文 | 否 | 同 `no_translation`（导出源文） |
 | `no_translation` | 系统确定性判定无需翻译（§跳过规则，30 号 §1） | = 原文（trim 后） | 是 | 带出（JSON 导出带出；rvpacker 不回填槽位） |
 | `kept_original` | 主动保留原文：保留原文自动判定、无可译形态原样返回、手动「不翻译」 | = 原文 | 是 | 同 `no_translation` |
-| `gate_failed` | 门禁未过结算：结构检查全节点失败、QA 门禁耗尽后回落原文（不是「不可翻译」，可置重译挽回） | = 原文 | 是 | 同 `no_translation` |
 | `failed` | 节点/传输失败终态（可经 retry-failed 重试） | 可为 NULL 或保留的旧译文（不导出） | 否 | 不导出 |
 
-`state_reason` 取值：`numeric` / `code` / `command` / `id`（跳过规则命中）、`keep_original`（自动保留判定）、`manual_keep`（手动保留，与自动分源）、`structure` / `gate`（门禁结算）、`term` / `qa` / `term+qa`（全量校验复检未过）、`manual`（手动标记）、`glossary`（保留术语删除联动）、`revalidate`（全量校验复核释放）、失败分类前缀（`failed` 时，见 23 号 §7.1）。`error` 列保留最近失败详情：仅 `failed`（失败分类+错误）与 `gate_failed`（失败检查名列表）有意义，其余结算清空。
+`state_reason` 取值：`numeric` / `code` / `command` / `id`（跳过规则命中）、`keep_original`（自动保留判定）、`manual_keep`（手动保留，与自动分源）、`structure` / `gate`（门禁结算）、`term` / `qa` / `term+qa`（全量校验复检未过）、`manual`（手动标记）、`glossary`（保留术语删除联动）、`revalidate`（全量校验复核释放）、失败分类前缀（`failed` 时，见 23 号 §7.1）。`error` 列保留最近失败详情：仅 `failed`（失败分类+错误）与 `retranslated`（失败检查名列表；全节点收集全部失败时更新为最后一个被评估候选的失败名）有意义，其余结算清空。
 
 关键区分（2026-12-13 状态拆分后口径）：
 - `no_translation` 是**确定性规则**（导入时判定），永不入队、拒绝置重译；
-- `kept_original` 与 `gate_failed` 是**结算结果**（保留是主动决定、门禁失败是回落），默认不入队，但允许手动置 `needs_retranslate` 重新入队；
-- `needs_retranslate` 已有可用译文或候选、只是不满意或待复检；`gate_failed` 没有可通过的译文、target 回落原文；
-- `failed` 是传输/节点侧瞬时失败（重试可能成功）；`gate_failed` 是内容侧门禁未过（换节点也无用，直到人工介入改标/重译）。
+- `kept_original` 与 `retranslated` 是**结算结果**（保留是主动决定、待选择是回落），默认不入队，但允许手动置 `needs_retranslate` 重新入队；
+- `needs_retranslate` 已有可用译文或候选、只是不满意或待复检；`retranslated`（待选择）没有可通过的译文、target 回落原文，版本行保留各节点候选供人工挑选；
+- `failed` 是传输/节点侧瞬时失败（重试可能成功）；`retranslated`（待选择）是内容侧门禁未过、已串行遍历全部可用节点（人工挑一版采纳，或置需重译重跑）。
 
 ## 2. 详细：状态转移表（写入侧唯一权威）
 
@@ -64,49 +63,48 @@ stateDiagram-v2
 | 导入·待译词条 | — | `untranslated` | NULL | 入队 pending |
 | 导入·命中跳过规则（30 号 §1 十一类） | — | `no_translation`（reason=规则原因） | 原文 trim | 不入队 |
 | 导入·自带译文 | — | `translated`，channel=imported | 导入译文 | 不入队 |
-| 增量复用命中 | 旧行 state ∈ translated/retranslated/no_translation/kept_original/gate_failed | **原样继承** | 旧 target | 不入队 |
+| 增量复用命中 | 旧行 state ∈ translated/retranslated/no_translation/kept_original | **原样继承** | 旧 target | 不入队 |
 | 增量复用命中 | 旧行 needs_retranslate | `needs_retranslate`（继承 reason） | 旧 target | 入队 pending |
 | 增量复用命中 | 旧行 failed/untranslated | `untranslated` | NULL（旧 target 如有，先存版本行） | 入队 pending |
 | 领取批次 | untranslated/needs_retranslate | 不变（仅 queue→claimed） | 不变 | claimed |
-| 节点成功+门禁全过（首次） | untranslated | `translated` | 新译文+存版本行 | 删行 |
-| 节点成功+门禁全过（重译采纳：有历史版本或前置 needs_retranslate/retranslated） | needs_retranslate 等 | `retranslated`，版本自动采纳（selected=新版） | 新译文 | 删行 |
-| 节点成功+术语/QA 门禁未过（运行期结算） | 任意 | `gate_failed`（reason=gate，error=失败检查名） | 回落原文 | 删行 |
-| 节点成功+结构检查未过、换节点重试耗尽 | 任意 | `gate_failed`（reason=structure，error 记录 QA 明细） | 回落原文 | 删行 |
+| 节点成功+门禁全过（首次） | untranslated | `translated` | 新译文（删除全部版本行） | 删行 |
+| 节点成功+门禁全过（重译采纳） | needs_retranslate 等 | `translated`（采纳即清版本） | 新译文 | 删行 |
+| 节点成功+术语/QA 门禁未过（运行期结算，全节点遍历耗尽） | 任意 | `retranslated`（reason=gate，error=失败检查名） | 回落原文，版本行保留各候选 | 删行 |
+| 节点成功+结构检查未过、换节点重试耗尽 | 任意 | `retranslated`（reason=structure，error 记录 QA 明细） | 回落原文，版本行保留各候选 | 删行 |
 | 节点失败（全部节点/传输失败） | 任意 | `failed`（error=失败分类） | 保留旧 target（如有；不导出） | 删行 |
-| 保留原文自动判定命中（keep 术语、任一版本都不含保留词；首次翻译同样判定；门禁未过且节点成功时） | 任意 | `kept_original`（reason=keep_original） | 回落原文，版本行保留仅取消选中（无历史时留痕旧译文） | 删行 |
+| 保留原文自动判定命中（keep 术语、任一版本都不含保留词；首次翻译同样判定；门禁未过且节点成功时） | 任意 | `kept_original`（reason=keep_original） | 回落原文，删除全部版本行 | 删行 |
 | 译文等于原文且无可译形态（itranslatable 逃生门：小写占比 <0.45 / 词重复≥3 / 全标识符词元，30 号 §3） | 任意（节点成功时） | `kept_original`（reason=keep_original） | 原文 | 删行 |
-| 手动「不翻译/保持原文」 | 任意（no_translation 除外，幂等） | `kept_original`（reason=manual_keep） | 回落原文，版本行保留仅取消选中（无历史时留痕旧译文） | 删行 |
+| 手动「不翻译/保持原文」 | 任意（no_translation 除外，幂等） | `kept_original`（reason=manual_keep） | 回落原文，删除全部版本行 | 删行 |
 | 删除保留原文术语 | `kept_original`（reason=keep_original 且源文词边界命中该术语；manual_keep 不动） | `needs_retranslate`（reason=glossary） | **不变**（仍为原文） | 入队 pending |
-| 手动/批量/术语置重译标记 | translated/retranslated/failed/kept_original/gate_failed | `needs_retranslate`（reason=manual 或 glossary） | 不变 | 入队/置 pending，避开原 node_id |
+| 手动/批量/术语置重译标记 | translated/retranslated/failed/kept_original | `needs_retranslate`（reason=manual 或 glossary） | 不变 | 入队/置 pending，避开原 node_id |
 | 同上 | no_translation | **拒绝**（不变更，API 计 affected=0） | 不变 | 不入队 |
 | 同上 | untranslated | 不变（已待译） | NULL | 已 pending |
 | 取消重译标记（前端「置为已翻译」） | needs_retranslate | target 非空→`translated`；空→`untranslated`（reason 清空） | 不变 | 按结果：translated 删队列行；untranslated 留队列 |
-| 手动应用译文（apply-translation） | 任意（见上表外） | 文本==原文→`kept_original`（reason=manual_keep）；否则前置有历史版本/needs_retranslate→`retranslated`，否则 `translated`（channel=manual/节点 id） | 应用文本 | 删行 |
-| 选择历史版本（select version） | 任意 | 版本数≥2 或前置 needs_retranslate/retranslated→`retranslated`，否则 `translated` | 选中版本 target | 删行 |
+| 手动应用译文（apply-translation） | 任意（见上表外） | 文本==原文→`kept_original`（reason=manual_keep）；否则一律 `translated`（channel=manual/节点 id），删除全部版本行 | 应用文本 | 删行 |
+| 选择历史版本（select version） | 任意 | 一律 `translated`（删除全部版本行） | 选中版本 target | 删行 |
 | retry-failed | failed | `untranslated`（旧 target 先落版本行 selected=0，再清 target） | NULL | 入队 pending |
 | 结构失败但还有节点可换 | 任意 | 不变（留在 claimed 循环内换节点，不写 ledger 终态） | 不变 | 仍 claimed |
-| 运行复用命中（同 hash 已译兄弟，30 号 §5） | untranslated/needs_retranslate | 按门禁结算 translated/retranslated（channel=reused） | 兄弟译文+存版本行 | 删行 |
+| 运行复用命中（同 hash 已译兄弟，30 号 §5） | untranslated/needs_retranslate | 按门禁结算（通过→`translated` 并清版本行；未过→`retranslated` 待选择）（channel=reused） | 兄弟译文 | 删行 |
 
-注：全量校验（`POST /ledger/validate-all`）复检全部条目（手动录入译文/手动保留原文等最终状态除外），转移见 30 号 §4.3：已译类复检未过→`needs_retranslate`(term/qa/term+qa)（进入需重译清译文版本行，只留台账原文与译文）；`needs_retranslate` 复检通过→恢复已译，译文为空→`untranslated`；自动 kept 不再命中 keep 词→`needs_retranslate`(revalidate)；门禁未过/手动标记/待译存量重分类命中跳过→`no_translation`，其余门禁未过→`needs_retranslate`(revalidate)；无需翻译重判不命中→`untranslated` 并入队。
+注：全量校验（`POST /ledger/validate-all`）复检全部条目（手动录入译文/手动保留原文等最终状态除外），转移见 30 号 §4.3：已译类复检未过→`needs_retranslate`(term/qa/term+qa)（进入需重译清译文版本行，只留台账原文与译文）；`needs_retranslate` 复检通过→恢复已译，译文为空→`untranslated`；自动 kept 不再命中 keep 词→`needs_retranslate`(revalidate)；待选择/手动标记/待译存量重分类命中跳过→`no_translation`，其余待选择存量→`needs_retranslate`(revalidate) 入队重跑；无需翻译重判不命中→`untranslated` 并入队。
 
 ## 3. 详细：配套字段语义
 
 - **`channel` 纯溯源**（不表达状态）：`free`（节点翻译）/ `reused`（增量复用与运行复用）/ `imported`（导入带译文）/ `manual`（手动应用）/ 具体节点 id（手动应用选节点时）。禁止再写 `pending`、`no-translation`。
 - **`queue` 纯调度**：`status` 只用 `pending`/`claimed`；领取置 claimed，终态（成功/失败/不可译）**删除队列行**，结果一律记 `ledger.state`。崩溃恢复 `claimed -> pending`。
 - **`tasks.status` 任务级聚合缓存**：值域 `importing/pending/running/paused/done/failed/cancelled/pending_delete`，仅在导入完成、运行结束、暂停/取消、重试/重译标记、删除标记等边界由任务级动作置位；终态聚合改读 `ledger.state`（如 failed 数 = count(state='failed')）。禁止用它反推词条状态。
-- **`entry_versions.selected` 指针语义**：不变式为同一 (task,idx) 至多一行 selected=1（代码层 clear+select 两步维护）。选版本/自动采纳是状态事件：目标状态按 §2 表计算后写入 `ledger.state`，selected 本身不携带状态；前端「版本数 ≥2」只用于展示历史版本，不再推导状态。`glossary.retranslate` 是术语级脏标记，与词条状态无关。
+- **`entry_versions.selected` 指针语义**：采纳（自动过门禁/运行复用/手动应用/选版）统一删除该条目全部版本行，译文只存台账 target；待选择条目版本行 selected 恒 0（候选留痕）。前端「版本数 ≥2」只用于展示待选择候选，不再推导状态。`glossary.retranslate` 是术语级脏标记，与词条状态无关。
 
 ## 4. 详细：结算优先级（摘要）
 
-`resolveEntryState`（`src/infrastructure/storage/ledger.ts`）为纯函数，下游实现必须经它单次结算（每条目每次尝试只写一次 ledger），禁止散落 UPDATE 顺序竞争。优先级（先命中先定）：运输失败回队 → 保留原文自动判定 → 译文等于原文且无可译形态 → 结构耗尽 gate_failed/structure → 术语/QA 未过 gate_failed/gate（error=失败检查名）→ 成功采纳 → 节点失败 failed。判据细节见 30 号 §2–§3。
+`resolveEntryState`（`src/infrastructure/storage/ledger.ts`）为纯函数，下游实现必须经它单次结算（每条目每次尝试只写一次 ledger），禁止散落 UPDATE 顺序竞争。优先级（先命中先定）：运输失败回队 → 保留原文自动判定 → 译文等于原文且无可译形态 → 结构耗尽 retranslated/structure → 术语/QA 未过 retranslated/gate（error=失败检查名；全节点收集全部失败时为最后一个被评估候选的失败名）→ 成功采纳（清版本行）→ 节点失败 failed。判据细节见 30 号 §2–§3。
 
 ## 5. 详细：版本留痕规则
 
-- 仅采纳态（translated/retranslated）写版本行；与最新版本 target 相同不重复入册。
-- 重译采纳且此前无版本行但重译前保留旧译文（priorTarget）：先把旧译文插入为 v1（selected=0），再插入新版本——不得只剩新译文一版。判定「是否重译」以 priorState ∈ {needs_retranslate, retranslated} 为准，不只看版本行是否存在。
-- 保留原文（自动/手动）不删版本行：仅取消选中；无历史时留痕旧译文为未选中版本。
-- 手工 apply-translation 与自动结算同口径：无历史版本时旧译文先留痕（selected=0）。
-- 存量已重译但只有一版的条目不回溯补造。
+- 待选择留痕：每次尝试的候选译文（占位符/标签还原后文本）即入册 `entry_versions`（同文本去重、selected=0）；全节点串行遍历仍未过门禁时，各节点候选全部保留在 `retranslated` 条目上供人工挑选。
+- 采纳即清版本：任一候选通过门禁（自动节点/运行复用/手动应用/选版采纳）→ `translated`，删除该条目全部版本行，译文只存台账 target，不再保留历史版本。
+- 保留原文（自动/手动）：删除全部版本行，target 回落原文。
+- 存量历史版本行（`translated` 条目上旧口径留下的行）：不回溯批量删除，下次采纳/清版本路径触发时随统一口径清除。
 
 ## 6. 详细：操作面（谁触发什么转移）
 
@@ -115,7 +113,7 @@ stateDiagram-v2
 | 导入（普通/ZIP/增量） | 本地分流四路（复用继承/自带译文/跳过/待译）见 §2 前段 |
 | 翻译运行结算 | §4 优先级（`run-translation.ts` 与 `queue-service.ts` 两路径共用 `resolveEntryState`） |
 | 手动标记需重译/取消标记、保留原文 | §2 手动行（`ledger-routes.ts`/`repositories/ledger.ts`） |
-| 手动应用译文 | §2 apply-translation 行（无历史时先留痕旧译文） |
+| 手动应用译文 | §2 apply-translation 行（采纳即清版本行） |
 | 选择历史版本 | §2 select version 行 |
 | retry-failed / retranslate-marked | failed→untranslated 并入队；needs 行避开原 node 入队 |
 | 删除术语 | fixed：异步标记受影响词条需重译（30 号 §4.3）；keep：§2 删除联动行 |
@@ -127,7 +125,7 @@ stateDiagram-v2
 - **v1 时代**：ledger 以 `channel` 双载状态、`ok`/`retranslate`/`retranslated`/`retranslate_reason` 布尔组表达状态（旧列至今仍物理存在于存量库，为死列）；queue.status 的 done/failed 与之互为镜像必然漂移；前端另有第五套推导状态机。
 - **v2**：新增 `state`/`state_reason` 列与 `idx_ledger_task_state` 索引（结构迁移，不含数据回填）；代码全量切换单写 `state`（Round 6 落地）。
 - **一次性回填脚本**（不提交，已执行）：按旧列映射九条规则、附带清 error、处理 queue 行与重复 selected；验收口径为各规则命中计数与快照逐格核对（细节见 git 历史存档）。
-- **v3 状态拆分**（2026-12-13）：删除 `untranslatable` 值，拆为 `kept_original`（reason=keep_original）与 `gate_failed`（reason=gate/structure 等其余）；存量行由迁移 v3 按 `state_reason` 转换。两新态完成计数与导出行为与旧值一致。
+- **v3 状态拆分**（2026-12-13）：删除 `untranslatable` 值，拆为 `kept_original`（reason=keep_original）与 `gate_failed`（reason=gate/structure 等其余）；存量行由迁移 v3 按 `state_reason` 转换。两新态完成计数与导出行为与旧值一致（注：`gate_failed` 已于 2026-12-16 迁移 v6 退休，见 §8）。
 - **backfillLedgerState**（代码内回填函数）：对旧库按规则重算 state（含规则 2 数字串分流与 v3 拆分），幂等重跑只重算无译文行。
 - **未做二期项**见 [19-future-optimizations.md](../product/19-future-optimizations.md)（channel 改名 origin、DROP 死列 v3、entry_versions 按 source_hash 去重迁移）。
 
@@ -136,7 +134,8 @@ stateDiagram-v2
 - origin 改名：ledger.channel 全仓改名 origin（API 字段同步），迁移回填保留旧列名双兼容读取；生产库经一次性脚本备份后 RENAME COLUMN（分布核对不变）。
 - 版本去重：entry_versions 加 source_hash 列（insertEntryVersion 按台账行回填），一次性脚本回填存量并按 (task_id, idx, source_hash, target) 去重，待选择条目版本不参与去重；存量无重复行。
 - 删死列：DROP ok/retranslate/retranslated/retranslate_reason 四列（一次性脚本备份后执行）；新建库规格不含死列，旧库回填守卫自动跳过。
-- retranslated 待选择语义：重译门禁失败复用 retranslated 表示待选择（全部引擎版本入册、无选中版本、导出以源文、增量复用与全量校验不按已采纳处理）；存量已采纳 retranslated 行已迁 translated；过门禁重译与选版恒落 translated；首译门禁失败仍 gate_failed。重译管理筛选只含待选择+需重译；重译率改版本>=2 历史口径。
+- retranslated 待选择语义：门禁失败（首译/重译）统一 retranslated 表示待选择（全部引擎候选入册、无选中版本、导出以源文、增量复用与全量校验不按已采纳处理）；存量已采纳 retranslated 行已迁 translated；过门禁重译与选版恒落 translated 并清版本行。重译管理筛选只含待选择+需重译；重译率改版本>=2 历史口径。
+- gate_failed 退休与全节点收集（2026-12-16）：迁移 v6 将存量 gate_failed/retranslated 转 untranslated（清 target/state_reason/error、删版本行、补 queue pending、任务 done→pending）；运行期门禁失败先串行遍历未试节点收集候选，任一通过即采纳清版，全败待选择且 error 为最后一个被评估候选的失败名。手动应用/选版采纳同口径清版本。
 - 增量校验签名：ledger.validate_sig 存 sigOf(source,target)（含适用术语集摘要 termsDigest 与 RULES_VERSION），仅 translated 行参与；签名一致跳过文本规则与门禁、计数口径不变，术语集/原文/译文/规则版本任一变化即失效重检。
 - 版本对比：重译管理每版本「对比」双栏词元高亮（diffTokens）；版本号回滚经确认取消不做（选版删其他版本即采纳路径）。任务级耗时汇总日志未做，见 19 号清单。
 ## 附录：与旧文档的关系

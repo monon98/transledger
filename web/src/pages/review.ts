@@ -158,7 +158,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
         if (!res) { showToast('全量校验仍在后台运行，可稍后刷新查看结果', 'error'); }
         else {
           const br = (res && res.byReason) || {};
-          const validateDetail = '校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）；复核释放保留原文 ' + ((res && res.releasedKept) ?? 0) + ' 条、门禁未过 ' + ((res && res.releasedGate) ?? 0) + ' 条、无需翻译 ' + ((res && res.releasedNoTranslation) ?? 0) + ' 条' + ((res && res.releasedToNoTranslation) ? '、转无需翻译 ' + res.releasedToNoTranslation + ' 条' : '') + ((res && res.restoredNeeds) ? '、恢复已译 ' + res.restoredNeeds + ' 条' : '') + ((res && res.resetUntranslated) ? '、空译文降待译 ' + res.resetUntranslated + ' 条' : '') + ((res && res.byCheck && Object.keys(res.byCheck).length) ? '；失败检查项：' + Object.entries(res.byCheck).map(([k, n]) => k + ' ' + n).join('、') : '') + ((res && res.byDisposition && ((res.byDisposition.toNoTranslation || 0) + (res.byDisposition.toKeptOriginal || 0)) > 0) ? '；转无需翻译 ' + (res.byDisposition.toNoTranslation || 0) + ' 条、转保留原文 ' + (res.byDisposition.toKeptOriginal || 0) + ' 条' : '');
+          const validateDetail = '校验完成：共 ' + ((res && res.checked) ?? 0) + ' 条，通过 ' + ((res && res.passed) ?? 0) + '，置为需重译 ' + ((res && res.needsRetranslate) ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）；复核释放保留原文 ' + ((res && res.releasedKept) ?? 0) + ' 条、无需翻译 ' + ((res && res.releasedNoTranslation) ?? 0) + ' 条' + ((res && res.releasedToNoTranslation) ? '、转无需翻译 ' + res.releasedToNoTranslation + ' 条' : '') + ((res && res.restoredNeeds) ? '、恢复已译 ' + res.restoredNeeds + ' 条' : '') + ((res && res.resetUntranslated) ? '、空译文降待译 ' + res.resetUntranslated + ' 条' : '') + ((res && res.byCheck && Object.keys(res.byCheck).length) ? '；失败检查项：' + Object.entries(res.byCheck).map(([k, n]) => k + ' ' + n).join('、') : '') + ((res && res.byDisposition && ((res.byDisposition.toNoTranslation || 0) + (res.byDisposition.toKeptOriginal || 0)) > 0) ? '；转无需翻译 ' + (res.byDisposition.toNoTranslation || 0) + ' 条、转保留原文 ' + (res.byDisposition.toKeptOriginal || 0) + ' 条' : '');
           const validateSummaryEl = document.getElementById('reviewValidateSummary');
           if (validateSummaryEl) { validateSummaryEl.textContent = validateDetail + '（' + new Date().toLocaleString() + '）'; validateSummaryEl.style.display = ''; }
           showToast('校验完成，详情见下方汇总', 'ok');
@@ -233,7 +233,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
   pager('reviewPager', totalFiltered, pg, (p: number) => { state.pageState.review = p; ctx.loadReview(); }, pageSizeFor('review'), 'review');
   const summary = document.getElementById('reviewSummary')!;
   if (summary) {
-    const counts: Record<string, number> = { untranslated:0, translated:0, needs_retranslate:0, retranslated:0, no_translation:0, kept_original:0, gate_failed:0, failed:0 };
+    const counts: Record<string, number> = { untranslated:0, translated:0, needs_retranslate:0, retranslated:0, no_translation:0, kept_original:0, failed:0 };
     let totalAll = 0;
     if (serverCounts) {
       for (const [k, v] of Object.entries(serverCounts)) { if (k in counts) counts[k] = Number(v) || 0; totalAll += Number(v) || 0; }
@@ -242,7 +242,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       totalAll = summaryRows.length;
     }
     const parts = [
-      ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','待选择'],['kept_original','保留原文'],['gate_failed','门禁未过'],['failed','翻译失败']
+      ['no_translation','无需翻译'],['untranslated','未翻译'],['translated','翻译完成'],['needs_retranslate','需重译'],['retranslated','待选择'],['kept_original','保留原文'],['failed','翻译失败']
     ].map(([k,label]) => ({ k, label, n: counts[k] || 0 }));
     const shown = parts.filter(p => p.n > 0 || p.k === 'no_translation');
     summary.textContent = `共 ${totalAll} 条` + (shown.length ? ' · ' + shown.map(p => `${p.label} ${p.n}`).join(' · ') : '');

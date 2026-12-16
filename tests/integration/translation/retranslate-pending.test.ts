@@ -94,7 +94,7 @@ describe('retranslate pending-selection semantics', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('retranslation passing gates adopts as translated and auto-selects new version', async () => {
+  it('retranslation passing gates adopts as translated and clears all version rows', async () => {
     ctl.mode = 'good';
     const storage = createStorage(join(dir, 'good.db'));
     storages.push(storage);
@@ -105,10 +105,7 @@ describe('retranslate pending-selection semantics', () => {
     expect(row.state).toBe('translated');
     expect(String(row.target)).toContain('Dragon');
     const vers = storage.db.prepare('SELECT target,selected FROM entry_versions WHERE task_id=? AND idx=0 ORDER BY created_at').all('tpend-good') as any[];
-    expect(vers.length).toBeGreaterThanOrEqual(2);
-    const selected = vers.filter((v) => Number(v.selected) === 1);
-    expect(selected).toHaveLength(1);
-    expect(String(selected[0].target)).toContain('攻击');
+    expect(vers).toHaveLength(0);
   }, 30000);
 
   it('retranslation failing gates becomes pending selection with all engine versions kept unselected', async () => {
@@ -133,7 +130,7 @@ describe('pending selection select + export fallback', () => {
   let h: FakeTaskImportHarness;
   afterAll(() => h?.cleanup());
 
-  it('selecting a version settles translated, deletes other versions, leaves pending list', async () => {
+  it('selecting a version settles translated, clears all version rows, leaves pending list', async () => {
     h = createFakeTaskImportHarness();
     const db = h.storage.db as any;
     const id = `pend-sel-${Date.now()}`;
@@ -155,8 +152,7 @@ describe('pending selection select + export fallback', () => {
     expect(row.state).toBe('translated');
     expect(String(row.target)).toBe('攻击 Dragon 现在');
     const vers = db.prepare('SELECT id FROM entry_versions WHERE task_id=? AND idx=0').all(id) as any[];
-    expect(vers).toHaveLength(1);
-    expect(Number(vers[0].id)).toBe(Number(v2.id));
+    expect(vers).toHaveLength(0);
     const after = await getEntries({ params: { id }, query: {} }, fakeReply());
     expect(after.entries.map((e: any) => e.idx)).not.toContain(0);
   });

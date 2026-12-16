@@ -313,10 +313,10 @@ function ensureQueuePendingFromLedger(db: DatabaseSync, taskId: string, idx: num
 }
 
 export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason = 'manual'): number {
-  // 设计§3：仅 translated/retranslated/failed/kept_original/gate_failed 可置重译；
+  // 设计§3：仅 translated/retranslated/failed/kept_original 可置重译；
   // no_translation 确定性拒绝、untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）。
   // 译文为空者转 untranslated（无译文可留存）；进入需重译/未翻译后清版本行，只保留台账原文与译文，并确保入队。
-  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original','gate_failed')").run(stateReason, taskId, idx);
+  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original')").run(stateReason, taskId, idx);
   const n = Number(info?.changes ?? 0);
   if (n > 0) {
     deleteEntryVersions(db, taskId, idx);
@@ -329,7 +329,7 @@ export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: num
 export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason: string, error?: string): number {
   // 全量校验专用：translated/retranslated 未过门禁(术语/质量)时置 needs_retranslate 并记录原因；
   // 译文为空转 untranslated；进入需重译后清版本行并确保入队（译文仍在台账 target 列）。
-  // error 可选：传入失败检查项名（逗号拼接）时一并写入 error 列，与翻译运行 gate_failed 写 gateFailNames 同口径；
+  // error 可选：传入失败检查项名（逗号拼接）时一并写入 error 列，与翻译运行待选择结算写 gateFailNames 同口径；
   // 不传则保持现行行为（error 列不动）。
   const info = error !== undefined
     ? cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END, error=? WHERE task_id=? AND idx=? AND state IN ('translated','retranslated')").run(stateReason, error, taskId, idx)

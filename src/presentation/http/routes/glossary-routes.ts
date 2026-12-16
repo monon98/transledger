@@ -50,7 +50,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   const normKind = (k: unknown): 'keep' | 'fixed' => (k === 'fixed' ? 'fixed' : 'keep');
   /**
    * 术语变更联动重置：源文命中该术语的已结算词条（translated/retranslated/kept_original/
-   * gate_failed/failed，由 markLedgerRetranslate 状态门禁把关）置 needs_retranslate(reason=glossary)
+   * failed，由 markLedgerRetranslate 状态门禁把关）置 needs_retranslate(reason=glossary)
    * 并入队，译文保留在台账 target。手动条目（origin=manual / manual_keep）豁免；
    * 全局范围时仍保有同名任务级术语行的任务跳过（由任务级术语管辖）。
    * matchKinds：命中判定口径——keep 词边界、fixed 子串；类型切换时两口径都跑。

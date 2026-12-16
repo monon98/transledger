@@ -1,7 +1,7 @@
 /**
  * 保留原文判定细口径集成测试（占位符失败条目处理）：
  * - 仅 keep 占位符丢失、fixed 完整 → 仍可判 kept_original；
- * - fixed 占位符丢失（候选含 keep 词）→ 不进保留，首译 gate_failed；
+ * - fixed 占位符丢失（候选含 keep 词）→ 不进保留，首译全节点失败落待选择（retranslated）；
  * - keep 与 fixed 同时丢失 → fixed 失败拦截细口径放行，重译条目落待选择（retranslated），不被吞进保留。
  *
  * token 编号前提：applyTermPlaceholders 按术语长度降序编号——Zephyr Blade(12) 为 ⟦T0⟧(fixed)、Dragon(6) 为 ⟦T1⟧(keep)。
@@ -113,9 +113,9 @@ describe('keep-original placeholder fine caliber', () => {
     expect(String(row.target)).toBe(SOURCE);
   }, 30000);
 
-  it('fixed 丢失（候选含 keep 词）→ 不进保留，首译 gate_failed', async () => {
+  it('fixed 丢失（候选含 keep 词）→ 不进保留，首译全节点失败落待选择', async () => {
     const row = await runCase('kph-fixed', 'drop-fixed', { state: 'untranslated', target: null });
-    expect(row.state).toBe('gate_failed');
+    expect(row.state).toBe('retranslated');
     expect(String(row.target)).toBe(SOURCE);
     expect(String(row.error ?? '')).toContain('term-placeholder');
   }, 30000);

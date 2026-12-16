@@ -1,8 +1,8 @@
 /**
- * t13 F1 接线集成测试：结构耗尽必须经 runTask 生产路径可达 gate_failed/structure。
+ * t13 F1 接线集成测试：结构耗尽必须经 runTask 生产路径可达 retranslated/structure。
  * 假 google-free 适配器：批文本按 \n####\n 切分后每段回「译文」（丢弃 {0} 占位符），
  * 结构检查恒失败；DB 只启用 google-free 一个节点，换节点无可用节点后循环耗尽，
- * 断言两条 ledger 落 state='gate_failed' / state_reason='structure' / target=source。
+ * 断言两条 ledger 落 state='retranslated' / state_reason='structure' / target=source。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -39,7 +39,7 @@ describe('runTask structure exhaustion wiring (t13 F1)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('batch structure failures exhaust nodes then settle gate_failed/structure', async () => {
+  it('batch structure failures exhaust nodes then settle retranslated/structure', async () => {
     storage = createStorage(join(dir, 'test.db'));
     const db = storage.db;
 
@@ -91,7 +91,7 @@ describe('runTask structure exhaustion wiring (t13 F1)', () => {
     const rows = db.prepare('SELECT idx, source, target, state, state_reason FROM ledger WHERE task_id=? ORDER BY idx').all(TASK_ID) as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(2);
     for (const row of rows) {
-      expect(row.state, `idx=${String(row.idx)}`).toBe('gate_failed');
+      expect(row.state, `idx=${String(row.idx)}`).toBe('retranslated');
       expect(row.state_reason, `idx=${String(row.idx)}`).toBe('structure');
       expect(row.target).toBe(row.source);
     }

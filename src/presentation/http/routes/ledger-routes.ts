@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent, listLedgerPage, countLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
-import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx } from '../../../infrastructure/storage/repositories/versions.js';
+import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
@@ -91,7 +91,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
   const validateJobs = new Map<string, ValidateJob>();
   let runningValidateJob: ValidateJob | null = null;
   const pruneValidateJobs = (): void => { const finished = [...validateJobs.values()].filter((j) => j.status !== 'running').sort((a, b) => a.startedAt - b.startedAt); while (finished.length > 20) { const j = finished.shift(); if (j) validateJobs.delete(j.id); } };
-  const validateSummaryPayload = (s: Awaited<ReturnType<typeof validateAllEntries>>): Record<string, unknown> => ({ ok: true, taskId: s.taskId, total: s.total, checked: s.checked, passed: s.passed, needsRetranslate: s.needsRetranslate, byReason: s.byReason, byCheck: s.byCheck, byDisposition: s.byDisposition, releasedKept: s.releasedKept, releasedGate: s.releasedGate, releasedNoTranslation: s.releasedNoTranslation, releasedToNoTranslation: s.releasedToNoTranslation, restoredNeeds: s.restoredNeeds, resetUntranslated: s.resetUntranslated, skipped: s.skipped });
+  const validateSummaryPayload = (s: Awaited<ReturnType<typeof validateAllEntries>>): Record<string, unknown> => ({ ok: true, taskId: s.taskId, total: s.total, checked: s.checked, passed: s.passed, needsRetranslate: s.needsRetranslate, byReason: s.byReason, byCheck: s.byCheck, byDisposition: s.byDisposition, releasedKept: s.releasedKept, releasedNoTranslation: s.releasedNoTranslation, releasedToNoTranslation: s.releasedToNoTranslation, restoredNeeds: s.restoredNeeds, resetUntranslated: s.resetUntranslated, skipped: s.skipped });
   const runValidateJob = (job: ValidateJob): void => {
     void (async () => {
       try {
@@ -252,33 +252,18 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
       if (!row) return { error: 'entry not found' };
       if (!text.trim()) return { error: 'text required' };
       const isOriginal = text === String(row.source ?? '');
-      // 判断是否为重译（有历史版本或前置 state 为 needs_retranslate/retranslated）
-      const priorRow = getLedgerState(storage.db, taskId, Number(idx));
-      const priorState = priorRow?.state != null ? String(priorRow.state) : '';
-      const isRetranslation = priorState === 'needs_retranslate' || priorState === 'retranslated';
-      const hasHistory = hasEntryVersions(storage.db, taskId, Number(idx));
-      const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
-      const priorIsRealTranslation = !!priorTarget && priorTarget !== text && priorTarget !== String(row.source ?? '');
 
       if (isOriginal) {
         applyLedgerTranslation(storage.db, taskId, Number(idx), String(row.source ?? ''), nodeId ?? 'manual', 'kept_original', 'manual_keep');
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
-        // 版本留痕：保留历史版本仅取消选中；无版本行但有真实旧译文时先留痕为未选中版本（不再删版本行）
-        try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
-        if (!hasHistory && priorIsRealTranslation) {
-          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
-        }
+        // 统一口径：采纳即清除全部版本记录（保留原文译文=源文已落 ledger）
+        try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch {}
       } else {
-        applyLedgerTranslation(storage.db, taskId, Number(idx), text, nodeId ?? 'manual', (isRetranslation || hasHistory) ? 'retranslated' : 'translated', null);
+        // 手动应用/选用即采纳（方案A 收敛）：一律落 translated，不再因前置需重译/待选择或有历史版本落 retranslated（待选择语义仅归自动重译门禁失败路径）
+        applyLedgerTranslation(storage.db, taskId, Number(idx), text, nodeId ?? 'manual', 'translated', null);
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch {}
-        // 保留历史版本：仅取消旧选中，新版本插入时 selected=1
-        try { clearSelectedByIdx(storage.db, taskId, Number(idx)); } catch {}
-        // 无版本行但手工改译前已有真实旧译文：先把旧译文留痕为未选中历史版本，版本列表才能看到改译前后两版
-        if (!hasHistory && priorIsRealTranslation) {
-          try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin ? String(priorRow.origin) : 'manual', selected: 0, createdAt: Date.now() - 1000 }); } catch {}
-        }
-        // 写入新版本
-        try { insertEntryVersion(storage.db, { taskId, idx: Number(idx), target: text, nodeId: nodeId ?? 'manual', selected: 1, createdAt: Date.now() }); } catch {}
+        // 统一口径：采纳即清除全部版本记录（本次译文已落 ledger，版本行只为待选择候选存在）
+        try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch {}
       }
       return { ok: true };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }

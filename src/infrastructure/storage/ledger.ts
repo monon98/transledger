@@ -46,13 +46,11 @@ export function appendLedger(db: DatabaseSync, e: LedgerEntry): void {
  * @returns { state, stateReason }
  */
 /**
- * 延迟决策记录（t8c/g）：结构失败先在批内换节点重试（全部节点耗尽才
- * gate_failed/structure），不首败即终态——不同节点结构保真度差异大；
- * 混合批中单条结构失败（同节点其余条目通过）不为它重译整批，按 t8d 门禁
- * 失败直接 gate_failed/gate，靠手动重译（mark needs_retranslate 且避开
- * 上次节点）恢复。entry_versions 无 source_hash 列，按
- * (task,idx,source_hash) 的版本级去重需 v3 迁移，暂缓——现行采纳时只保留
- * 最新版本（run-translation 采纳逻辑）兜底，译文与最新版本相同则不重复入册。
+ * 延迟决策记录（t8c/g）：结构失败先在批内换节点重试（全部节点耗尽才落
+ * 待选择/structure），不首败即终态——不同节点结构保真度差异大；混合批中
+ * 单条结构失败（同节点其余条目通过）不为它重译整批，按 t8d 门禁失败直接进
+ * 待选择/gate，由 run-translation 失败收集阶段串行遍历剩余节点补译（任一
+ * 通过即采纳并清除版本记录，全败保留全部版本供用户选择）。
  */
 export function resolveEntryState(
   prior: EntryState | undefined,
@@ -76,7 +74,7 @@ export function resolveEntryState(
 ): { state: EntryState; stateReason?: string; requeue?: boolean } {
   const priorState = prior ?? 'untranslated';
 
-  // 0. 批量运输/节点错误：不写 failed/gate_failed，整条回队列等待换节点/代理重试
+  // 0. 批量运输/节点错误：不写 failed/待选择，整条回队列等待换节点/代理重试
   if (outcome.transportFailed) {
     return { state: priorState, requeue: true };
   }
@@ -86,28 +84,28 @@ export function resolveEntryState(
     return { state: 'kept_original', stateReason: 'keep_original' };
   }
 
-  // 1.5 译文等于原文且无可译形态：译者原样返回是正确行为，结算保留原文（避免重试耗尽落 gate_failed）
+  // 1.5 译文等于原文且无可译形态：译者原样返回是正确行为，结算保留原文（避免重试耗尽落待选择）
   if (outcome.ok && outcome.identicalUntranslatable) {
     return { state: 'kept_original', stateReason: 'keep_original' };
   }
 
-  // 1.6 无译文门禁失败：没有可保留的译文时回未翻译（由队列重新领取），不进需重译/门禁未过终态
+  // 1.6 无译文门禁失败：没有可保留的译文时回未翻译（由队列重新领取），不进需重译/待选择终态
   if (outcome.ok && outcome.targetEmpty && (outcome.qaStructureFailed || outcome.qaSemanticFailed || !outcome.termGateOk)) {
     return { state: 'untranslated' };
   }
 
   // 2. 结构检查未过且全部节点耗尽（批内已逐节点重试过）
   if (outcome.ok && outcome.qaStructureFailed && outcome.qaStructureExhausted) {
-    return { state: 'gate_failed', stateReason: 'structure' };
+    return { state: 'retranslated', stateReason: 'structure' };
   }
 
   // 3. 节点 ok 但术语/QA 门禁未过（含空译文必失败、混合批中单条结构失败）：
-  //    结算 gate_failed（target=源文由调用方写入），支持手动重译恢复
+  //    结算待选择（target=源文由调用方写入，候选版本保留待选），收集阶段再串行遍历剩余节点
   if (outcome.ok && (!outcome.termGateOk || outcome.qaSemanticFailed || outcome.qaStructureFailed)) {
-    return { state: 'gate_failed', stateReason: 'gate' };
+    return { state: 'retranslated', stateReason: 'gate' };
   }
 
-  // 4. 成功且可采纳：重译采纳同样落 translated；retranslated 改作「待选择」语义（重译未过门禁，由调用方改判）
+  // 4. 成功且可采纳：重译采纳同样落 translated（版本记录由调用方统一清除）
   if (outcome.ok) {
     return { state: 'translated' };
   }
@@ -135,4 +133,3 @@ export function getLedger(db: DatabaseSync, taskId: string, idx: number): Ledger
     target: row.target ?? undefined, origin: row.origin ?? undefined, nodeId: row.node_id ?? undefined, attempts: row.attempts,
     error: row.error ?? undefined, durationMs: row.duration_ms ?? undefined, state: row.state, stateReason: row.state_reason ?? undefined };
 }
-

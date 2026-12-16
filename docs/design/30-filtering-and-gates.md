@@ -25,7 +25,7 @@ flowchart TD
     I -- 未过 --> K{特殊逃生门<br/>见 §3}
     K -- 保留原文判定命中 --> L[kept_original]
     K -- 译文==原文且无可译形态 --> L
-    K -- 否 --> M[首译 gate_failed /<br/>重译 retranslated 待选择<br/>error=失败检查名]
+    K -- 否 --> M[全节点遍历仍未过<br/>retranslated 待选择<br/>error=失败检查名]
     J --> N[导出按导入形状回填]
     L --> N
     C4 --> N
@@ -41,7 +41,7 @@ flowchart TD
 | 保留原文链路 | 何时保留原文、删术语后怎么办？ | keep 判定 / 删除联动 / 全量校验释放 | §4 |
 | 全量校验 | 存量误判怎么纠正？ | `POST /ledger/validate-all` | §4.3 |
 
-关键计数口径：进度分母为总词条；`no_translation`/`kept_original`/`gate_failed` 的 target 都是原文，导出时带出原文，但恢复路径不同（见 34 号 §1）。
+关键计数口径：进度分母为总词条；`no_translation`/`kept_original`/`retranslated`（待选择）的 target 都是原文，导出时带出原文，但恢复路径不同（见 34 号 §1）。
 
 ## 1. 详细：导入跳过规则
 
@@ -114,20 +114,20 @@ stateDiagram-v2
     [*] --> untranslated
     untranslated --> translated: 门禁全过（首次）
     translated --> needs_retranslate: 标记/门禁未过/术语删除联动
-    needs_retranslate --> retranslated: 重译采纳
+    needs_retranslate --> retranslated: 重译全节点遍历仍未过门禁（待选择）
     needs_retranslate --> kept_original: 保留原文判定/无可译形态
-    untranslated --> gate_failed: 门禁未过且重试耗尽
-    gate_failed --> needs_retranslate: 全量校验释放/手动置重译
+    untranslated --> retranslated: 门禁未过且全节点遍历耗尽（待选择）
+    retranslated --> needs_retranslate: 手动置需重译
     untranslated --> no_translation: 导入跳过分类/全量校验重分类
     no_translation --> untranslated: 全量校验重判不再命中
     needs_retranslate --> no_translation: 全量校验重分类命中跳过
-    gate_failed --> no_translation: 全量校验重分类命中跳过
-    translated --> gate_failed: 全量校验复检未过
+    retranslated --> no_translation: 全量校验重分类命中跳过
+    retranslated --> translated: 选择版本采纳
 ```
 
-结算优先级（同条目一次尝试多信号并存时）：运输失败回队 > 保留原文自动判定 > 译文等于原文且无可译形态（`isUntranslatableShape`：小写占比 <0.45 / 词重复 ≥3 / 全标识符词元）→ `kept_original` > 结构耗尽 `gate_failed/structure` > 术语/QA 未过 `gate_failed/gate`（error 记录失败检查名）> 成功采纳 > 节点失败 `failed`。
+结算优先级（同条目一次尝试多信号并存时）：运输失败回队 > 保留原文自动判定 > 译文等于原文且无可译形态（`isUntranslatableShape`：小写占比 <0.45 / 词重复 ≥3 / 全标识符词元）→ `kept_original` > 结构耗尽 `retranslated/structure` > 术语/QA 未过 `retranslated/gate`（error 记录失败检查名；全节点收集全部失败时为最后一个被评估候选的失败名）> 成功采纳（清版本行）> 节点失败 `failed`。
 
-版本留痕：仅采纳态写新版本行且与最新版不同才入册；保留原文只取消选中不删行，无历史时旧译文先留痕为未选中版本。
+版本留痕：每次尝试的候选译文即入册（同文本去重、selected=0），全节点遍历仍未过门禁时保留在待选择条目上供挑选；任一采纳（过门禁/手动应用/选版）删除全部版本行；保留原文同样清全部版本行。
 
 ## 4. 详细：保留原文链路
 
@@ -142,7 +142,7 @@ stateDiagram-v2
 ### 4.3 删除联动与全量校验释放
 
 - **删 keep 术语**（`DELETE /glossary/:term`）：因该术语被自动保留的词条（`keep_original` 且源文命中该词）重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级 keep 术语的任务除外。
-- **全量校验**（`POST /ledger/validate-all`）：除手动调整到最终状态的条目（手动录入译文 / 手动保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`gate_failed`、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；gate_failed 其余统一释放重译；`no_translation` 重判不命中 → 转待译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复已译并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后恢复版本留痕。计数分开返回（`releasedKept/releasedGate/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`）。
+- **全量校验**（`POST /ledger/validate-all`）：除手动调整到最终状态的条目（手动录入译文 / 手动保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；待选择其余存量统一置需重译（`revalidate`）入队重跑；`no_translation` 重判不命中 → 转待译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复已译并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回（`releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`）。
 
 ## 5. 详细：复用（增量 + 运行）
 

@@ -69,7 +69,7 @@ flowchart TD
 改造前全量校验的分组有三处结构性缺口：
 
 1. **返回分组只有三维**：术语未过记 `term`、质量未过记 `qa`、两者都未过记 `term+qa`，前端提示按此显示。不按失败检查项分组，落库也不写失败检查项名（1804 条的 `error` 全为 NULL，事后无法按检查项复盘）。另注：本任务 `term=0` 是结构性结果——274 条术语全部是候选术语，门禁只查保留 / 固定术语，候选不参与，所以该维天然恒为 0。
-2. **重分类分支不覆盖 `translated` 来态**：改造前有三条「转无需翻译」释放分支，只覆盖 `gate_failed`、`needs_retranslate(manual)`、`untranslated` 三种来态；自带译文导入的行来态全是 `translated`，只能走通用复检被整批判需重译。同一段文本，导入时无译文会判无需翻译、翻译运行产出相同译文会判保留原文、导入后全量校验却判需重译——这就是「分组不对」的具体形态。
+2. **重分类分支不覆盖 `translated` 来态**：改造前有三条「转无需翻译」释放分支，只覆盖门禁未过行（当时为 `gate_failed`，2026-12-16 退休并入待选择）、`needs_retranslate(manual)`、`untranslated` 三种来态；自带译文导入的行来态全是 `translated`，只能走通用复检被整批判需重译。同一段文本，导入时无译文会判无需翻译、翻译运行产出相同译文会判保留原文、导入后全量校验却判需重译——这就是「分组不对」的具体形态。
 3. **规则不全**：有译文行只跑术语门禁 + 结构 + 语义，缺文本分流分类（R1）与无可译形态判定（R2），见 §5 对照表。
 
 ### 4.3 改造前样例中 1804 条的实际构成（真实质量函数复检）
@@ -108,7 +108,7 @@ flowchart TD
 |---|---|---|---|
 | 人工豁免（渠道 `manual` 或原因 `manual_keep`） | `validate-all.ts:123` | 跳过，不复核 | `skipped` |
 | `kept_original`（自动） | `:126` 起 | 源文不再命中保留术语且同文不命中 R2 → 置需重译（`revalidate`）；仍命中任一则保持保留 | `releasedKept` / `skipped` |
-| `gate_failed` | 释放二 | 命中 R1 → 转无需翻译并删队列行；否则置需重译 | `releasedToNoTranslation` / `releasedGate` |
+| `retranslated`（待选择） | 释放二 | 命中 R1 → 转无需翻译并删队列行；否则置需重译 | `releasedToNoTranslation` |
 | `no_translation` | 释放三 | 重判不命中 R1 → 清译文转待译并入队；仍命中则保持 | `releasedNoTranslation` / `skipped` |
 | `needs_retranslate` 且原因为 `manual` | 释放四 | 命中 R1 → 转无需翻译；否则跳过（不复检） | `releasedToNoTranslation` / `skipped` |
 | `untranslated` | 释放五 | 命中 R1 → 转无需翻译；否则保持待译 | 计 `checked`、`releasedToNoTranslation` |
@@ -124,7 +124,7 @@ flowchart TD
 | 2 | 译文为空 | 未译（现行置态兼容，仍计入质量维） | `byCheck` 记空译文 / 已译项 |
 | 3 | R1 文本分流命中 | 无需翻译（原因为 skipReason 值，如 `code`），译文归一为源文、删队列行 | `byDisposition.toNoTranslation` |
 | 4 | R2 同文无可译形态（且非保留 / 固定全覆盖） | 保留原文（`keep_original`），删队列行 | `byDisposition.toKeptOriginal` |
-| 5 | R3+R4+R5 全跑 | 全过保持；未过 → 需重译，`state_reason` 维持三维，**失败检查项名同时写入 `error` 列**（逗号拼接，术语门禁失败统一记 `term-gate` 置首位；翻译运行结算 `gate_failed` 行与全量校验需重译行同口径） | `byReason` 三维（兼容）+ `byCheck` 按检查项计数（可重叠） |
+| 5 | R3+R4+R5 全跑 | 全过保持；未过 → 需重译，`state_reason` 维持三维，**失败检查项名同时写入 `error` 列**（逗号拼接，术语门禁失败统一记 `term-gate` 置首位；翻译运行结算待选择行与全量校验需重译行同口径） | `byReason` 三维（兼容）+ `byCheck` 按检查项计数（可重叠） |
 
 分组三层口径分工明确：`state` 给任务页看大类，`state_reason` 给按原因筛选看三维，`error` 列 + `byCheck` 给失败检查项复盘；`byDisposition` 单独披露 R1/R2 分流条数。改 `state_reason` 为检查项名会破坏既有按原因分组 / 筛选的消费方，故不采用（决策 D7）。
 

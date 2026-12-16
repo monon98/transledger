@@ -1,7 +1,7 @@
 /**
  * 术语占位符运行路径集成测试：
  * - 节点原样返回 ⟦T{n}⟧ → 还原 keep 原文 / fixed 译文后结算成功；
- * - 节点剥掉 ⟦⟧ 只剩裸 T{n}（gin 探针中的典型失败形态）→ 严格计数判负，换节点耗尽后 gate_failed。
+ * - 节点剥掉 ⟦⟧ 只剩裸 T{n}（gin 探针中的典型失败形态）→ 严格计数判负，换节点耗尽后 retranslated。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -104,7 +104,7 @@ describe('term placeholder run path', () => {
     expect(row.source).toBe(source);
   }, 30000);
 
-  it('node stripping brackets (bare Tn) fails strict count and settles gate_failed', async () => {
+  it('node stripping brackets (bare Tn) fails strict count and settles retranslated', async () => {
     ctl.mode = 'strip';
     const storage = createStorage(join(dir, 'strip.db'));
     storages.push(storage);
@@ -113,7 +113,7 @@ describe('term placeholder run path', () => {
     await svc.runTask('tph-strip');
     await vi.waitFor(() => { expect(runningTasks.has('tph-strip')).toBe(false); }, { timeout: 20000, interval: 50 });
     const row = storage.db.prepare('SELECT source,target,state,state_reason,error FROM ledger WHERE task_id=? AND idx=0').get('tph-strip') as any;
-    expect(row.state).toBe('gate_failed');
+    expect(row.state).toBe('retranslated');
     expect(String(row.target)).toBe(source);
   }, 30000);
 });

@@ -4,7 +4,7 @@ import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
 import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
-import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, selectEntryVersionById, deleteOtherEntryVersions, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
+import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { upsertArtifact, getArtifactByTaskAndFileName } from '../../../infrastructure/storage/repositories/artifacts.js';
@@ -76,7 +76,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const map: Record<string, string> = {};
       for (const r of rows) {
         if (!r.source || !r.target || r.state === 'untranslated' || r.state === 'failed') continue;
-        // no_translation、kept_original、gate_failed 也导出（target=原文）
+        // no_translation、kept_original、retranslated（待选择）也导出（target=原文）
         map[String(r.source)] = String(r.target);
       }
       return map;
@@ -443,7 +443,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return { entries };
     });
 
-    // 选择某个版本：替换当前译文、删除其他版本、去掉需重译标识
+    // 选择某个版本：替换当前译文、清除全部版本记录、去掉需重译标识
     app.post('/tasks/:id/versions/:versionId/select', { schema: { params: { type: 'object', required: ['id', 'versionId'], properties: { id: { type: 'string' }, versionId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string; versionId: string } }>) => {
       const { id, versionId } = req.params;
       const v = getEntryVersionById(storage.db, Number(versionId), id);
@@ -452,11 +452,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const newState = 'translated';
       applySelectedVersionToLedger(storage.db, id, v.idx, v.target != null ? String(v.target) : null, newState as typeof ENTRY_STATES[number]);
       try { deleteQueueEntry(storage.db, id, v.idx); } catch {}
-      // 清除同 idx 其他版本的 selected，设置当前为 selected
-      clearSelectedByIdx(storage.db, id, v.idx);
-      selectEntryVersionById(storage.db, Number(versionId));
-      // 删除另一个版本翻译（非选中的历史版本）
-      deleteOtherEntryVersions(storage.db, id, v.idx, Number(versionId));
+      // 统一口径：采纳即清除全部版本记录（所选译文已落 ledger，版本行只为待选择候选存在）
+      deleteEntryVersionsByIdx(storage.db, id, v.idx);
       return { ok: true };
     });
 
