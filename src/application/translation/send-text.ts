@@ -54,7 +54,7 @@ export function restoreTags(text: string, tags: readonly string[]): string {
  * 严格计数失败后换节点重试）：发送前把命中术语替换为独立编号的 ⟦T{n}⟧，收方还原为
  * keep 术语原文 / fixed 固定译文。与 protectTags 的 ⟦n⟧ 命名空间隔离（T 前缀）。
  */
-export interface TermPlaceholder { token: string; restore: string; }
+export interface TermPlaceholder { token: string; restore: string; kind?: 'keep' | 'fixed'; }
 
 /** 占位符 token 形态（不带 g：供单次 test 用；计数一律走 matchAll 克隆）。 */
 const TERM_TOKEN_RE = /\u27E6T\d+\u27E7/;
@@ -99,7 +99,7 @@ export function applyTermPlaceholders(
         const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(t.term)}(?![A-Za-z0-9_])`, 'g');
         segments[si] = seg.replace(re, () => {
           const token = termPlaceholderToken(nextId++);
-          placeholders.push({ token, restore });
+          placeholders.push({ token, restore, kind: t.kind });
           return token;
         });
       } else {
@@ -108,7 +108,7 @@ export function applyTermPlaceholders(
           let rebuilt = parts[0] ?? '';
           for (let pi = 1; pi < parts.length; pi++) {
             const token = termPlaceholderToken(nextId++);
-            placeholders.push({ token, restore });
+            placeholders.push({ token, restore, kind: t.kind });
             rebuilt += token + (parts[pi] ?? '');
           }
           segments[si] = rebuilt;
@@ -137,6 +137,21 @@ export function termPlaceholdersOk(text: string, placeholders: readonly TermPlac
   for (const p of placeholders) {
     expected.add(p.token);
     if (counts.get(p.token) !== 1) return false;
+  }
+  for (const token of counts.keys()) if (!expected.has(token)) return false;
+  return true;
+}
+
+/**
+ * fixed 占位符完整性（保留原文细口径）：每个 fixed token 恰出现一次且无计划外游离 token；
+ * keep token 缺失/重复不判负——仅 keep 失败时结算可继续走保留原文判定，fixed 失败不放行。
+ * kind 缺失的老占位符按非 fixed 对待（生产路径均经 applyTermPlaceholders 带 kind 创建）。
+ */
+export function termPlaceholdersFixedIntact(text: string, placeholders: readonly TermPlaceholder[]): boolean {
+  const counts = countTermPlaceholders(text);
+  const expected = new Set(placeholders.map(p => p.token));
+  for (const p of placeholders) {
+    if (p.kind === 'fixed' && counts.get(p.token) !== 1) return false;
   }
   for (const token of counts.keys()) if (!expected.has(token)) return false;
   return true;

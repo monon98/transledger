@@ -3,6 +3,7 @@ import {
   applyTermPlaceholders,
   restoreTermPlaceholders,
   termPlaceholdersOk,
+  termPlaceholdersFixedIntact,
   hasTermPlaceholders,
   termPlaceholderToken,
 } from '../../../src/application/translation/send-text.js';
@@ -22,7 +23,7 @@ describe('applyTermPlaceholders', () => {
       { term: 'Dragon', kind: 'keep', translation: '' },
     ]);
     expect(r.placeholders).toHaveLength(1);
-    expect(r.placeholders[0]).toEqual({ token: '⟦T0⟧', restore: 'Dragon' });
+    expect(r.placeholders[0]).toEqual({ token: '⟦T0⟧', restore: 'Dragon', kind: 'keep' });
     expect(r.text).toBe('Attack ⟦T0⟧ inside DragonDen now');
   });
 
@@ -30,7 +31,7 @@ describe('applyTermPlaceholders', () => {
     const r = applyTermPlaceholders('炎龙出现了，众人都退开', [
       { term: '炎龙', kind: 'keep', translation: '' },
     ]);
-    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: '炎龙' }]);
+    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: '炎龙', kind: 'keep' }]);
     expect(r.text).toContain('⟦T0⟧出现了');
   });
 
@@ -38,7 +39,7 @@ describe('applyTermPlaceholders', () => {
     const r = applyTermPlaceholders('The Zephyr Blade gleams', [
       { term: 'Zephyr Blade', kind: 'fixed', translation: '泽菲尔之刃' },
     ]);
-    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: '泽菲尔之刃' }]);
+    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: '泽菲尔之刃', kind: 'fixed' }]);
     expect(r.text).toBe('The ⟦T0⟧ gleams');
   });
 
@@ -47,7 +48,7 @@ describe('applyTermPlaceholders', () => {
       { term: 'Blade', kind: 'fixed', translation: '之刃' },
       { term: 'Zephyr Blade', kind: 'fixed', translation: '泽菲尔之刃' },
     ]);
-    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: '泽菲尔之刃' }]);
+    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: '泽菲尔之刃', kind: 'fixed' }]);
   });
 
   it('each occurrence gets an independent number', () => {
@@ -70,7 +71,7 @@ describe('applyTermPlaceholders', () => {
       { term: 'Dragon', kind: 'keep', translation: '' },
       { term: 'dragon', kind: 'fixed', translation: '龙' },
     ]);
-    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: 'Dragon' }]);
+    expect(r.placeholders).toEqual([{ token: '⟦T0⟧', restore: 'Dragon', kind: 'keep' }]);
   });
 
   it('fixed with empty translation is skipped', () => {
@@ -125,5 +126,32 @@ describe('termPlaceholdersOk / restoreTermPlaceholders', () => {
   it('empty expectation always passes', () => {
     expect(termPlaceholdersOk('anything ⟦T5⟧', [])).toBe(true);
     expect(restoreTermPlaceholders('unchanged', [])).toEqual({ text: 'unchanged', ok: true });
+  });
+});
+
+describe('termPlaceholdersFixedIntact', () => {
+  const ph = [
+    { token: '⟦T0⟧', restore: '泽菲尔之刃', kind: 'fixed' as const },
+    { token: '⟦T1⟧', restore: 'Dragon', kind: 'keep' as const },
+  ];
+
+  it('keep token missing but fixed intact passes', () => {
+    expect(termPlaceholdersFixedIntact('攻击 ⟦T0⟧ 现在', ph)).toBe(true);
+  });
+
+  it('fixed token missing fails', () => {
+    expect(termPlaceholdersFixedIntact('攻击 Dragon 现在', ph)).toBe(false);
+  });
+
+  it('fixed token duplicated fails', () => {
+    expect(termPlaceholdersFixedIntact('⟦T0⟧ ⟦T0⟧ ⟦T1⟧', ph)).toBe(false);
+  });
+
+  it('stray unplanned token fails', () => {
+    expect(termPlaceholdersFixedIntact('⟦T0⟧ ⟦T1⟧ ⟦T9⟧', ph)).toBe(false);
+  });
+
+  it('keep token duplicated does not fail', () => {
+    expect(termPlaceholdersFixedIntact('⟦T0⟧ ⟦T1⟧ ⟦T1⟧', ph)).toBe(true);
   });
 });

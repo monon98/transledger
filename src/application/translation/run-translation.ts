@@ -39,7 +39,7 @@ import { iterateLedgerExportRowsSorted } from '../../infrastructure/storage/repo
 import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
-import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, termPlaceholdersOk, restoreTermPlaceholders, type TermPlaceholder } from './send-text.js';
+import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, termPlaceholdersOk, termPlaceholdersFixedIntact, restoreTermPlaceholders, type TermPlaceholder } from './send-text.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { classifyEntryText } from '../../domain/text/rules.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
@@ -484,9 +484,13 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             }
             // 术语占位符还原（在标签/换行还原之后，固定译文/术语原文原样入文）：严格计数失败整条判负
             let placeholderFailed = false;
+            let placeholderOnlyKeepFailed = false;
             if (!reuseHit && rr.ok && rr.text && b.termPlaceholders && b.termPlaceholders.length > 0) {
-              const restoredPh = restoreTermPlaceholders(rr.text, b.termPlaceholders);
+              const rawText = rr.text;
+              const restoredPh = restoreTermPlaceholders(rawText, b.termPlaceholders);
               placeholderFailed = !restoredPh.ok;
+              // 细口径：仅 keep 占位符失败、fixed 完整时，结算仍可走保留原文判定（fixed 失败不放行）
+              placeholderOnlyKeepFailed = placeholderFailed && termPlaceholdersFixedIntact(rawText, b.termPlaceholders);
               rr.text = restoredPh.text;
             }
             // 先读取结算前状态与现行译文：needs_retranslate/retranslated 且保留旧译文时本次同构成重译，
@@ -541,11 +545,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               qaStructureExhausted = qaStructureFailed && nodeLoopExhausted && (entryStructureFailedNodes.get(i)?.has(nodeId) ?? false);
             } catch {}
             
-            // 保留原文自动判定（keep 术语、任一版本都不含保留词；首次翻译同样判定，不再限定重译）
+            // 保留原文自动判定（keep 术语、任一版本都不含保留词；首次翻译同样判定，不再限定重译；
+            // 占位失败仅 keep 类失败放行——fixed 丢失仍走 gate_failed/待选择，不被吞进保留）
             let keepOriginalHit = false;
             try {
               const { containsKeepTerm } = await import('../../application/term/term-service.js');
-              if (rr.ok && !termGateOk && !placeholderFailed) {
+              if (rr.ok && !termGateOk && (!placeholderFailed || placeholderOnlyKeepFailed)) {
                 const keepHit = loadGlossarySnapshot().keepTerms.filter((term) => containsKeepTerm(String(sourceText), term));
                 if (keepHit.length) {
                   const versionRows = EntryVersionRowSchema.partial().array().parse(storage.db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=?').all(id, b.idx));
