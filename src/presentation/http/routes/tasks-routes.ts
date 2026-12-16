@@ -15,6 +15,8 @@ import { writeSourceSortedExportJson } from '../../../application/format/export-
 import { readFileSync, createReadStream, existsSync, statSync } from 'node:fs';
 import { join as pathJoin, basename as pathBasename } from 'node:path';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
+import { randomUUID } from 'node:crypto';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
@@ -455,6 +457,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       try { deleteQueueEntry(storage.db, id, v.idx); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // 统一口径：采纳即清除全部版本记录（所选译文已落 ledger，版本行只为待选择候选存在）
       deleteEntryVersionsByIdx(storage.db, id, v.idx);
+      // 手动选版审计：版本行已删，出处只存审计（所选版本节点/译文摘要）
+      try { insertAudit(storage.db, { id: randomUUID(), taskId: id, actor: 'user', action: 'ledger.select-version', target: `${id}#${v.idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ versionId: Number(versionId), nodeId: v.node_id ?? null, target: v.target != null ? String(v.target).slice(0, 120) : null }) }); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       return { ok: true };
     });
 

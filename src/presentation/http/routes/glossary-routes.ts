@@ -56,7 +56,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
    * 全局范围时仍保有同名任务级术语行的任务跳过（由任务级术语管辖）。
    * matchKinds：命中判定口径——keep 词边界、fixed 子串；类型切换时两口径都跑。
    */
-  const resetEntriesForGlossaryChange = (term: string, matchKinds: Array<'keep' | 'fixed'>, taskScope: string, opts?: { skipTasksWithTaskLevel?: boolean }): number => {
+  const resetEntriesForGlossaryChange = (term: string, matchKinds: Array<'keep' | 'fixed'>, taskScope: string, opts?: { skipTasksWithTaskLevel?: boolean; newKind?: 'keep' | 'fixed'; newTarget?: string | null }): number => {
     let total = 0;
     try {
       const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
@@ -69,6 +69,9 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const src = String(r.source ?? '');
         const hit = matchKinds.some((k) => (k === 'keep' ? containsKeepTerm(src, term) : src.includes(term)));
         if (!hit) continue;
+        // 已符合过滤：现行译文已包含新 fixed 译文（或已含 keep 词）则无需重置重译
+        if (opts?.newKind === 'fixed' && opts.newTarget && String(r.target ?? '').includes(opts.newTarget)) continue;
+        if (opts?.newKind === 'keep' && containsKeepTerm(String(r.target ?? ''), term)) continue;
         if (!taskScope && opts?.skipTasksWithTaskLevel !== false && getGlossaryKindTarget(storage.db, term, tid)) continue;
         if (markLedgerRetranslate(storage.db, tid, idx, 'glossary') > 0) total++;
       }
@@ -117,7 +120,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     let reset = 0;
     if (changed) {
       const matchKinds = prevKind && prevKind !== kind ? [prevKind, kind] : [kind];
-      reset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm);
+      reset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: finalTargetStr });
       if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed: reset affected entries to needs_retranslate');
     }
     return { ok: true, reset };
@@ -203,7 +206,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       if (!glossaryTermExists(storage.db, term)) {
         insertGlossaryRow(storage.db, { term, kind: 'fixed', target: translated, taskId: '', retranslate: 0, count: 1, createdAt: Date.now(), source: 'extracted' });
       }
-      const reset = fixedChanged ? resetEntriesForGlossaryChange(term, ['fixed'], '', { skipTasksWithTaskLevel: false }) : 0;
+      const reset = fixedChanged ? resetEntriesForGlossaryChange(term, ['fixed'], '', { skipTasksWithTaskLevel: false, newKind: 'fixed', newTarget: translated }) : 0;
       if (reset > 0) log.info({ term, reset }, 'glossary translate-single: reset affected entries to needs_retranslate');
       return { ok: true, translated, nodeId: wanted, reset };
     } catch (e) {
@@ -256,7 +259,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           const prevTargetStr = prevTargetAll != null ? String(prevTargetAll) : null;
           updateGlossaryTargetByTermTask(storage.db, r.term, scopeNorm, translated);
           if (normKind(r.kind) === 'fixed' && prevTargetStr !== translated) {
-            resetTotal += resetEntriesForGlossaryChange(r.term, ['fixed'], scopeNorm);
+            resetTotal += resetEntriesForGlossaryChange(r.term, ['fixed'], scopeNorm, { newKind: 'fixed', newTarget: translated });
           }
           okCount++;
           results.push({ term: r.term, ok: true, translated });

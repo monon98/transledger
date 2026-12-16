@@ -116,6 +116,35 @@ describe('glossary deletion and pagination (async task import)', () => {
     expect(states().map((r: any) => r.state)).toEqual(['needs_retranslate', 'needs_retranslate', 'needs_retranslate', 'translated']);
   });
 
+  it('glossary change skips entries whose current target already conforms to the new term', async () => {
+    const id = `imp-gloss-conform-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const entries = [0, 1, 2, 3].map((i) => ({ idx: i, source: `ConformTerm entry ${i}` }));
+    await callPost({ id, entries, skipTermAnalysis: true });
+    await ctx.whenImportSettled(id);
+    // idx0 译文已包含新 fixed 译文 → 不重置；idx1/idx3 未包含 → 重置；idx2 含 keep 词本身（切换 keep 时验证跳过）
+    db.prepare("UPDATE ledger SET state='translated', target='使用符合词的译文' WHERE task_id=? AND idx=0").run(id);
+    db.prepare("UPDATE ledger SET state='translated', target='普通译文' WHERE task_id=? AND idx=1").run(id);
+    db.prepare("UPDATE ledger SET state='translated', target='保留 ConformTerm 原词' WHERE task_id=? AND idx=2").run(id);
+    db.prepare("UPDATE ledger SET state='translated', target='另一条译文' WHERE task_id=? AND idx=3").run(id);
+    const postTerm = handlers.get('POST /glossary/:term');
+    const states = () => db.prepare('SELECT idx,state,state_reason FROM ledger WHERE task_id=? ORDER BY idx').all(id);
+
+    // 新增 fixed（目标译文「符合词」）：idx0 已符合跳过，其余 3 条重置
+    const add = await postTerm({ params: { term: 'ConformTerm' }, body: { kind: 'fixed', target: '符合词', taskId: id } }, fakeReply());
+    expect(add.ok).toBe(true);
+    expect(add.reset).toBe(3);
+    expect(states().map((r: any) => r.state)).toEqual(['translated', 'needs_retranslate', 'needs_retranslate', 'needs_retranslate']);
+
+    // 切为 keep：idx2 译文已含 keep 词 → 不重置；idx0/idx1/idx3 译文不含 → 重置
+    db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx IN (1,2,3)").run(id);
+    const switched = await postTerm({ params: { term: 'ConformTerm' }, body: { kind: 'keep', taskId: id } }, fakeReply());
+    expect(switched.ok).toBe(true);
+    expect(switched.reset).toBe(3);
+    expect(states().map((r: any) => r.state)).toEqual(['needs_retranslate', 'needs_retranslate', 'translated', 'needs_retranslate']);
+  });
+
   it('glossary pagination slices pages and batch-delete removes low-count candidates only', async () => {
     const id = `imp-gloss-page-${Date.now()}`;
     trackFile(id);

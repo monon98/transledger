@@ -56,6 +56,12 @@ describe('ledger apply-translation manual adoption (方案A)', () => {
     expect(ledgerRow(1)).toEqual({ state: 'translated', target: '手动新译文' });
     // 版本译文清空：统一口径删除全部版本行
     expect(versionRows(1)).toEqual([]);
+    // origin 记 manual（复核页手动角标/联动豁免识别）+ 审计留痕
+    const originRow = storage.db.prepare("SELECT origin FROM ledger WHERE task_id='T' AND idx=1").get() as { origin: string };
+    expect(originRow.origin).toBe('manual');
+    const auditRows = storage.db.prepare("SELECT action, target, meta FROM audit_log WHERE action='ledger.apply-translation' AND target='T#1'").all() as Array<{ action: string; target: string; meta: string }>;
+    expect(auditRows.length).toBe(1);
+    expect(JSON.parse(auditRows[0].meta)).toMatchObject({ state: 'translated', nodeId: 'manual', prevTarget: '旧译文一', newTarget: '手动新译文' });
   });
 
   it('retranslated (pending selection) entry: choosing a version text adopts immediately', async () => {

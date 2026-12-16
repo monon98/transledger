@@ -112,6 +112,7 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
          <button id="glossaryRetermsBtn" class="btn">重新术语分析</button>
         <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" class="w100"></label>
         <select id="newTermKind"><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
+        <input id="newTermTarget" type="text" placeholder="固定译文（fixed 时填）" class="w100" title="固定译文：该术语在译文中必须使用的译法（仅固定译文类型需要）"/>
         <button id="addTermBtn" class="btn">加入术语</button>
       </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>来源</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
@@ -157,7 +158,7 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
         <button id="rtLoadBtn">加载</button>
         <button id="rtStartBtn" class="btn-primary" title="对全部待重译条目补队并启动翻译">开始重译全部待重译</button>
       </div>
-      <table><thead><tr><th>任务</th><th>序号</th><th>原文</th><th>译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table>
+      <table><thead><tr><th>序号</th><th>原文</th><th>译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table>
       <div id="rtPager"></div>
     </section>
   </div>

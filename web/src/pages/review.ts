@@ -220,7 +220,8 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
     const nrReason = st === 'needs_retranslate' ? (nrReasonMap[String(r.state_reason || '')] || '') : '';
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : nrReason ? `${reviewStatusZh(st)}（${nrReason}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translation' && st !== 'untranslated';
-    tr.innerHTML = `<td>${esc(r.idx)}</td><td class="cell-wrap">${esc(r.source || '-')}</td><td class="cell-wrap">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}</td>
+    const manualBadge = (String(r.origin || '') === 'manual' || String(r.state_reason || '') === 'manual_keep') ? ' <span class="manual-badge" title="手动录入/手动选择，豁免自动校验与术语联动重置">手动</span>' : '';
+    tr.innerHTML = `<td>${esc(r.idx)}</td><td class="cell-wrap">${esc(r.source || '-')}</td><td class="cell-wrap">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}${manualBadge}</td>
       <td>
         <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
         ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为需重译</button>` : ''}

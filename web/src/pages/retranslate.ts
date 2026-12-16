@@ -64,9 +64,9 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       const gr = document.createElement('tr');
       gr.className = 'rt-group-row';
       const bulkBtn = group === 'selection' && pageSelectionIdxs.length > 0
-        ? ' <button class="small-btn" data-action="mark-page-selection">本页全部置为需重译（' + pageSelectionIdxs.length + ' 条）</button>'
+        ? ' <button class="small-btn" data-action="mark-page-selection">本页全部置为需重译（' + pageSelectionIdxs.length + ' 条）</button> <button class="small-btn" data-action="keep-page-selection">本页全部保留原文（' + pageSelectionIdxs.length + ' 条）</button>'
         : '';
-      gr.innerHTML = '<td colspan="6">' + esc(groupTitles[group]) + bulkBtn + '</td>';
+      gr.innerHTML = '<td colspan="5">' + esc(groupTitles[group]) + bulkBtn + '</td>';
       tbody.appendChild(gr);
     }
     const tr = document.createElement('tr');
@@ -93,15 +93,15 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       const st = reviewStatusOf(e);
       const statusLabel = reviewStatusZh(st);
       targetCell = `${esc(e.currentTarget || '-')} <span class="note-faint">(${esc(statusLabel)})</span>`;
-      actionsCell = `<button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">需重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">保持原文</button> <span class="note-faint" title="选择后将该版本设为当前译文并删除其他版本">选择即应用</span>`;
+      actionsCell = `<button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">需重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(e.idx)}">保持原文</button>`;
     }
-    tr.innerHTML = `<td>${esc(tid)}</td><td>${esc(e.idx)}</td><td class="cell-wrap-md">${esc(e.source || '-')}</td><td class="cell-wrap-md">${targetCell}</td><td class="cell-versions">${versionsHtml}<div class="ver-compare" hidden></div></td>
+    tr.innerHTML = `<td>${esc(e.idx)}</td><td class="cell-wrap-md">${esc(e.source || '-')}</td><td class="cell-wrap-md">${targetCell}</td><td class="cell-versions">${versionsHtml}<div class="ver-compare" hidden></div></td>
       <td>${actionsCell}</td>`;
     tbody.appendChild(tr);
   });
   if (entries.length === 0) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="6"><span class="empty-note">无待选择或待重译词条</span></td>';
+    tr.innerHTML = '<td colspan="5"><span class="empty-note">无待选择或待重译词条</span></td>';
     tbody.appendChild(tr);
   }
   pager('rtPager', entries.length, pg, (p: number) => { state.pageState.retranslate = p; ctx.loadRetranslate(); }, pageSizeFor('retranslate'), 'retranslate');
@@ -154,6 +154,24 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       ctx.loadReview();
     });
   });
+  tbody.querySelectorAll('button[data-action=keep-page-selection]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!tid || pageSelectionIdxs.length === 0) return;
+      if (!confirm('将本页 ' + pageSelectionIdxs.length + ' 条待选择全部保留原文？版本行将被删除。')) return;
+      const btnEl = btn as HTMLButtonElement;
+      btnEl.disabled = true;
+      let okCount = 0; let failCount = 0;
+      for (const idx of pageSelectionIdxs) {
+        try {
+          const r = await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) });
+          if (r && r.error) failCount++; else okCount++;
+        } catch { failCount++; }
+      }
+      showToast('已将 ' + okCount + ' 条保留原文' + (failCount > 0 ? '，' + failCount + ' 条失败' : ''), failCount > 0 ? 'error' : 'ok');
+      ctx.loadRetranslate(String(tid));
+      ctx.loadReview();
+    });
+  });
   tbody.querySelectorAll('button[data-action=mark-retranslate]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const t = btn.dataset.task;
@@ -186,7 +204,7 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
       try {
         const r = await api('/ledger/' + encodeURIComponent(String(t)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepOriginal: true }) });
         if (r && r.error) throw new Error(r.error);
-        showToast('已保留原文（旧译文保留在历史版本中）', 'ok');
+        showToast('已保留原文', 'ok');
       } catch { showToast('保持原文失败', 'error'); }
       ctx.loadRetranslate(t);
       ctx.loadReview();

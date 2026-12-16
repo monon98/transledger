@@ -5,7 +5,8 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
-import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, listLedgerByTask, listLedgerRecent, listLedgerPage, countLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
+import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, getLedgerTargetNode, listLedgerByTask, listLedgerRecent, listLedgerPage, countLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
+import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
 import { insertEntryVersion, hasEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
@@ -253,6 +254,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
       if (!row) return { error: 'entry not found' };
       if (!text.trim()) return { error: 'text required' };
       const isOriginal = text === String(row.source ?? '');
+      const prevTarget = getLedgerTargetNode(storage.db, taskId, Number(idx))?.target;
 
       if (isOriginal) {
         applyLedgerTranslation(storage.db, taskId, Number(idx), String(row.source ?? ''), nodeId ?? 'manual', 'kept_original', 'manual_keep');
@@ -266,6 +268,8 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         // 统一口径：采纳即清除全部版本记录（本次译文已落 ledger，版本行只为待选择候选存在）
         try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       }
+      // 手动应用审计：记录来源与新旧译文摘要，供审计页追溯手动词条
+      try { insertAudit(storage.db, { id: randomUUID(), taskId, actor: 'user', action: 'ledger.apply-translation', target: `${taskId}#${idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ state: isOriginal ? 'kept_original' : 'translated', nodeId: nodeId ?? 'manual', prevTarget: prevTarget != null ? String(prevTarget).slice(0, 120) : null, newTarget: text.slice(0, 120) }) }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       return { ok: true };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });

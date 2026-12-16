@@ -84,14 +84,38 @@ function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
 document.getElementById('termScopeSelect')!.addEventListener('change', (e) => { state.termScopeFilter = (e.target as HTMLSelectElement).value; state.pageState.terms = 1; loadGlossary(); });
 document.getElementById('termKindFilter')!.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
 // 手动加入术语（写入当前范围）：复用 POST /glossary/:term 的 upsert，术语不存在时即新建
+// 译文输入框仅 fixed 类型出现；fixed 未填译文时加入后自动翻译补齐
+const syncNewTermTargetVisibility = () => {
+  const kindSel = document.getElementById('newTermKind') as HTMLSelectElement | null;
+  const targetInputEl = document.getElementById('newTermTarget') as HTMLInputElement | null;
+  if (targetInputEl) targetInputEl.style.display = kindSel?.value === 'fixed' ? '' : 'none';
+};
+document.getElementById('newTermKind')?.addEventListener('change', syncNewTermTargetVisibility);
+syncNewTermTargetVisibility();
 document.getElementById('addTermBtn')?.addEventListener('click', async () => {
   const input = document.getElementById('newTermText')!;
   const term = (input?.value || '').trim();
   if (!term) { showToast('请输入术语', 'error'); return; }
   const kind = document.getElementById('newTermKind')?.value || 'keep';
+  const targetInput = document.getElementById('newTermTarget') as HTMLInputElement | null;
+  const targetVal = kind === 'fixed' ? (targetInput?.value || '').trim() : '';
   const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-  const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: null, taskId, source: 'manual' }) }).catch(()=>null);
-  if (r && r.ok) { showToast('已加入术语：' + term, 'ok'); input.value = ''; state.pageState.terms = 1; loadGlossary(); }
+  const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual' }) }).catch(()=>null);
+  if (r && r.ok) {
+    let autoNote = '';
+    if (kind === 'fixed' && !targetVal) {
+      // fixed 未填译文：自动翻译补齐（先取候选节点，再以该节点落库译文）
+      try {
+        const cand = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }) as { needsSelection?: unknown; candidates?: Array<{ nodeId?: unknown; translated?: unknown }> } | null;
+        const first = Array.isArray(cand?.candidates) ? cand.candidates[0] : undefined;
+        if (cand?.needsSelection && first?.nodeId) {
+          const done = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: String(first.nodeId) }) }) as { ok?: unknown; translated?: unknown } | null;
+          if (done?.ok && done.translated) autoNote = '，已自动翻译：' + String(done.translated);
+        }
+      } catch { /* 自动翻译失败不阻塞加入，可在列表中补译 */ }
+    }
+    showToast('已加入术语：' + term + (r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + autoNote, 'ok'); input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
+  }
   else showToast('加入术语失败', 'error');
 });
 document.getElementById('translateAllTermsBtn')!.addEventListener('click', async () => {

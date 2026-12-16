@@ -284,11 +284,11 @@ export function findLedgerBySourceLike(db: DatabaseSync, like: string, taskId: s
 }
 
 /** 术语变更联动重置用：按源文 LIKE 预筛并带状态/渠道/原因全字段（JS 侧再按语义匹配器过滤）。 */
-export function findLedgerEntriesBySourceLike(db: DatabaseSync, like: string, taskId: string): Array<{ task_id: unknown; idx: unknown; source?: unknown; state?: unknown; origin?: unknown; state_reason?: unknown }> {
+export function findLedgerEntriesBySourceLike(db: DatabaseSync, like: string, taskId: string): Array<{ task_id: unknown; idx: unknown; source?: unknown; target?: unknown; state?: unknown; origin?: unknown; state_reason?: unknown }> {
   if (taskId) {
-    return cachedAll(db, "SELECT task_id, idx, source, state, origin, state_reason FROM ledger WHERE task_id=? AND source LIKE ? ESCAPE '\\'", taskId, like);
+    return cachedAll(db, "SELECT task_id, idx, source, target, state, origin, state_reason FROM ledger WHERE task_id=? AND source LIKE ? ESCAPE '\\'", taskId, like);
   }
-  return cachedAll(db, "SELECT task_id, idx, source, state, origin, state_reason FROM ledger WHERE source LIKE ? ESCAPE '\\'", like);
+  return cachedAll(db, "SELECT task_id, idx, source, target, state, origin, state_reason FROM ledger WHERE source LIKE ? ESCAPE '\\'", like);
 }
 
 /** 删除条目全部译文版本行（进入需重译/未翻译时只保留台账原文与译文）。 */
@@ -420,7 +420,8 @@ export function resetLedgerTargetForRetry(db: DatabaseSync, taskId: string, idx:
 }
 
 export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, idx: number, target: string | null, state: EntryState): void {
-  cachedPrepare(db, 'UPDATE ledger SET target=?, state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=?').run(target, state, taskId, idx);
+  // 手动选择版本采纳：origin 记 manual（复核页手动角标与术语联动豁免据此识别）
+  cachedPrepare(db, "UPDATE ledger SET target=?, origin='manual', state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=?").run(target, state, taskId, idx);
 }
 
 export function deleteLedgerByTask(db: DatabaseSync, taskId: string): void {

@@ -71,8 +71,8 @@ export function getVersionTargetsByIdxs(db: DatabaseSync, taskId: string, idxs: 
   return { selected, latest };
 }
 
-export function getEntryVersionById(db: DatabaseSync, versionId: number, taskId: string): { idx: number; target?: unknown } | undefined {
-  return cachedGet<{ idx: number; target?: unknown }>(db, 'SELECT idx, target FROM entry_versions WHERE id=? AND task_id=?', versionId, taskId);
+export function getEntryVersionById(db: DatabaseSync, versionId: number, taskId: string): { idx: number; target?: unknown; node_id?: unknown } | undefined {
+  return cachedGet<{ idx: number; target?: unknown; node_id?: unknown }>(db, 'SELECT idx, target, node_id FROM entry_versions WHERE id=? AND task_id=?', versionId, taskId);
 }
 
 export function clearSelectedByIdx(db: DatabaseSync, taskId: string, idx: number): void {

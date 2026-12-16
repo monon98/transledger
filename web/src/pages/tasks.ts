@@ -60,7 +60,7 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     const durText = durMs > 0 ? (() => { const s = Math.floor(durMs / 1000); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const ss = s % 60; return (h > 0 ? `${h}小时${m}分` : `${m}:${String(ss).padStart(2, '0')}`) + (t.status === 'running' ? '（进行中）' : ''); })() : '-';
     tr.innerHTML = `
       <td>${esc(t.name || t.id)}</td><td>${statusBadge(t.status, statusZh(t.status))}</td><td>${progressText}</td><td>${new Date(t.created_at).toLocaleString()}</td><td>${durText}</td>
-      <td>
+      <td class="col-actions">
         <div><span class="actions-label">跳转：</span>
         <button data-action="terms" data-id="${esc(t.id)}">术语管理</button>
         <button data-action="review" data-id="${esc(t.id)}">检查翻译管理</button>
