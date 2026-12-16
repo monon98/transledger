@@ -48,4 +48,30 @@ describe('runCleanup rotated-log handling', () => {
     rmSync(current, { force: true });
     rmSync(`${oldForGzip}.gz`, { force: true });
   });
+
+  it('cleanup deletes task glossary for expired pending_delete tasks and orphan glossary rows, keeps global rows', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ts-cleanup-'));
+    storage = createStorage(join(dir, 'test.db'));
+    const db = storage.db;
+    const now = Date.now();
+    db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)').run('ALIVE', '', 'pending', now, now);
+    db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, delete_after) VALUES (?,?,?,?,?,?)')
+      .run('DELAYED', '', 'pending_delete', now - 1000, now, now - 1);
+    const insG = db.prepare('INSERT INTO glossary (term, kind, target, task_id, created_at) VALUES (?,?,?,?,?)');
+    insG.run('保留术语', 'fixed', '保留译文', 'ALIVE', now);
+    insG.run('全局术语', 'fixed', '全局译文', '', now);
+    insG.run('延迟删除术语', 'fixed', '延迟译文', 'DELAYED', now);
+    insG.run('孤儿术语', 'fixed', '孤儿译文', 'GONE', now);
+    db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)')
+      .run('DELAYED', 1, '旧译文', 'free', 0, now);
+
+    await runCleanup(storage, () => {}, () => {});
+
+    const taskRow = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE id='DELAYED'").get() as { c: number };
+    expect(Number(taskRow.c)).toBe(0);
+    const versionsRow = db.prepare("SELECT COUNT(*) AS c FROM entry_versions WHERE task_id='DELAYED'").get() as { c: number };
+    expect(Number(versionsRow.c)).toBe(0);
+    const left = db.prepare('SELECT term, task_id FROM glossary').all() as { term: string; task_id: string }[];
+    expect(left.map((r) => `${r.term}:${r.task_id}`).sort()).toEqual(['保留术语:ALIVE', '全局术语:'].sort());
+  });
 });

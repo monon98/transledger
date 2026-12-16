@@ -70,6 +70,8 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 不做跨任务自动提升：任务级新增/编辑、抽取/导入、空 fixed 自动补译、单条/一键翻译、批量补译都不会创建或改写全局行。全局行只由显式全局操作产生（`POST /glossary/:term` 不带 taskId，或 translate-single 在无任何行时新建）。
 
+任务删除与孤儿清扫：任务级术语随任务删除一并清理——导入取消、未开始翻译的立即删除、延迟删除（`runCleanup`）都会删除 `glossary` 中对应 `task_id` 的行；`runCleanup` 每轮还会清扫 `task_id` 指向不存在任务的孤儿任务级行，保留 `task_id=''` 的全局行。`audit_log` 与 `artifacts` 不随任务删除立即清理，分别按审计日志保留期（`logRetentionDays`）与产物保留期（`artifactRetentionDays`）自动过期清理。
+
 待补译与冲突查看：
 
 - `GET /glossary?pending=1`：只看空 `fixed`（`kind='fixed'` 且 `target` 为 NULL/空白）的待补译术语；`scope=all/''` 仍按术语去重展示，指定 scope 且 `pending=1` 时忽略 `kind` 参数只按空 `fixed` 过滤；响应 `total` 为当前筛选口径的行数（`all` 为去重后总数，指定 scope 为数据库计数）。

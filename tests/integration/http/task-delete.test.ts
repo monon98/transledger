@@ -76,6 +76,10 @@ describe('task delete export resolution', () => {
     const { db, now } = seedTask('TD2', 'pending');
     db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, created_at) VALUES (?,?,?,?,?,?,?,?)')
       .run('TD2', 1, '', '未译原文', '', 'free', 'untranslated', now);
+    db.prepare('INSERT INTO glossary (term, kind, target, task_id, created_at) VALUES (?,?,?,?,?)')
+      .run('未译术语', 'keep', null, 'TD2', now);
+    db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)')
+      .run('TD2', 1, '旧译文', 'free', 0, now);
     const res = await app.inject({ method: 'DELETE', url: '/tasks/TD2' });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
@@ -84,5 +88,9 @@ describe('task delete export resolution', () => {
     expect(Number(gone.c)).toBe(0);
     const ledgerLeft = db.prepare("SELECT COUNT(*) AS c FROM ledger WHERE task_id='TD2'").get() as { c: number };
     expect(Number(ledgerLeft.c)).toBe(0);
+    const glossaryLeft = db.prepare("SELECT COUNT(*) AS c FROM glossary WHERE task_id='TD2'").get() as { c: number };
+    expect(Number(glossaryLeft.c)).toBe(0);
+    const versionsLeft = db.prepare("SELECT COUNT(*) AS c FROM entry_versions WHERE task_id='TD2'").get() as { c: number };
+    expect(Number(versionsLeft.c)).toBe(0);
   });
 });

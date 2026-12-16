@@ -493,6 +493,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         deleteQueueByTask(storage.db, id);
         deleteLedgerByTask(storage.db, id);
         deleteCheckpointByTask(storage.db, id);
+        deleteEntryVersionsByTask(storage.db, id);
+        deleteGlossaryByTask(storage.db, id);
         deleteTask(storage.db, id);
         try { const { cleanupAllTaskFiles } = await import('../../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch (e) { logSwallowed('tasks-routes.ts', e); }
         broadcast({ type: 'task-deleted', id });

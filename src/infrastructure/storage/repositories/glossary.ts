@@ -95,6 +95,11 @@ export function deleteGlossaryByTask(db: DatabaseSync, taskId: string): void {
   cachedPrepare(db, 'DELETE FROM glossary WHERE task_id=?').run(taskId);
 }
 
+export function deleteOrphanGlossary(db: DatabaseSync): number {
+  const info = cachedPrepare(db, "DELETE FROM glossary WHERE task_id IS NOT NULL AND task_id<>'' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = glossary.task_id)").run() as { changes?: number | bigint };
+  return Number(info?.changes ?? 0);
+}
+
 export function batchDeleteCandidateGlossary(db: DatabaseSync, opts: { maxCount: number; scope: unknown }): number {
   const where: string[] = ["kind='candidate'", 'COALESCE(count,1)<=?', "(source IS NULL OR source<>'manual')"];
   const params: SqlVal[] = [Math.floor(opts.maxCount)];

@@ -64,8 +64,9 @@ IncrementalMatcher
 - 启动时执行 `runCleanup`：
   - 将状态为 `running` 的任务重置为 `pending`（崩溃恢复）。
   - 清理孤儿文件：`data/tasks/`、`data/output/` 中无对应 DB 记录的 `.json`。
-  - 延迟删除：状态 `pending_delete` 且 `delete_after <= now` 的任务，删除 DB 记录与文件（含 `data/work/:id`）。
+- 延迟删除：状态 `pending_delete` 且 `delete_after <= now` 的任务，删除 DB 记录与文件（含 `data/work/:id`）。
 - 定时每 5 分钟执行一次。
+- 任务删除同时清理该任务的术语、版本、队列、台账与断点；每轮清理还会删除指向已不存在任务的孤儿任务级术语行（保留全局术语行）。
 - 删除任务：若 pending 且无已翻译词条 → 立即删除；否则标记 `pending_delete`，5 分钟后物理删除。任务删除不再自动导出/弹窗下载，仅提示“任务已标记删除，最终产物可在产物管理页下载/删除”；最终产物保留至保留期（默认 7 天），可在产物管理页下载/删除。
 - 删除中的任务（`pending_delete`）在术语管理、检查翻译管理、重译词条管理中不可见；任务管理页仍可见并显示状态。
 
