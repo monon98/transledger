@@ -22,7 +22,7 @@ import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
-type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown };
+type GlossaryUpsertBody = { kind?: unknown; target?: unknown; taskId?: unknown; task_id?: unknown; source?: unknown; retranslate?: unknown; count?: unknown; confirmLowFrequency?: unknown };
 type RetranslateAffectedRow = { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; origin?: unknown };
 
 const log = childLogger('daemon');
@@ -91,7 +91,18 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     return { ok: true, deleted, maxCount };
   });
 
-  app.post('/glossary/:term', { schema: { body: { type: 'object', properties: { kind: { type: 'string' }, target: { type: ['string', 'null'] }, taskId: { type: 'string' }, task_id: { type: 'string' }, source: { type: 'string' }, retranslate: { type: 'boolean' }, count: { type: 'number' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  // 手动添加术语前的频次预览：返回当前作用域源文子串命中数与低频标记（<5）
+  app.get('/glossary/:term/frequency', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string } }>) => {
+    const { term } = req.params;
+    const taskId = String(req.query?.taskId ?? req.query?.task_id ?? '');
+    try {
+      const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
+      const count = Math.max(0, findLedgerEntriesBySourceLike(storage.db, like, taskId).length);
+      return { ok: true, term, taskId, count, lowFrequency: count < 5 };
+    } catch (e) { return { ok: false, term, taskId, count: 0, lowFrequency: true, error: errMsg(e) }; }
+  });
+
+  app.post('/glossary/:term', { schema: { body: { type: 'object', properties: { kind: { type: 'string' }, target: { type: ['string', 'null'] }, taskId: { type: 'string' }, task_id: { type: 'string' }, source: { type: 'string' }, retranslate: { type: 'boolean' }, count: { type: 'number' }, confirmLowFrequency: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as GlossaryUpsertBody | null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
@@ -114,6 +125,10 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const like = '%' + String(term).replace(/([%_\\])/g, '\\$1') + '%';
         countIn = Math.max(1, findLedgerEntriesBySourceLike(storage.db, like, taskIdNorm).length);
       } catch { countIn = 1; }
+    }
+    // 手动新增术语低频确认：少于 5 次时，未显式确认则不入库，返回需确认标记
+    if (sourceIn === 'manual' && !g && countIn < 5 && body?.confirmLowFrequency !== true) {
+      return { ok: false, lowFrequency: true, count: countIn, needsConfirm: true };
     }
     upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: countIn, createdAt: Date.now(), source: sourceIn });
     if (taskIdNorm) { try { promoteGlossaryTerm(storage.db, term, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); } }

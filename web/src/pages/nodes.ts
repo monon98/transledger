@@ -11,8 +11,12 @@ export async function loadNodes(ctx: AppContext) {
   const tbody = document.getElementById('nodesBody')!;
   tbody.innerHTML = '';
   const allNodes = Array.isArray(nodes) ? nodes : [];
-   allNodes.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-  allNodes.forEach(n => {
+  const showHidden = (document.getElementById('showHiddenNodes') as HTMLInputElement | null)?.checked === true;
+  const visibleNodes = showHidden
+    ? allNodes
+    : allNodes.filter((n: any) => n.enabled && n.type === 'free');
+  visibleNodes.sort((a: any, b: any) => (b.priority ?? 0) - (a.priority ?? 0));
+  visibleNodes.forEach(n => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>${esc(n.id)}</td><td>${esc(n.type)}</td>
@@ -23,7 +27,7 @@ export async function loadNodes(ctx: AppContext) {
       <td>${n.adult ? '✓' : '✗'}</td>`;
     tbody.appendChild(tr);
   });
-  const np = document.getElementById('nodesPager')!; if (np) np.innerHTML = '共 ' + allNodes.length + ' 个节点';
+  const np = document.getElementById('nodesPager')!; if (np) np.innerHTML = '共 ' + visibleNodes.length + ' 个节点（总 ' + allNodes.length + '）';
   tbody.querySelectorAll('input').forEach((inp) => {
     inp.addEventListener('change', async (e) => {
       const id = (e.target as HTMLElement).dataset.id;
@@ -34,4 +38,5 @@ export async function loadNodes(ctx: AppContext) {
       showToast('节点已更新', 'ok');
     });
   });
+  document.getElementById("showHiddenNodes")?.addEventListener("change", () => ctx.loadNodes());
 }

@@ -100,7 +100,13 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
   const targetInput = document.getElementById('newTermTarget') as HTMLInputElement | null;
   const targetVal = kind === 'fixed' ? (targetInput?.value || '').trim() : '';
   const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-  const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual' }) }).catch(()=>null);
+  // 手动添加术语前先做频次判定：少于 5 次时提示确认
+  try {
+    const freq = await api('/glossary/' + encodeURIComponent(String(term)) + '/frequency' + (taskId ? ('?taskId=' + encodeURIComponent(String(taskId))) : '')) as { count?: unknown; lowFrequency?: unknown } | null;
+    const count = Number(freq?.count ?? 0);
+    if (freq?.lowFrequency && !confirm(`术语「${term}」在当前范围仅出现 ${count} 次（少于 5 次），仍要加入术语表吗？`)) return;
+  } catch { /* 预览失败不阻断 */ }
+  const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual', confirmLowFrequency: true }) }).catch(()=>null);
   if (r && r.ok) {
     let autoNote = '';
     if (kind === 'fixed' && !targetVal) {

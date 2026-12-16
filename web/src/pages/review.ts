@@ -226,7 +226,7 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
         <button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>
         ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为需重译</button>` : ''}
         <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为翻译完成</button>
-        ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button>` : ''}
+        ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button> <button data-action="mark-no-translation" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">置为需重译</button>` : ''}
       </td>`;
     tbody.appendChild(tr);
   });
@@ -268,6 +268,18 @@ export async function loadReview(ctx: AppContext, taskId: unknown) {
       try {
         await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: false }) });
         showToast('已置为翻译完成', 'ok');
+      } catch { showToast('操作失败，请稍后重试', 'error'); }
+      ctx.loadReview();
+      ctx.loadRetranslate();
+    });
+  });
+  tbody.querySelectorAll('button[data-action=mark-no-translation]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.dataset.task;
+      const idx = btn.dataset.idx;
+      try {
+        await api('/ledger/' + encodeURIComponent(String(tid)) + '/' + idx + '/retranslate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retranslate: true }) });
+        showToast('已置为需重译', 'ok');
       } catch { showToast('操作失败，请稍后重试', 'error'); }
       ctx.loadReview();
       ctx.loadRetranslate();

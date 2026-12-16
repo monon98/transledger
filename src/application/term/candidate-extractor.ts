@@ -2,15 +2,15 @@
  * 应用层：候选术语提取。
  */
 
-/** 提取术语及出现次数（两态收敛后，术语分析默认一律 keep=保留原文）。 */
+/** 提取术语及出现次数（术语分析默认一律 fixed=固定译文）。 */
 export interface CandidateTerm { term: string; count: number; kind: 'keep' | 'fixed'; }
 
 /**
- * 术语分析默认分类：提取出的术语一律 keep（保留原文）。
- * fixed 只由用户在术语页显式设置类型/译文产生。
+ * 术语分析默认分类：提取出的术语一律 fixed（固定译文，译文待自动翻译补填）。
+ * keep 只由用户在术语页显式设置保留原文产生。
  */
 function classifyKind(_term: string): 'keep' | 'fixed' {
-  return 'keep';
+  return 'fixed';
 }
 
 /**

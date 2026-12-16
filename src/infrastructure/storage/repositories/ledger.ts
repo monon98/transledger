@@ -313,10 +313,10 @@ function ensureQueuePendingFromLedger(db: DatabaseSync, taskId: string, idx: num
 }
 
 export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason = 'manual'): number {
-  // 设计§3：仅 translated/retranslated/failed/kept_original 可置重译；
-  // no_translation 确定性拒绝、untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）。
-  // 译文为空者转 untranslated（无译文可留存）；进入需重译/未翻译后清版本行，只保留台账原文与译文，并确保入队。
-  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original')").run(stateReason, taskId, idx);
+  // 设计§3：translated/retranslated/failed/kept_original/no_translation 可置重译；
+  // no_translation 作为人工覆盖：强制从“确定性无需翻译”转为需重译，target 保留源文。
+  // untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）。
+  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original','no_translation')").run(stateReason, taskId, idx);
   const n = Number(info?.changes ?? 0);
   if (n > 0) {
     deleteEntryVersions(db, taskId, idx);
