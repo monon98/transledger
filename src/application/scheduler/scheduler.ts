@@ -143,13 +143,30 @@ export class Scheduler {
 
   /** 记录节点失败并进入冷却期。 */
   recordFailure(nodeId: string, reason: string, cooldownMs?: number) {
-    this.failureCounts.set(nodeId, (this.failureCounts.get(nodeId) ?? 0) + 1);
-    this.cooldowns.set(nodeId, Date.now() + (cooldownMs ?? this.config.cooldownMs));
+    const failures = (this.failureCounts.get(nodeId) ?? 0) + 1;
+    this.failureCounts.set(nodeId, failures);
+    // 熔断汇总（原 node-service CircuitState 语义并入此处一份实现）：连续失败达 3 次进长冷却（OPEN），
+    // 冷却到期后自然放行一轮试探（HALF_OPEN），成功即清零回 CLOSED；显式 cooldownMs（如配额耗尽 12h）优先。
+    const escalated = failures >= 3 ? Math.max(this.config.cooldownMs, 5 * 60 * 1000) : this.config.cooldownMs;
+    this.cooldowns.set(nodeId, Date.now() + (cooldownMs ?? escalated));
   }
+
+  /** 熔断状态只读视图（派生自失败计数与冷却时间戳）：CLOSED 正常 / OPEN 长冷却中 / HALF_OPEN 冷却已过可试探。 */
+  circuitState(nodeId: string): 'CLOSED' | 'OPEN' | 'HALF_OPEN' {
+    const failures = this.failureCounts.get(nodeId) ?? 0;
+    if (failures >= 3 && this.isCoolingDown(nodeId)) return 'OPEN';
+    if (failures >= 3) return 'HALF_OPEN';
+    if (this.isCoolingDown(nodeId)) return 'HALF_OPEN';
+    return 'CLOSED';
+  }
+
+  /** 当前连续失败计数（观测用）。 */
+  failureCount(nodeId: string): number { return this.failureCounts.get(nodeId) ?? 0; }
 
   /** 记录节点成功，清除失败计数。 */
   recordSuccess(nodeId: string) {
     this.failureCounts.delete(nodeId);
+    this.cooldowns.delete(nodeId);
   }
 
   /**

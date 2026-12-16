@@ -17,7 +17,7 @@
 
 ### 21. 任务耗时汇总日志（原 #17 尾项）
 
-- **状态**：未实现。任务耗时记录与前端耗时列已落地（见 33 号 §7），仅任务级汇总日志（整任务各阶段耗时汇总）未做。
+- **状态**：已实现。run-translation 结束日志输出 durationMs/claimMs/translateMs/otherMs 四段耗时（claimBatch 调用点计时、节点翻译累计取自 nodeTiming）+ 按节点 calls/ok/fail/avgMs/totalMs。
 - **优先级**：低。
 
 ### 18. Playwright 浏览器冒烟扩展
@@ -28,7 +28,7 @@
 
 ### 23. node-service 定性（D2 尾项）
 
-- **状态**：部分实现。6 个零引用草稿模块已删（report/checkpoint-service/budget/orchestrator/paid-api-node/worker）；node/node-service.ts（81 行，CircuitState 熔断设计）保留待定性：接线进调度或删除，二选一待决策。cli/run.ts、merge.ts、config/profile-loader.ts 为守护进程外历史入口，确认保留。
+- **状态**：已实现（汇总复用）。CircuitState 并入 Scheduler 一份实现：连续失败≥3 次长冷却 5 分钟（OPEN），冷却到期放行试探（HALF_OPEN），成功清零（CLOSED）；显式冷却（如配额 12h）优先。circuitState()/failureCount() 只读视图供观测。node-service.ts 已删除；nodes 表 circuit/cooldown_until/failure_count 列保留未用。
 - **优先级**：低。
 
 

@@ -93,10 +93,10 @@ function recordNodeTiming(taskId: string, nodeId: string, ms: number, ok: boolea
   cur.calls += 1; if (ok) cur.ok += 1; else cur.fail += 1; cur.totalMs += ms;
   per.set(nodeId, cur);
 }
-function nodeTimingSnapshot(taskId: string): { nodeId: string; calls: number; ok: number; fail: number; avgMs: number }[] {
+function nodeTimingSnapshot(taskId: string): { nodeId: string; calls: number; ok: number; fail: number; avgMs: number; totalMs: number }[] {
   const per = nodeTiming.get(taskId);
   if (!per) return [];
-  return [...per.entries()].map(([nodeId, v]) => ({ nodeId, calls: v.calls, ok: v.ok, fail: v.fail, avgMs: v.calls ? Math.round(v.totalMs / v.calls) : 0 })).sort((a, b) => b.calls - a.calls);
+  return [...per.entries()].map(([nodeId, v]) => ({ nodeId, calls: v.calls, ok: v.ok, fail: v.fail, avgMs: v.calls ? Math.round(v.totalMs / v.calls) : 0, totalMs: v.totalMs })).sort((a, b) => b.calls - a.calls);
 }
 
 export interface RunTranslationServiceDeps {
@@ -753,6 +753,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         }
         const effectiveConcurrency = Math.max(1, Math.min(globalConcurrency, proxyPool?.enabled ? activeProxies : globalConcurrency));
         runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, rampAllowed: 1, globalInFlight: globalBudget.snapshot().globalInFlight, globalCap: globalBudget.snapshot().globalCap, byNode: {} });
+        const runStartedAt = Date.now(); let claimMsTotal = 0;
         try { storage.db.prepare('UPDATE tasks SET run_started_at=?, run_finished_at=NULL WHERE id=?').run(Date.now(), id); } catch (e) { logSwallowed('run-translation.ts', e); }
         let inFlightBatches = 0;
         // 并发渐进爬坡（AIMD）：全局并发只是上限，不是启动目标。初始仅放行 1 批，
@@ -939,7 +940,9 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               break;
             }
             refreshGlobalStats();
+            const __claimT0 = Date.now();
             const batch = await claimBatch();
+            claimMsTotal += Date.now() - __claimT0;
             if (batch.length === 0) {
               rampInUse = Math.max(0, rampInUse - 1);
               globalBudget.release();
@@ -1034,7 +1037,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
         } else {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
-          log.info({ taskId: id, nodeStats: nodeTimingSnapshot(id) }, 'task run done');
+          const __snap = nodeTimingSnapshot(id);
+          const __durMs = Date.now() - runStartedAt;
+          const __translateMs = __snap.reduce((s, n) => s + n.totalMs, 0);
+          log.info({ taskId: id, durationMs: __durMs, claimMs: claimMsTotal, translateMs: __translateMs, otherMs: Math.max(0, __durMs - claimMsTotal - __translateMs), nodeStats: __snap }, 'task run done');
           nodeTiming.delete(id);
           broadcast({ type: 'task-done', id });
         }
