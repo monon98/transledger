@@ -24,3 +24,15 @@
 
 - **状态**：部分实现（接入已完成，扩展后置）。已引入 @playwright/test、playwright.config.ts（独立端口 62199 + 临时库启动守护，支持 PLAYWRIGHT_CHROMIUM_PATH 用本地浏览器）与 tests/e2e/smoke.spec.ts（登录取 token → /ui 渲染断言 + /health），2/2 通过。WS 实时刷新、核心翻译链路等扩展场景待后置补充，与 web-build-smoke 互补。
 - **优先级**：低。
+
+
+### 23. node-service 定性（D2 尾项）
+
+- **状态**：部分实现。6 个零引用草稿模块已删（report/checkpoint-service/budget/orchestrator/paid-api-node/worker）；node/node-service.ts（81 行，CircuitState 熔断设计）保留待定性：接线进调度或删除，二选一待决策。cli/run.ts、merge.ts、config/profile-loader.ts 为守护进程外历史入口，确认保留。
+- **优先级**：低。
+
+
+### 27. 巨型文件拆分（D6）
+
+- **状态**：未实现。run-translation.ts 987 行（认领/结算/版本记录可拆三）、web/src/main.ts 992 行（handler 下沉 pages）、tasks-routes.ts 585 行（按资源拆）。纯结构收益，放最后择时做。
+- **优先级**：低。

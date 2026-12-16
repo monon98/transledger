@@ -129,3 +129,8 @@ export function childLogger(scope: string) {
   childLoggers.add(child);
   return child;
 }
+
+/** 静默放行点统一落点：空 catch 替换为此调用，失败记 debug 上下文（不阻断业务）。 */
+export function logSwallowed(scope: string, e: unknown): void {
+  try { logger.debug({ err: e instanceof Error ? e.message : String(e) }, `swallowed error at ${scope}`); } catch {}
+}

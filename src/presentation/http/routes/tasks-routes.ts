@@ -15,6 +15,7 @@ import { writeSourceSortedExportJson } from '../../../application/format/export-
 import { readFileSync, createReadStream, existsSync, statSync } from 'node:fs';
 import { join as pathJoin, basename as pathBasename } from 'node:path';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type Row = Record<string, unknown>;
@@ -125,7 +126,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       // 未指定 format 时按原始产物结构分发：有导入模板（txt 源）→ txt；否则 JSON
       let effectiveFormat = exportFormat;
       if (!effectiveFormat) {
-        try { const fsPromises0 = await import('node:fs/promises'); await fsPromises0.access(`data/tasks/${id}.rvpacker.json`); effectiveFormat = 'txt'; } catch {}
+        try { const fsPromises0 = await import('node:fs/promises'); await fsPromises0.access(`data/tasks/${id}.rvpacker.json`); effectiveFormat = 'txt'; } catch (e) { logSwallowed('tasks-routes.ts', e); }
       }
       // zip 导出：清单存在（或显式 ?format=zip）时按清单逐文件渲染重打包
       let zipManifest: ZipManifest | null = null;
@@ -134,14 +135,14 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const rawM = await fsM.readFile(`data/tasks/${id}/manifest.json`, 'utf-8');
         const parsedM: unknown = JSON.parse(rawM);
         if (isZipManifest(parsedM)) zipManifest = parsedM;
-      } catch {}
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       if (effectiveFormat === 'zip' || (!effectiveFormat && zipManifest)) {
         if (!zipManifest) return reply.code(404).send({ error: 'zip manifest not found' });
         const zipFileName = `${id}.zip`;
         const zipPath = `data/output/${id}.zip`;
         if (serveCachedArtifact(zipFileName, zipPath)) {
           reply.header('Content-Disposition', `attachment; filename="${id}.zip"`);
-          try { reply.header('Content-Length', String(statSync(zipPath).size)); } catch {}
+          try { reply.header('Content-Length', String(statSync(zipPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
           return reply.type('application/zip').send(createReadStream(zipPath));
         }
         const targets = new Map<number, string>();
@@ -174,8 +175,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
             upsertArtifact(storage.db, { id: `artifact-${id}-zip`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.zip`, filePath: `data/output/${id}.zip`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.zip`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
-          } catch {}
-        } catch {}
+          } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-routes.ts', e); }
         reply.header('Content-Disposition', `attachment; filename="${id}.zip"`);
         return reply.type('application/zip').send(buf);
       }
@@ -184,7 +185,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const txtPath = `data/output/${id}.txt`;
         if (serveCachedArtifact(txtFileName, txtPath)) {
           reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
-          try { reply.header('Content-Length', String(statSync(txtPath).size)); } catch {}
+          try { reply.header('Content-Length', String(statSync(txtPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
           return reply.type('text/plain; charset=utf-8').send(createReadStream(txtPath));
         }
         const targets = new Map<number, string>();
@@ -198,7 +199,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           const raw = await fsPromises.readFile(`data/tasks/${id}.rvpacker.json`, 'utf-8');
           const parsed: unknown = JSON.parse(raw);
           if (isTxtTemplate(parsed)) text = renderTxt(parsed, targets);
-        } catch {}
+        } catch (e) { logSwallowed('tasks-routes.ts', e); }
         if (text === null) {
           text = renderTxtFromEntries(rows.filter((r) => r.source && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ idx: Number(r.idx ?? 0), source: String(r.source ?? ''), target: targets.get(Number(r.idx ?? 0)) ?? '' })));
         }
@@ -212,8 +213,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
             upsertArtifact(storage.db, { id: `artifact-${id}-rvpacker`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.txt`, filePath: `data/output/${id}.txt`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.txt`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
-          } catch {}
-        } catch {}
+          } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-routes.ts', e); }
         reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
         return reply.type('text/plain; charset=utf-8').send(text);
       }
@@ -224,7 +225,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         if (serveCachedArtifact(shapedFileName, shapedPath)) {
           reply.header('Content-Type', 'application/json');
           reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
-          try { reply.header('Content-Length', String(statSync(shapedPath).size)); } catch {}
+          try { reply.header('Content-Length', String(statSync(shapedPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
           return reply.send(createReadStream(shapedPath));
         }
         const stargets = new Map<number, string>();
@@ -243,8 +244,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
             upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
-          } catch {}
-        } catch {}
+          } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-routes.ts', e); }
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
         return reply.send(stext);
@@ -254,7 +255,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       if (serveCachedArtifact(plainFileName, plainPath)) {
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${id}.json"`);
-        try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch {}
+        try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
         return reply.send(createReadStream(plainPath));
       }
       // 流式写盘：SQL 按 source 字典序迭代 + 分片写，避免全量映射对象与整串序列化尖峰（键序为 source 字典序）
@@ -275,13 +276,13 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           const now = Date.now();
           const taskRow = getTaskNameRow(storage.db, id);
           upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
-        } catch {}
-      } catch {}
+        } catch (e) { logSwallowed('tasks-routes.ts', e); }
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       try {
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${id}.json"`);
-        if (streamOk) { try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch {} }
-      } catch {}
+        if (streamOk) { try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); } }
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // 流式写盘失败兜底：返回内存映射（与旧行为一致）
       if (!streamOk) {
         return buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? '')) })));
@@ -292,22 +293,22 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     app.get('/tasks/:id/progress', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       let stage = 'none', data: unknown = null;
-      try { const r = getCheckpoint(storage.db, id); if (r) { stage = String(r.stage ?? 'none'); try { if (r.data != null) { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) data = parsed.data; } } catch {} } } catch {}
+      try { const r = getCheckpoint(storage.db, id); if (r) { stage = String(r.stage ?? 'none'); try { if (r.data != null) { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) data = parsed.data; } } catch (e) { logSwallowed('tasks-routes.ts', e); } } } catch (e) { logSwallowed('tasks-routes.ts', e); }
       let done = 0, total = 0;
-      try { done = countLedgerDoneAltByTask(storage.db, id); } catch {}
-      try { total = countQueueByTask(storage.db, id); if (!total) total = countLedgerByTask(storage.db, id); } catch {}
+      try { done = countLedgerDoneAltByTask(storage.db, id); } catch (e) { logSwallowed('tasks-routes.ts', e); }
+      try { total = countQueueByTask(storage.db, id); if (!total) total = countLedgerByTask(storage.db, id); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // total = ledger entries count (entries not stored in JSON file)
       try {
         const c = countDistinctLedgerIdxByTask(storage.db, id);
         if (c > 0) total = c;
-      } catch {}
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       let noTranslation = 0;
       let stateCounts: Record<string, number> = {};
       try {
         const agg = countLedgerAggregatesByTasks(storage.db, [id]).get(id);
         noTranslation = agg?.noTranslation ?? 0;
         stateCounts = agg?.stateCounts ?? {};
-      } catch {}
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       const st = runStats.get(id);
       return { stage, data, done, total, noTranslation, stateCounts, terms: getTermAnalysisState(id), ...(st ? { runStats: st } : {}) };
     });
@@ -326,15 +327,15 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           if (r.target) {
             insertEntryVersion(storage.db, { taskId: id, idx: r.idx, target: String(r.target), nodeId: null, selected: 0, createdAt: Date.now() });
           }
-        } catch {}
+        } catch (e) { logSwallowed('tasks-routes.ts', e); }
         // 重置 ledger 为 untranslated（旧译文已落版本行）
         resetLedgerTargetForRetry(storage.db, id, r.idx);
         // 入队
         insertQueuePending(storage.db, { taskId: id, idx: r.idx, sourceHash: String(r.source_hash ?? ''), preferredNode: null, priority: 0 });
       }
       // 清理旧库残留的 failed 队列行（新模型 queue 只用 pending/claimed）
-      try { deleteQueueByStatus(storage.db, id, 'failed'); } catch {}
-      try { deleteQueueByStatus(storage.db, id, 'done'); } catch {}
+      try { deleteQueueByStatus(storage.db, id, 'failed'); } catch (e) { logSwallowed('tasks-routes.ts', e); }
+      try { deleteQueueByStatus(storage.db, id, 'done'); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       setTaskStatus(storage.db, id, 'pending', Date.now());
       broadcast({ type: 'task-retry', id });
       return { ok: true, count: failedRows.length };
@@ -353,10 +354,10 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         // 旧译文已在上一轮运行中保存为版本，此处不再重复保存，避免冗余版本
         // 保留 source 字段，仅重置 target，避免原文丢失
         // 复用/导入已译词条从未入队，先补 queue 行（否则 UPDATE 影响0行、/run 无 pending 可领直接停止）
-        try { insertQueueOrIgnoreForRetranslate(storage.db, { taskId: id, idx: r.idx, sourceHash: String(r.source_hash ?? ''), avoidNode: r.node_id != null ? String(r.node_id) : null }); } catch {}
+        try { insertQueueOrIgnoreForRetranslate(storage.db, { taskId: id, idx: r.idx, sourceHash: String(r.source_hash ?? ''), avoidNode: r.node_id != null ? String(r.node_id) : null }); } catch (e) { logSwallowed('tasks-routes.ts', e); }
          updateQueuePendingAvoid(storage.db, { taskId: id, idx: r.idx, avoidNode: r.node_id != null ? String(r.node_id) : null });
         // 置需重译状态
-        try { markLedgerRetranslate(storage.db, id, r.idx); } catch {}
+        try { markLedgerRetranslate(storage.db, id, r.idx); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       }
       setTaskStatus(storage.db, id, 'pending', Date.now());
       broadcast({ type: 'task-retranslate', id, count: idxs.length });
@@ -416,7 +417,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const taskStatus = getTaskStatus(storage.db, id);
         const task = taskStatus !== undefined ? { status: taskStatus } : undefined;
         if (!includePendingDelete && (task?.status === 'pending_delete' || !task)) return { entries: [] };
-      } catch {}
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       const ledgerRows = listLedgerVersionRowsByStates(storage.db, id, ['retranslated', 'needs_retranslate']);
       const versions = listEntryVersionsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
       type VersionRow = { id: unknown; idx: number; target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
@@ -451,7 +452,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       // 选版即采纳：落 translated（待选择/需重译/首译任一版本选择后均为翻译完成）；选版本后删队列行防再领取
       const newState = 'translated';
       applySelectedVersionToLedger(storage.db, id, v.idx, v.target != null ? String(v.target) : null, newState as typeof ENTRY_STATES[number]);
-      try { deleteQueueEntry(storage.db, id, v.idx); } catch {}
+      try { deleteQueueEntry(storage.db, id, v.idx); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // 统一口径：采纳即清除全部版本记录（所选译文已落 ledger，版本行只为待选择候选存在）
       deleteEntryVersionsByIdx(storage.db, id, v.idx);
       return { ok: true };
@@ -478,7 +479,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         deleteEntryVersionsByTask(storage.db, id);
         deleteGlossaryByTask(storage.db, id);
         deleteTask(storage.db, id);
-        try { const { cleanupAllTaskFiles } = await import('../../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch {}
+        try { const { cleanupAllTaskFiles } = await import('../../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch (e) { logSwallowed('tasks-routes.ts', e); }
         broadcast({ type: 'task-deleted', id });
         return { ok: true, deleted: true, immediate: true, cancelledImport: true };
       }
@@ -489,7 +490,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         deleteLedgerByTask(storage.db, id);
         deleteCheckpointByTask(storage.db, id);
         deleteTask(storage.db, id);
-        try { const { cleanupAllTaskFiles } = await import('../../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch {}
+        try { const { cleanupAllTaskFiles } = await import('../../../application/task/cleanup.js'); await cleanupAllTaskFiles(id); } catch (e) { logSwallowed('tasks-routes.ts', e); }
         broadcast({ type: 'task-deleted', id });
         return { ok: true, deleted: true, immediate: true };
       }
@@ -542,8 +543,8 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           const now = Date.now();
           const taskRow = getTaskNameRow(storage.db, id);
           upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
-        } catch {}
-      } catch {}
+        } catch (e) { logSwallowed('tasks-routes.ts', e); }
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // 延迟删除：先导出，标记待删除时间点，由后台清理任务实际删除
       const deleteAfter = Date.now() + 5 * 60 * 1000;
       markTaskPendingDelete(storage.db, id, deleteAfter, Date.now());
@@ -562,7 +563,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           broadcast({ type: 'task-pause', id: tid });
           affected++;
         }
-      } catch {}
+      } catch (e) { logSwallowed('tasks-routes.ts', e); }
       return { ok: true, affected };
     });
 

@@ -4,6 +4,7 @@
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import { resolve, isAbsolute, sep } from 'node:path';
 import { getSetting as repoGetSetting, setSetting as repoSetSetting, getProxySetting } from '../../infrastructure/storage/repositories/settings.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 export function sanitizeName(value: unknown): string {
   return String(value ?? '').replace(/[\\/\x00-\x1f\x7f]/g, '').trim();
@@ -33,11 +34,11 @@ export function getSetting(storage: Storage, key: string): string | null {
   try {
     const v = repoGetSetting(storage.db, key);
     if (v !== undefined) return v;
-  } catch {}
+  } catch (e) { logSwallowed('http-helpers.ts', e); }
   try {
     const v2 = getProxySetting(storage.db, key);
     if (v2 !== undefined) return v2;
-  } catch {}
+  } catch (e) { logSwallowed('http-helpers.ts', e); }
   return null;
 }
 

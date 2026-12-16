@@ -4,6 +4,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedGet } from './statement-cache.js';
+import { logSwallowed } from '../logging/logger.js';
 
 /**
  * 入队条目（忽略重复）。
@@ -36,7 +37,7 @@ export function enqueueMany(db: DatabaseSync, taskId: string, entries: EnqueueEn
     }
     db.exec('COMMIT');
   } catch (err) {
-    try { db.exec('ROLLBACK'); } catch {}
+    try { db.exec('ROLLBACK'); } catch (e) { logSwallowed('queue.ts', e); }
     throw err;
   }
 }

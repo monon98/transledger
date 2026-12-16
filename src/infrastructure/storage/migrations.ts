@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_NODES } from './seeds.js';
 import { PragmaTableInfoRowSchema } from '../../domain/translation/api-schemas.js';
 import { isNoTranslationText } from '../../domain/text/special.js';
+import { logSwallowed } from '../logging/logger.js';
 
 export const MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -166,12 +167,12 @@ export const MIGRATIONS: Migration[] = [
     version: 1,
     up: (db) => {
       // 兼容旧库：补齐各表列（幂等，已存在则忽略）
-      const alter = (sql: string) => { try { db.exec(sql); } catch {} };
+      const alter = (sql: string) => { try { db.exec(sql); } catch (e) { logSwallowed('migrations.ts', e); } };
       for (const col of ["circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0', 'max_concurrent INTEGER NOT NULL DEFAULT 5']) alter(`ALTER TABLE nodes ADD COLUMN ${col}`);
       alter('ALTER TABLE glossary ADD COLUMN task_id TEXT');
       upgradeGlossaryPk(db);
       alter('ALTER TABLE glossary ADD COLUMN count INTEGER NOT NULL DEFAULT 1');
-      try { db.exec("UPDATE glossary SET task_id='' WHERE task_id IS NULL"); } catch {}
+      try { db.exec("UPDATE glossary SET task_id='' WHERE task_id IS NULL"); } catch (e) { logSwallowed('migrations.ts', e); }
       alter('ALTER TABLE glossary ADD COLUMN normalized_key TEXT');
       alter('ALTER TABLE glossary ADD COLUMN cluster_id TEXT');
       alter("ALTER TABLE glossary ADD COLUMN source TEXT NOT NULL DEFAULT 'extracted'");
@@ -195,19 +196,19 @@ export const MIGRATIONS: Migration[] = [
     version: 2,
     up: (db) => {
       // v2 结构迁移：添加 state/state_reason 列与索引（幂等）
-      const alter = (sql: string) => { try { db.exec(sql); } catch {} };
+      const alter = (sql: string) => { try { db.exec(sql); } catch (e) { logSwallowed('migrations.ts', e); } };
       alter(`ALTER TABLE ledger ADD COLUMN state TEXT NOT NULL DEFAULT 'untranslated'`);
       alter(`ALTER TABLE ledger ADD COLUMN state_reason TEXT`);
-      try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_task_state ON ledger(task_id, state)`); } catch {}
+      try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_task_state ON ledger(task_id, state)`); } catch (e) { logSwallowed('migrations.ts', e); }
       // 删除旧索引（结构变更、无数据依赖）
-      try { db.exec(`DROP INDEX IF EXISTS idx_ledger_retranslate`); } catch {}
+      try { db.exec(`DROP INDEX IF EXISTS idx_ledger_retranslate`); } catch (e) { logSwallowed('migrations.ts', e); }
     },
   },
   {
     version: 3,
     up: (db) => {
       // v3 状态拆分：过载的 untranslatable 按 state_reason 拆为 kept_original（保留原文）与 gate_failed（门禁未过）
-      const run = (sql: string) => { try { db.exec(sql); } catch {} };
+      const run = (sql: string) => { try { db.exec(sql); } catch (e) { logSwallowed('migrations.ts', e); } };
       run("UPDATE ledger SET state='gate_failed' WHERE state='untranslatable' AND COALESCE(state_reason,'') <> 'keep_original'");
       run("UPDATE ledger SET state='kept_original' WHERE state='untranslatable'");
     },
@@ -217,14 +218,14 @@ export const MIGRATIONS: Migration[] = [
     up: (db) => {
       // v4 聚合覆盖索引：/tasks 的 GROUP BY 聚合（含译文非空 SUM）原需逐行回表判断 target，
       // 表达式索引让聚合可全程走索引（幂等，存量库在升级时补齐）。
-      try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_task_state_done ON ledger(task_id, state, (target IS NOT NULL AND target != ''))`); } catch {}
+      try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_task_state_done ON ledger(task_id, state, (target IS NOT NULL AND target != ''))`); } catch (e) { logSwallowed('migrations.ts', e); }
     },
   },
   {
     version: 5,
     up: (db) => {
       // v5 产物指纹列：导出端点按台账指纹命中已生成文件直接下载，跳过重复渲染（见 getLedgerExportFingerprint）。
-      try { db.exec(`ALTER TABLE artifacts ADD COLUMN fingerprint TEXT`); } catch {}
+      try { db.exec(`ALTER TABLE artifacts ADD COLUMN fingerprint TEXT`); } catch (e) { logSwallowed('migrations.ts', e); }
     },
   },
   {
@@ -232,7 +233,7 @@ export const MIGRATIONS: Migration[] = [
     up: (db) => {
       // v6 取消 gate_failed 终态：存量 gate_failed/retranslated（待选择）条目改回未翻译、清空翻译版本行、
       // 补队列行待重新领取（新流程下门禁失败会全节点串行遍历、全败统一待选择，存量不再保留旧候选）；受影响任务回 pending。
-      const run = (sql: string) => { try { db.exec(sql); } catch {} };
+      const run = (sql: string) => { try { db.exec(sql); } catch (e) { logSwallowed('migrations.ts', e); } };
       run(`UPDATE tasks SET status='pending' WHERE status='done' AND id IN (SELECT task_id FROM ledger WHERE state IN ('gate_failed','retranslated'))`);
       run(`INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status) SELECT task_id, idx, source_hash, 'pending' FROM ledger WHERE state IN ('gate_failed','retranslated')`);
       run(`DELETE FROM entry_versions WHERE (task_id, idx) IN (SELECT task_id, idx FROM ledger WHERE state IN ('gate_failed','retranslated'))`);
@@ -262,22 +263,22 @@ function upgradeGlossaryPk(db: DatabaseSync): void {
       db.exec('ALTER TABLE glossary_new RENAME TO glossary');
       db.exec('CREATE INDEX IF NOT EXISTS idx_glossary_task_id ON glossary(task_id)');
     }
-  } catch {}
-  try { db.exec("UPDATE glossary SET task_id='' WHERE task_id IS NULL"); } catch {}
+  } catch (e) { logSwallowed('migrations.ts', e); }
+  try { db.exec("UPDATE glossary SET task_id='' WHERE task_id IS NULL"); } catch (e) { logSwallowed('migrations.ts', e); }
 }
 
 function seedDefaults(db: DatabaseSync): void {
   // 默认设置与种子节点。幂等（INSERT OR IGNORE / 空表才播种），任何 user_version 下都执行，
   // 使已盖戳的旧库也能补齐种子（此前仅 v1 门控执行，盖戳旧库 nodes 为空）。
-  try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('artifactRetentionDays', '7', Date.now()); } catch {}
-  try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('logRetentionDays', '30', Date.now()); } catch {}
+  try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('artifactRetentionDays', '7', Date.now()); } catch (e) { logSwallowed('migrations.ts', e); }
+  try { db.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)").run('logRetentionDays', '30', Date.now()); } catch (e) { logSwallowed('migrations.ts', e); }
   try {
     const count = Number((db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as { c?: unknown } | undefined)?.c ?? 0);
     if (count === 0) {
       const stmt = db.prepare('INSERT INTO nodes (id,type,enabled,priority,max_chars,batch,adult,config) VALUES (?,?,?,?,?,?,?,?)');
       for (const n of DEFAULT_NODES) stmt.run(n.id, n.type, n.enabled, n.priority, n.maxChars, n.batch, n.adult, '{}');
     }
-  } catch {}
+  } catch (e) { logSwallowed('migrations.ts', e); }
 }
 
 function ensureColumns(db: DatabaseSync): void {
@@ -308,11 +309,11 @@ function ensureColumns(db: DatabaseSync): void {
     try {
       const rows = PragmaTableInfoRowSchema.array().parse(db.prepare(`PRAGMA table_info(${table})`).all());
       existing = new Set(rows.map((r) => String(r.name ?? '')));
-    } catch {}
+    } catch (e) { logSwallowed('migrations.ts', e); }
     for (const col of cols) {
       const name = col.split(/\s+/)[0] ?? '';
       if (!name || existing.has(name)) continue;
-      try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`); } catch {}
+      try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`); } catch (e) { logSwallowed('migrations.ts', e); }
       existing.add(name);
     }
   }
@@ -491,7 +492,7 @@ export function backfillLedgerState(db: DatabaseSync, opts?: { dryRun?: boolean 
     }
     db.exec('COMMIT');
   } catch (err) {
-    try { db.exec('ROLLBACK'); } catch {}
+    try { db.exec('ROLLBACK'); } catch (e) { logSwallowed('migrations.ts', e); }
     throw err;
   }
   return report;

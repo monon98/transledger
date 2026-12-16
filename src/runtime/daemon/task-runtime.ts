@@ -2,6 +2,7 @@
  * 守护进程任务运行时状态容器。
  */
 import type { WebSocket } from '@fastify/websocket';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 export interface TaskRuntime {
   wsClients: Set<WebSocket>;
@@ -19,7 +20,7 @@ export function createTaskRuntime(): TaskRuntime {
   const wsClients = new Set<WebSocket>();
   const broadcast = (msg: unknown) => {
     const data = JSON.stringify(msg);
-    for (const s of wsClients) { try { s.send(data); } catch {} }
+    for (const s of wsClients) { try { s.send(data); } catch (e) { logSwallowed('task-runtime.ts', e); } }
   };
   const runningTasks = new Set<string>();
   const taskStopFlags = new Map<string, 'paused' | 'cancelled'>();
@@ -38,7 +39,7 @@ export function createTaskRuntime(): TaskRuntime {
     importingTasks.delete(id);
     const waiters = importWaiters.get(id) ?? [];
     importWaiters.delete(id);
-    for (const r of waiters) { try { r(); } catch {} }
+    for (const r of waiters) { try { r(); } catch (e) { logSwallowed('task-runtime.ts', e); } }
   };
   return { wsClients, broadcast, runningTasks, taskStopFlags, runStats, importingTasks, importWaiters, whenImportSettled, settleImport };
 }

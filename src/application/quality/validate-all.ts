@@ -20,6 +20,7 @@ import { countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, 
 import { insertQueuePending } from '../../infrastructure/storage/repositories/queue.js';
 import { hasEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 export interface ValidateAllSummary {
   ok: true;
@@ -58,7 +59,7 @@ export interface ValidateAllDeps {
 
 /** 审计落库（旁路：失败吞掉，绝不阻断校验主流程）。 */
 function auditValidate(db: DatabaseSync, taskId: string, result: string, meta: Record<string, unknown>): void {
-  try { insertAudit(db, { id: randomUUID(), taskId: taskId || null, actor: '', action: 'ledger.validate-all', target: taskId, result, ts: Date.now(), meta: JSON.stringify(meta) }); } catch {}
+  try { insertAudit(db, { id: randomUUID(), taskId: taskId || null, actor: '', action: 'ledger.validate-all', target: taskId, result, ts: Date.now(), meta: JSON.stringify(meta) }); } catch (e) { logSwallowed('validate-all.ts', e); }
 }
 
 export async function validateAllEntries(deps: ValidateAllDeps): Promise<ValidateAllSummary> {
@@ -67,8 +68,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
   // 按 100 行分块事务：块内写入合并提交（减少逐行 autocommit 的 fsync)，让步点提交并释放写锁；BEGIN 失败（外部写事务中）降级 autocommit
   let txnOpen = false;
   const beginTxn = (): void => { if (txnOpen) return; for (let attempt = 0; attempt < 10; attempt++) { try { db.exec('BEGIN IMMEDIATE'); txnOpen = true; return; } catch { txnOpen = false; } } };
-  const commitTxn = (): void => { if (!txnOpen) return; try { db.exec('COMMIT'); } catch {} txnOpen = false; };
-  const rollbackTxn = (): void => { if (!txnOpen) return; try { db.exec('ROLLBACK'); } catch {} txnOpen = false; };
+  const commitTxn = (): void => { if (!txnOpen) return; try { db.exec('COMMIT'); } catch (e) { logSwallowed('validate-all.ts', e); } txnOpen = false; };
+  const rollbackTxn = (): void => { if (!txnOpen) return; try { db.exec('ROLLBACK'); } catch (e) { logSwallowed('validate-all.ts', e); } txnOpen = false; };
   try {
     const grows = GlossaryRowSchema.partial().array().parse(db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(taskId));
     const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] }));
@@ -232,7 +233,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         // 有译文行全规则判定：R1 跳过形态 → no_translation；R2 同文无可译形态 → kept_original；其余跑 R3+R4+R5 门禁
         if (settleByTextRules(idx, source, target)) continue;
         const gate = runGateChecks(source, target);
-        if (gate.termOk && gate.qaOk) { passed++; try { setLedgerValidateSig(db, taskId, idx, sig); } catch {} continue; }
+        if (gate.termOk && gate.qaOk) { passed++; try { setLedgerValidateSig(db, taskId, idx, sig); } catch (e) { logSwallowed('validate-all.ts', e); } continue; }
         const reason = !gate.termOk && !gate.qaOk ? 'term+qa' : !gate.termOk ? 'term' : 'qa';
         countFailedChecks(gate.failedCheckNames);
         let marked = 0;

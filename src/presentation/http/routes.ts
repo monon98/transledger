@@ -30,6 +30,7 @@ import { createRunTranslationService } from '../../application/translation/run-t
 import { registerTasksRoutes } from './routes/tasks-routes.js';
 import { registerTaskImportRoutes } from './routes/task-import-routes.js';
 import { sanitizeName as sanitizeNameFn, safeOutputPath as safeOutputPathFn, errMsg as errMsgFn, rowCount as rowCountFn, getSetting as getSettingFn, setSetting as setSettingFn, getRetentionDays as getRetentionDaysFn } from './http-helpers.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 type Row = Record<string, unknown>;
 type SqlVal = string | number | bigint | null | Uint8Array;
@@ -94,11 +95,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       importDb.exec('COMMIT');
       return r;
     } catch (e) {
-      try { importDb.exec('ROLLBACK'); } catch {}
+      try { importDb.exec('ROLLBACK'); } catch (e) { logSwallowed('routes.ts', e); }
       throw e;
     }
   };
-  try { markImportingTasksFailed(storage.db, Date.now()); } catch {}
+  try { markImportingTasksFailed(storage.db, Date.now()); } catch (e) { logSwallowed('routes.ts', e); }
 
   const { proxyPool, applyProxySettingsSnapshot } = registerProxyRoutes({ app, storage });
   registerNodesRoutes({ app, storage, sanitizeName });
@@ -112,9 +113,9 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
       wsClients.add(socket);
       socket.send(JSON.stringify({ type: 'hello' }));
       socket.on('close', () => wsClients.delete(socket));
-      socket.on('error', (e: Error) => { try { log.error({ scope: 'ws' }, `error: ${errMsg(e)}`); } catch {} });
+      socket.on('error', (e: Error) => { try { log.error({ scope: 'ws' }, `error: ${errMsg(e)}`); } catch (e) { logSwallowed('routes.ts', e); } });
     } catch (e) {
-      try { log.error({ scope: 'ws' }, `handler error: ${errMsg(e)}`); } catch {}
+      try { log.error({ scope: 'ws' }, `handler error: ${errMsg(e)}`); } catch (e) { logSwallowed('routes.ts', e); }
     }
   });
 
@@ -122,11 +123,11 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   const IMPORT_BATCH = 500;
 
   // 崩溃恢复：进程重启时 importingTasks 必为空，DB 中残留的 importing 均为上次未完成的导入
-  try { markImportingTasksFailed(storage.db, Date.now()); } catch {}
+  try { markImportingTasksFailed(storage.db, Date.now()); } catch (e) { logSwallowed('routes.ts', e); }
   const setImportCheckpoint = (id: string, stage: string, data: unknown) => {
     try {
       upsertCheckpoint(storage.db, id, stage, JSON.stringify(data), Date.now());
-    } catch {}
+    } catch (e) { logSwallowed('routes.ts', e); }
   };
   const broadcastImportProgress = (id: string, stage: string, done: number, total: number) => {
     setImportCheckpoint(id, 'importing', { stage, done, total });
@@ -152,8 +153,8 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
     let data: CheckpointPayload | null = null;
     try {
       const r = getCheckpointData(storage.db, id);
-      if (r?.data != null) { try { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) data = parsed.data; } catch {} }
-    } catch {}
+      if (r?.data != null) { try { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) data = parsed.data; } catch (e) { logSwallowed('routes.ts', e); } }
+    } catch (e) { logSwallowed('routes.ts', e); }
     if (data?.stage === 'done') {
       if (data.termsError) return { complete: false, skipped: false, terms: Number(data.terms ?? 0) || 0, error: String(data.termsError) };
       return { complete: true, skipped: !!data.termSkipped, terms: Number(data.terms ?? 0) || 0, error: null };

@@ -14,6 +14,7 @@ import { env } from '../../../config/env.js';
 import { getProxySetting, setProxySetting } from '../../../infrastructure/storage/repositories/settings.js';
 import { clearProxyTables, insertProxyEndpoint, insertProxySubscription, listProxyEndpoints, listProxySubscriptions } from '../../../infrastructure/storage/repositories/proxy.js';
 import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
+import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
 export interface ProxyRouteDeps {
   app: FastifyInstance;
@@ -71,8 +72,8 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     proxyPool.setPickStrategy(p.pickStrategy);
     proxyPool.maxActive = proxyPool.maxActive; // eslint-disable-line no-self-assign -- 触发 setter 按新上限裁剪激活池
     pendingProxySettings = null;
-    try { saveProxy(); } catch {}
-    try { logger.info({ scope: 'proxy' }, `settings applied at run start: ${JSON.stringify(p)}`); } catch {}
+    try { saveProxy(); } catch (e) { logSwallowed('proxy-routes.ts', e); }
+    try { logger.info({ scope: 'proxy' }, `settings applied at run start: ${JSON.stringify(p)}`); } catch (e) { logSwallowed('proxy-routes.ts', e); }
   }
   // 启动时从数据库恢复已保存的代理配置
   try {
@@ -145,8 +146,8 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
           saveProxy();
         }
       }
-    } catch {}
-  } catch {}
+    } catch (e) { logSwallowed('proxy-routes.ts', e); }
+  } catch (e) { logSwallowed('proxy-routes.ts', e); }
   function saveProxy() {
     try {
       const db = storage.db;
@@ -170,9 +171,9 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
         ['pick_strategy', eff.pickStrategy],
       ];
       for (const [k,v] of settings) setProxySetting(db, k, v);
-    } catch {}
+    } catch (e) { logSwallowed('proxy-routes.ts', e); }
   };
-  const proxyLog = (msg: string) => { try { logger.info({ scope: 'proxy' }, msg); } catch {} };
+  const proxyLog = (msg: string) => { try { logger.info({ scope: 'proxy' }, msg); } catch (e) { logSwallowed('proxy-routes.ts', e); } };
   // 备选池定时 ping（按 pingIntervalMs），仅在代理启用时执行
   const runPingLoop = async () => {
     if (proxyPool.enabled) {
@@ -180,7 +181,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
         const before = proxyPool.endpoints.length;
         await proxyPool.healthCheck();
         for (const id of (proxyPool.removedEndpoints ?? [])) {
-          try { insertAudit(storage.db, { id: `ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'endpoint_removed_ping_failed', target: id, result: 'removed', ts: Date.now(), meta: '{}' }); } catch {}
+          try { insertAudit(storage.db, { id: `ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'endpoint_removed_ping_failed', target: id, result: 'removed', ts: Date.now(), meta: '{}' }); } catch (e) { logSwallowed('proxy-routes.ts', e); }
         }
         if (proxyPool.removedEndpoints) proxyPool.removedEndpoints.length = 0;
         saveProxy();
@@ -205,7 +206,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
         for (const u of removed) {
           proxyLog(`subscription auto-removed (refresh failures): ${u}`);
           const meta = beforeMeta.get(u) ?? { failCount: null, lastError: null, lastRefreshAt: null, status: null };
-          try { insertAudit(storage.db, { id: `sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'subscription_auto_removed', target: u, result: 'removed', ts: Date.now(), meta: JSON.stringify({ failCount: meta.failCount ?? null, lastError: meta.lastError ?? null, lastRefreshAt: meta.lastRefreshAt ?? null, status: meta.status ?? null }) }); } catch {}
+          try { insertAudit(storage.db, { id: `sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'subscription_auto_removed', target: u, result: 'removed', ts: Date.now(), meta: JSON.stringify({ failCount: meta.failCount ?? null, lastError: meta.lastError ?? null, lastRefreshAt: meta.lastRefreshAt ?? null, status: meta.status ?? null }) }); } catch (e) { logSwallowed('proxy-routes.ts', e); }
         }
         saveProxy();
         proxyLog(`auto-refresh: imported ${n} (total ${proxyPool.endpoints.length}, subs ${proxyPool.subscriptions.length})`);
@@ -329,7 +330,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     }
     saveProxy();
     proxyLog(`removed subscription ${url} (affected endpoints ${affected})`);
-    try { insertAudit(storage.db, { id: `sub-remove-${Date.now()}`, taskId: null, actor: 'user', action: 'subscription_removed', target: url, result: 'ok', ts: Date.now(), meta: JSON.stringify({ affectedEndpoints: affected, removeEndpoints }) }); } catch {}
+    try { insertAudit(storage.db, { id: `sub-remove-${Date.now()}`, taskId: null, actor: 'user', action: 'subscription_removed', target: url, result: 'ok', ts: Date.now(), meta: JSON.stringify({ affectedEndpoints: affected, removeEndpoints }) }); } catch (e) { logSwallowed('proxy-routes.ts', e); }
     return { removedSubscription: url, affectedEndpoints: affected, removedEndpoints: removeEndpoints ? affected : 0, subscriptions: sortSubs(proxyPool.subscriptions) };
   });
   app.post('/proxy/refresh', { schema: { body: { type: 'object', properties: { url: { type: 'string' } } } } }, async (req) => {
@@ -350,7 +351,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       for (const u of removed) {
         proxyLog(`subscription auto-removed (refresh failures): ${u}`);
         const meta = beforeMeta.get(u) ?? { failCount: null, lastError: null, lastRefreshAt: null, status: null };
-        try { insertAudit(storage.db, { id: `sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'subscription_auto_removed', target: u, result: 'removed', ts: Date.now(), meta: JSON.stringify({ failCount: meta.failCount ?? null, lastError: meta.lastError ?? null, lastRefreshAt: meta.lastRefreshAt ?? null, status: meta.status ?? null }) }) } catch {}
+        try { insertAudit(storage.db, { id: `sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'subscription_auto_removed', target: u, result: 'removed', ts: Date.now(), meta: JSON.stringify({ failCount: meta.failCount ?? null, lastError: meta.lastError ?? null, lastRefreshAt: meta.lastRefreshAt ?? null, status: meta.status ?? null }) }) } catch (e) { logSwallowed('proxy-routes.ts', e); }
       }
       const __sub = url ? proxyPool.subscriptions.find((s) => s.url === url || s.id === url) : null;
       const __sid = __sub?.id ?? url;
@@ -451,7 +452,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
   app.post('/proxy/health', async () => {
     await proxyPool.healthCheck();
     for (const id of (proxyPool.removedEndpoints ?? [])) {
-      try { insertAudit(storage.db, { id: `ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'endpoint_removed_ping_failed', target: id, result: 'removed', ts: Date.now(), meta: '{}' }); } catch {}
+      try { insertAudit(storage.db, { id: `ep-removed-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'endpoint_removed_ping_failed', target: id, result: 'removed', ts: Date.now(), meta: '{}' }); } catch (e) { logSwallowed('proxy-routes.ts', e); }
     }
     if (proxyPool.removedEndpoints) proxyPool.removedEndpoints.length = 0;
     saveProxy();

@@ -44,6 +44,7 @@ import { isUntranslatableShape } from '../../domain/text/special.js';
 import { classifyEntryText } from '../../domain/text/rules.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
 import { writeSourceSortedExportJson } from '../../application/format/export-json.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 type DbNodeRow = { id: unknown; type?: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
@@ -63,7 +64,7 @@ function batchFirst<T>(batch: T[]): T {
 }
 /** EntryKind 瞬时路由标签：认领时按原文现算、不落库；code 类优先本地节点，其余普通。 */
 function entryKindForText(text: string): 'plain' | 'code' | 'keep' {
-  try { const c = classifyEntryText(text); if (c.skipReason === 'code' || c.skipReason === 'id' || c.skipReason === 'command') return 'code'; } catch {}
+  try { const c = classifyEntryText(text); if (c.skipReason === 'code' || c.skipReason === 'id' || c.skipReason === 'command') return 'code'; } catch (e) { logSwallowed('run-translation.ts', e); }
   if (/\b[A-Za-z_][\w]*(_\w+)+\b/.test(text)) return 'code';
   return 'plain';
 }
@@ -159,7 +160,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     }
     runningTasks.add(id);
     // 残留 claimed 回滚 pending（崩溃/强杀时在途批次遗留，否则永远不会被重新认领）
-    try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch {}
+    try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch (e) { logSwallowed('run-translation.ts', e); }
     // 代理池配置一次性下发：开始翻译时把保存的待应用快照真正应用到代理池
     try { applyProxySettingsSnapshot(); } catch (e) { log.warn({ taskId: id, error: errMsg(e) }, 'apply proxy settings snapshot failed'); }
     taskStopFlags.delete(id);
@@ -206,7 +207,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             profSwitches = { localEnabled: raw.localEnabled === true, paidEnabled: raw.paidEnabled === true, batchEnabled: raw.batchEnabled !== false };
             log.info({ taskId: id, profile: pname, ...profSwitches }, 'profile switches applied');
           }
-        } catch {}
+        } catch (e) { logSwallowed('run-translation.ts', e); }
         const schedNodes = dbNodes
           .filter(n => !!n.enabled)
           .map(n => ({ id: String(n.id), type: String(n.type ?? 'free'), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: Math.max(1, Number(n.max_concurrent ?? 5) || 5), batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }))
@@ -243,7 +244,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               siblingReuseCache.set(sourceHash, hit);
               return hit;
             }
-          } catch {}
+          } catch (e) { logSwallowed('run-translation.ts', e); }
           return null;
         };
         const processOne = async (batch: { idx: number; sourceHash: string; preferredNode: string | null; avoidNode?: string | null; text: string; sourceText: string; proxyArg?: { host: string; port: number; protocol: 'http' | 'socks5'; username?: string | undefined; password?: string | undefined } | null; usedProxy?: string | null; hadHashEscape?: boolean; protectedTags?: string[]; termPlaceholders?: TermPlaceholder[] }[], reuse?: ReadonlyMap<number, { target: string; nodeId: string }>) => {
@@ -263,7 +264,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, state FROM ledger WHERE task_id=? AND idx=?').get(id, first.idx) ?? null);
                 if (lr?.state === 'needs_retranslate') avoidNodeId = lr?.node_id ?? null;
               }
-            } catch {}
+            } catch (e) { logSwallowed('run-translation.ts', e); }
           }
           let nodeId = first.preferredNode || '';
           if (!nodeId) {
@@ -322,7 +323,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 // ?? null：无台账行时 .get() 返回 undefined，nullable schema 对 undefined 抛错会被吞、入册永不执行
                 const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target, source FROM ledger WHERE task_id=? AND idx=?').get(id, bb.idx) ?? null);
                 recordEntryVersionAttempt(storage.db, id, bb.idx, t, onNode, String(lr?.target ?? ''), String(lr?.source ?? bb.sourceText ?? ''));
-              } catch {}
+              } catch (e) { logSwallowed('run-translation.ts', e); }
             };
             // 收集阶段候选门禁评估（口径同结算：还原三段 → 占位严格计数 → checkTermGate → structure/semantic checks）
             const evaluateCollectedCandidate = async (bb: (typeof batch)[number], rawReturned: string): Promise<{ text: string; passAll: boolean; gateFailNames: string[] }> => {
@@ -350,7 +351,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   const { allowedResidueWordsFromTerms } = await import('../../application/quality/qa-gate.js');
                   allowedResidueWords = allowedResidueWordsFromTerms(terms);
                 }
-              } catch {}
+              } catch (e) { logSwallowed('run-translation.ts', e); }
               let qaStructureFailed = false;
               let qaSemanticFailed = false;
               const names: string[] = [];
@@ -361,7 +362,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 qaStructureFailed = sr.some((c) => !c.passed);
                 qaSemanticFailed = smr.some((c) => !c.passed);
                 names.push(...(placeholderFailed ? ['term-placeholder'] : []), ...(!termGateOk ? ['term-gate'] : []), ...[...sr, ...smr].filter((c) => !c.passed).map((c) => c.name));
-              } catch {}
+              } catch (e) { logSwallowed('run-translation.ts', e); }
               return { text: t, passAll: !placeholderFailed && termGateOk && !qaStructureFailed && !qaSemanticFailed && t.trim().length > 0, gateFailNames: names };
             };
             const failedAttempts: Array<{ nodeId: string; failureType: string; lastError: string | null }> = [];
@@ -371,7 +372,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 入册快照：结算时 isRetranslation 的「有历史版本」判定只认运行开始前已存在的版本行；
             // 本次尝试刚入册的版本不得把首译条目误判为重译（待选择）
             const hadVersionBefore = new Set<number>();
-            for (const bb of batch) { try { if (storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, bb.idx)) hadVersionBefore.add(bb.idx); } catch {} }
+            for (const bb of batch) { try { if (storage.db.prepare('SELECT 1 FROM entry_versions WHERE task_id=? AND idx=? LIMIT 1').get(id, bb.idx)) hadVersionBefore.add(bb.idx); } catch (e) { logSwallowed('run-translation.ts', e); } }
             const reuseAll = !!reuse && reuse.size === batch.length;
             if (reuseAll) {
               results = batch.map((_, ri) => ({ ok: true, text: reuse!.get(ri)!.target }));
@@ -467,13 +468,13 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 }
               }
               if (batchSuccess) {
-                try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch {}
+                try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(nodeId); } catch (e) { logSwallowed('run-translation.ts', e); }
                 sched.recordSuccess(nodeId);
                 sched.recordPairSuccess(fixedUsedProxy, nodeId);
                 entrySuccess = true;
                 break;
               }
-              try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1, last_failure_type=? WHERE id=?').run(failureType ?? 'unknown', nodeId); } catch {}
+              try { storage.db.prepare('UPDATE nodes SET failure_count = failure_count + 1, last_failure_type=? WHERE id=?').run(failureType ?? 'unknown', nodeId); } catch (e) { logSwallowed('run-translation.ts', e); }
               log.debug({ taskId: id, nodeId, failureType: failureType ?? 'unknown', batchSize: batch.length, switches: nodeSwitches + 1 }, 'batch node attempt failed, switching node');
               // 先不冷却：换下一个翻译节点继续试，直到全部节点都不行才统一进冷却
               failedAttempts.push({ nodeId, failureType: failureType ?? 'unknown', lastError });
@@ -500,16 +501,16 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           // 门禁未过补译清单：结算先落待选择，事务提交后由失败收集阶段串行遍历剩余节点补译
           const pendingCollect: Array<{ pos: number; tried: Set<string>; sourceText: string }> = [];
           let settleTxnOpen = false;
-          try { storage.db.exec('BEGIN IMMEDIATE'); settleTxnOpen = true; } catch {}
+          try { storage.db.exec('BEGIN IMMEDIATE'); settleTxnOpen = true; } catch (e) { logSwallowed('run-translation.ts', e); }
           try {
           for (let i = 0; i < batch.length; i++) {
             const b = batch[i];
             if (!b) continue;
             // 结算逐条同步门禁：大批合并时每 25 条让出事件循环，避免结算段长时间占住 HTTP
             if (i > 0 && i % 25 === 0) {
-              if (settleTxnOpen) { try { storage.db.exec('COMMIT'); settleTxnOpen = false; } catch {} }
+              if (settleTxnOpen) { try { storage.db.exec('COMMIT'); settleTxnOpen = false; } catch (e) { logSwallowed('run-translation.ts', e); } }
               await new Promise<void>((resolve) => setImmediate(resolve));
-              if (!settleTxnOpen) { try { storage.db.exec('BEGIN IMMEDIATE'); settleTxnOpen = true; } catch {} }
+              if (!settleTxnOpen) { try { storage.db.exec('BEGIN IMMEDIATE'); settleTxnOpen = true; } catch (e) { logSwallowed('run-translation.ts', e); } }
             }
             const rr = results[i] ?? { ok: false, text: '', error: 'no result' };
             const reuseHit = reuse?.get(i);
@@ -543,7 +544,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT state, target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) ?? null);
               if (lr?.state) priorState = lr.state as EntryState;
               if (lr?.target) priorTarget = String(lr.target);
-            } catch {}
+            } catch (e) { logSwallowed('run-translation.ts', e); }
             let isRetranslation = priorState === 'needs_retranslate' || priorState === 'retranslated';
             if (!isRetranslation && hadVersionBefore.has(b.idx)) isRetranslation = true;
             let hasHistoryVersions = isRetranslation;
@@ -568,7 +569,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 const { allowedResidueWordsFromTerms } = await import('../../application/quality/qa-gate.js');
                 allowedResidueWords = allowedResidueWordsFromTerms(terms);
               }
-            } catch {}
+            } catch (e) { logSwallowed('run-translation.ts', e); }
 
             // QA 门禁（逐条、切分后执行；失败只影响本条，绝不污染批友——t8a）
             let qaStructureFailed = false;
@@ -585,7 +586,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               gateFailNames = [...(placeholderFailed ? ['term-placeholder'] : []), ...(!termGateOk ? ['term-gate'] : []), ...[...structureResults, ...semanticResults].filter(c => !c.passed).map(c => c.name)];
               // t8c 耗尽判定逐条：本条在最终节点仍结构失败、且批内换节点循环已耗尽（去除旧 entrySuccess 批级污染）
               qaStructureExhausted = qaStructureFailed && nodeLoopExhausted && (entryStructureFailedNodes.get(i)?.has(nodeId) ?? false);
-            } catch {}
+            } catch (e) { logSwallowed('run-translation.ts', e); }
             
             // 保留原文自动判定（keep 术语、任一版本都不含保留词；首次翻译同样判定，不再限定重译；
             // 占位失败仅 keep 类失败放行——fixed 丢失仍走待选择，不被吞进保留）
@@ -602,7 +603,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   keepOriginalHit = keepHit.length > 0 && !anyVersionHasKeep;
                 }
               }
-            } catch {}
+            } catch (e) { logSwallowed('run-translation.ts', e); }
             
             // priorState/priorTarget 已在上方结算前读取（重译判定与版本留痕共用）
             
@@ -625,7 +626,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const pendingSelection = resolved.state === 'retranslated';
             if (pendingSelection) {
               // 待选择 = 未采纳：清掉旧选中标记（版本行保留，待用户在重译管理选择）
-              try { storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx); } catch {}
+              try { storage.db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(id, b.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
               // 登记补译清单：已试节点 = 本批失败节点 + 最终节点 + 复用来源节点，收集阶段在其外逐个单条补译
               const triedNodes = new Set<string>(failedSources);
               triedNodes.add(nodeId);
@@ -634,14 +635,14 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             }
             if (resolved.requeue) {
               // t8b：批量/节点运输错误整条回 pending，下一轮换节点/代理重试（不写 failed/待选择）
-              try { releaseQueueEntry(storage.db, id, b.idx); } catch {}
+              try { releaseQueueEntry(storage.db, id, b.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
               continue;
             }
 
             // 确定要保存的 target
             let targetToSave = rr.text;
             if (!rr.ok) {
-              try { const old = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) ?? null); if (old?.target) targetToSave = String(old.target); } catch {}
+              try { const old = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(id, b.idx) ?? null); if (old?.target) targetToSave = String(old.target); } catch (e) { logSwallowed('run-translation.ts', e); }
             }
             
             // 处理特殊状态的 target
@@ -658,12 +659,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             
             // 统一口径：采纳即清除全部版本记录（版本行只为待选择候选存在；译文已落 ledger，待选择候选已在尝试期入册）
             if (resolved.state === 'translated') {
-              try { deleteEntryVersionsByIdx(storage.db, id, b.idx); } catch {}
+              try { deleteEntryVersionsByIdx(storage.db, id, b.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
             }
             
             // 保留原文：统一口径清除版本记录（保留判定已在上方结算前读过版本行；kept 时 ledger target=源文）
             if (resolved.state === 'kept_original') {
-              try { deleteEntryVersionsByIdx(storage.db, id, b.idx); } catch {}
+              try { deleteEntryVersionsByIdx(storage.db, id, b.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
             }
 
             // 根据新 state 处理队列行
@@ -671,7 +672,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               // 保留队列行（pending/claimed），继续处理
             } else {
               // 终态：删除队列行
-              try { deleteQueueEntry(storage.db, id, b.idx); } catch {}
+              try { deleteQueueEntry(storage.db, id, b.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
             }
 
             // 运行复用缓存：本次结算成功的译文供后续批次同 hash 条目复用（待选择不进缓存）
@@ -681,10 +682,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             
           }
           } catch (e) {
-            if (settleTxnOpen) { try { storage.db.exec('ROLLBACK'); settleTxnOpen = false; } catch {} }
+            if (settleTxnOpen) { try { storage.db.exec('ROLLBACK'); settleTxnOpen = false; } catch (e) { logSwallowed('run-translation.ts', e); } }
             throw e;
           }
-          if (settleTxnOpen) { try { storage.db.exec('COMMIT'); settleTxnOpen = false; } catch { try { storage.db.exec('ROLLBACK'); } catch {} } }
+          if (settleTxnOpen) { try { storage.db.exec('COMMIT'); settleTxnOpen = false; } catch { try { storage.db.exec('ROLLBACK'); } catch (e) { logSwallowed('run-translation.ts', e); } } }
           // 失败收集阶段（事务已提交后，避免网络调用持锁）：门禁未过条目在已试节点之外串行单条补译，任一候选全门禁通过即采纳并清除版本记录；全败保留全部版本待选择，error 更新为最后一个被评估候选的失败名
           if (pendingCollect.length > 0) {
             for (const pc of pendingCollect) {
@@ -716,9 +717,9 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   const ev = await evaluateCollectedCandidate(bb, r.text ?? '');
                   if (ev.passAll) {
                     appendLedger(storage.db, { taskId: id, idx: bb.idx, sourceHash: bb.sourceHash, source: pc.sourceText, target: ev.text, origin: 'free', nodeId: candId, attempts: tried.size, error: '', durationMs: Date.now() - t0, state: 'translated' });
-                    try { deleteEntryVersionsByIdx(storage.db, id, bb.idx); } catch {}
+                    try { deleteEntryVersionsByIdx(storage.db, id, bb.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
                     if (bb.sourceHash) siblingReuseCache.set(bb.sourceHash, { target: ev.text, nodeId: candId });
-                    try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(candId); } catch {}
+                    try { storage.db.prepare('UPDATE nodes SET failure_count = 0 WHERE id=?').run(candId); } catch (e) { logSwallowed('run-translation.ts', e); }
                     sched.recordSuccess(candId);
                     sched.recordPairSuccess(fixedUsedProxy, candId);
                     adopted = true;
@@ -733,11 +734,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 }
               }
               if (!adopted && lastFailNames) {
-                try { storage.db.prepare('UPDATE ledger SET error=? WHERE task_id=? AND idx=?').run(lastFailNames, id, bb.idx); } catch {}
+                try { storage.db.prepare('UPDATE ledger SET error=? WHERE task_id=? AND idx=?').run(lastFailNames, id, bb.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
               }
             }
           }
-          try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','no_translation','kept_original') AND target IS NOT NULL AND target != ''").get(id) as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch {}
+          try { const done = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','no_translation','kept_original') AND target IS NOT NULL AND target != ''").get(id) as { c?: unknown } | undefined)?.c)); const total = (rowCount((storage.db.prepare('SELECT COUNT(DISTINCT idx) c FROM ledger WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c)); broadcast({ type: 'task-progress', id, done, total }); } catch (e) { logSwallowed('run-translation.ts', e); }
           // 结算层结果信号（供并发爬坡）：entrySuccess = 至少一个节点成功且至少一条结构通过；整批全失败为 false
           return { ok: entrySuccess };
         };
@@ -752,7 +753,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         }
         const effectiveConcurrency = Math.max(1, Math.min(globalConcurrency, proxyPool?.enabled ? activeProxies : globalConcurrency));
         runStats.set(id, { inFlight: 0, cap: effectiveConcurrency, totalSlots: globalConcurrency, rampAllowed: 1, globalInFlight: globalBudget.snapshot().globalInFlight, globalCap: globalBudget.snapshot().globalCap, byNode: {} });
-        try { storage.db.prepare('UPDATE tasks SET run_started_at=?, run_finished_at=NULL WHERE id=?').run(Date.now(), id); } catch {}
+        try { storage.db.prepare('UPDATE tasks SET run_started_at=?, run_finished_at=NULL WHERE id=?').run(Date.now(), id); } catch (e) { logSwallowed('run-translation.ts', e); }
         let inFlightBatches = 0;
         // 并发渐进爬坡（AIMD）：全局并发只是上限，不是启动目标。初始仅放行 1 批，
         // 每批成功按 +1/limit 加性扩张（约 limit 次成功后 +1），任一批失败折半收缩，
@@ -832,7 +833,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 const lr = LedgerRowSchema.partial().nullable().parse(storage.db.prepare('SELECT node_id, state FROM ledger WHERE task_id=? AND idx=?').get(id, firstRow.idx ?? 0) ?? null);
                 if (lr?.state === 'needs_retranslate') avoidNodeId = lr?.node_id ?? null;
               }
-            } catch {}
+            } catch (e) { logSwallowed('run-translation.ts', e); }
           }
           // 先选代理节点：本批共用这一个代理，之后再按优先级选翻译节点；失败只换翻译节点
           const pickedProxy = proxyPool?.enabled ? proxyPool.pick() : undefined;
@@ -863,14 +864,14 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           try {
             batchTerms = loadGlossarySnapshot().batchTerms;
             if (firstItem.kind !== 'code' && batchTerms.some((t) => t.term && (firstEntry.source ?? '').includes(t.term))) firstItem.kind = 'keep';
-          } catch {}
+          } catch (e) { logSwallowed('run-translation.ts', e); }
           const candidates: { r: (typeof rows)[number]; text: string; sendT: string; protectedTags: string[]; termPlaceholders: TermPlaceholder[] }[] = [];
           let chars = 0;
           const seenHashes = new Set<string>();
           for (const r of rows) {
             const text = byIdx.get(r.idx ?? 0)?.source ?? '';
             // t8f：空源文永不入批（认领时过滤并删队列行，残留空源不会被反复领取）
-            if (!text.trim()) { try { deleteQueueEntry(storage.db, id, r.idx ?? 0); } catch {} continue; }
+            if (!text.trim()) { try { deleteQueueEntry(storage.db, id, r.idx ?? 0); } catch (e) { logSwallowed('run-translation.ts', e); } continue; }
             // 同批同 hash 去重（19 号清单 #13）：同批只送一份，其余留队列，下一批由运行复用缓存/兄弟行直接复用、不再送节点
             const rh = String(r.source_hash ?? '');
             if (rh) { if (seenHashes.has(rh)) continue; seenHashes.add(rh); }
@@ -972,10 +973,10 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         });
         await Promise.all(workers);
         runStats.delete(id);
-        try { const cp = checkpointWal(storage.db); if (cp) log.debug({ taskId: id, ...cp }, 'wal checkpoint after run'); } catch {}
+        try { const cp = checkpointWal(storage.db); if (cp) log.debug({ taskId: id, ...cp }, 'wal checkpoint after run'); } catch (e) { logSwallowed('run-translation.ts', e); }
         const stopFlagC = taskStopFlags.get(id);
         if (stopFlagC) {
-          try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch {}
+          try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch (e) { logSwallowed('run-translation.ts', e); }
           log.info({ taskId: id, stop: stopFlagC }, 'task run stopped before completion; remaining entries stay pending for resume');
         } else {
         // 完成后生成最终输出文件
@@ -993,7 +994,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               for (const r of rows) { if (r.target && r.state !== 'untranslated' && r.state !== 'failed') tmap.set(Number(r.idx ?? 0), String(r.target)); }
               skeletonText = renderJsonSkeletonText(rec.kind, skel, tmap);
             }
-          } catch {}
+          } catch (e) { logSwallowed('run-translation.ts', e); }
           if (skeletonText !== null) {
             // 骨架保形：整串分片写盘并让出事件循环（按字节切片避免代理对切断乱码）
             const fh = await fsPromises.open(`data/output/${id}.json`, 'w');
@@ -1019,13 +1020,13 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const taskRow = TaskRowSchema.partial().nullable().parse(storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) ?? null);
             storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
               .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
-          } catch {}
-        } catch {}
+          } catch (e) { logSwallowed('run-translation.ts', e); }
+        } catch (e) { logSwallowed('run-translation.ts', e); }
         // 完成后清理进程临时文件
         try {
           const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
           await cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
-        } catch {}
+        } catch (e) { logSwallowed('run-translation.ts', e); }
         const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='failed'").get(id) as { c?: unknown } | undefined)?.c));
         if (failedCnt > 0) {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
@@ -1043,7 +1044,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         log.error({ taskId: id, error: errMsg(e) }, 'task run crashed');
         broadcast({ type: 'task-failed', id, error: errMsg(e) });
       } finally {
-        try { storage.db.prepare('UPDATE tasks SET run_finished_at=? WHERE id=?').run(Date.now(), id); } catch {}
+        try { storage.db.prepare('UPDATE tasks SET run_finished_at=? WHERE id=?').run(Date.now(), id); } catch (e) { logSwallowed('run-translation.ts', e); }
         runningTasks.delete(id);
       }
     })();

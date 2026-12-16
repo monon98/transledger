@@ -8,6 +8,7 @@
  */
 import AdmZip from 'adm-zip';
 import { parseTxt, renderTxt, sniffTxt, isTxtTemplate, type TxtTemplate } from './txt.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 type ZipEntry = ReturnType<AdmZip['getEntries']>[number];
 
@@ -381,7 +382,7 @@ function parseJsonObjectProps(text: string, objStart: number): { props: JsonObje
     const keyStart = p;
     const keyEnd = scanJsonStringEnd(text, p);
     let key = text.slice(keyStart, keyEnd);
-    try { const parsed: unknown = JSON.parse(key); if (typeof parsed === 'string') key = parsed; } catch {}
+    try { const parsed: unknown = JSON.parse(key); if (typeof parsed === 'string') key = parsed; } catch (e) { logSwallowed('zip.ts', e); }
     p = skipJsonWs(text, keyEnd);
     if (text.charAt(p) === ':') p++;
     p = skipJsonWs(text, p);

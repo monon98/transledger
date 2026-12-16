@@ -11,6 +11,7 @@ import { logger } from '../logging/logger.js';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { DatabaseSync } from 'node:sqlite';
 import { ProxyEndpointRowSchema, ProxySettingRowSchema, type ProxyEndpointRow, type ProxySettingRow } from '../../domain/translation/api-schemas.js';
+import { logSwallowed } from '../logging/logger.js';
 
 interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'http' | 'socks5'; healthy: boolean; }
 
@@ -46,7 +47,7 @@ function fileSig(dbPath: string): string | null {
 function getProxyDb(dbPath: string): DatabaseSync | null {
   if (!existsSync(dbPath)) {
     if (cachedProxyDb && cachedProxyDbPath === dbPath) {
-      try { cachedProxyDb.close(); } catch {}
+      try { cachedProxyDb.close(); } catch (e) { logSwallowed('proxy-fetch.ts', e); }
       cachedProxyDb = null;
       cachedProxyDbPath = null;
       cachedProxyDbSig = null;
@@ -57,12 +58,12 @@ function getProxyDb(dbPath: string): DatabaseSync | null {
   if (cachedProxyDb && cachedProxyDbPath === dbPath) {
     if (sig && sig === cachedProxyDbSig) return cachedProxyDb;
     // same path but file replaced: reopen
-    try { cachedProxyDb.close(); } catch {}
+    try { cachedProxyDb.close(); } catch (e) { logSwallowed('proxy-fetch.ts', e); }
     cachedProxyDb = null;
     cachedProxyDbPath = null;
     cachedProxyDbSig = null;
   }
-  try { cachedProxyDb?.close(); } catch {}
+  try { cachedProxyDb?.close(); } catch (e) { logSwallowed('proxy-fetch.ts', e); }
   try {
     cachedProxyDb = new DatabaseSync(dbPath);
     cachedProxyDbPath = dbPath;

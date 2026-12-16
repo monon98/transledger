@@ -4,6 +4,7 @@
 
 import { access, constants, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 /**
  * 清理任务相关的临时文件和导出文件。
@@ -39,11 +40,11 @@ export async function cleanupTaskFiles(workDirOrTaskId: string, keepOutput = fal
   }
   // 2. 清理 pending entries 临时文件
   const pendingFile = join('data', 'tasks', `${taskId}.json`);
-  try { await unlink(pendingFile); } catch {}
+  try { await unlink(pendingFile); } catch (e) { logSwallowed('cleanup.ts', e); }
   // 3. 清理导出文件（除非 keepOutput）
   if (!keepOutput) {
     const outputFile = join('data', 'output', `${taskId}.json`);
-    try { await unlink(outputFile); } catch {}
+    try { await unlink(outputFile); } catch (e) { logSwallowed('cleanup.ts', e); }
   }
 }
 
@@ -54,8 +55,8 @@ export async function cleanupTaskFiles(workDirOrTaskId: string, keepOutput = fal
 export async function cleanupAllTaskFiles(taskId: string): Promise<void> {
   await cleanupTaskFiles(taskId, false);
   // zip 任务：清单与每文件模板/骨架目录一并删除
-  try { await rm(join('data', 'tasks', taskId), { recursive: true, force: true }); } catch {}
-  try { await unlink(join('data', 'tasks', `${taskId}.manifest.json`)); } catch {}
+  try { await rm(join('data', 'tasks', taskId), { recursive: true, force: true }); } catch (e) { logSwallowed('cleanup.ts', e); }
+  try { await unlink(join('data', 'tasks', `${taskId}.manifest.json`)); } catch (e) { logSwallowed('cleanup.ts', e); }
 }
 
 /**

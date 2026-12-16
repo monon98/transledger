@@ -7,6 +7,7 @@ import { enqueueMany, claimNext, deleteQueueEntry } from '../../infrastructure/s
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
 import { isSkippableText } from '../../domain/text/rules.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 /** 队列服务接口。 */
 export interface QueueService {
@@ -59,7 +60,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       // 确定要保存的 target
       let targetToSave = r.target;
       if (!r.ok) {
-        try { const old = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (old?.target) targetToSave = String(old.target); } catch {}
+        try { const old = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (old?.target) targetToSave = String(old.target); } catch (e) { logSwallowed('queue-service.ts', e); }
       }
       
       // 处理特殊状态的 target
@@ -73,7 +74,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       
       // 写入 ledger 前捕获旧译文（保留原文留痕用）
       let priorKeptTarget = '';
-      try { const oldRow = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (oldRow?.target && String(oldRow.target) !== String(r.source ?? '')) priorKeptTarget = String(oldRow.target); } catch {}
+      try { const oldRow = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (oldRow?.target && String(oldRow.target) !== String(r.source ?? '')) priorKeptTarget = String(oldRow.target); } catch (e) { logSwallowed('queue-service.ts', e); }
 
       // 写入 ledger
       appendLedger(db, {
@@ -90,7 +91,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
           if (!latestVer && priorKeptTarget) {
             db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(taskId, c.idx, priorKeptTarget, r.nodeId ? String(r.nodeId) : 'manual', 0, Date.now() - 1000);
           }
-        } catch {}
+        } catch (e) { logSwallowed('queue-service.ts', e); }
       }
       
       // 根据新 state 处理队列行

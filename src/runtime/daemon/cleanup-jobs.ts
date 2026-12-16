@@ -13,38 +13,39 @@ import { listExpiredOrDeletedArtifacts, deleteArtifactById, countArtifactsByTask
 import { deleteAuditOlderThan } from '../../infrastructure/storage/repositories/audit.js';
 import { getSetting as repoGetSetting } from '../../infrastructure/storage/repositories/settings.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => void, log: (msg: string) => void): Promise<void> {
   try {
     const expiredIds = listExpiredPendingDeleteTaskIds(storage.db, Date.now());
     for (const id of expiredIds) {
-      try { deleteTask(storage.db, id); } catch {}
-      try { deleteQueueByTask(storage.db, id); } catch {}
-      try { deleteLedgerByTask(storage.db, id); } catch {}
-      try { deleteCheckpointByTask(storage.db, id); } catch {}
-      try { deleteEntryVersionsByTask(storage.db, id); } catch {}
+      try { deleteTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      try { deleteQueueByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      try { deleteLedgerByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      try { deleteCheckpointByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      try { deleteEntryVersionsByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       // clean task files and exported output
       try {
         for (const pp of [`data/tasks/${id}.json`, `data/output/${id}.json`]) {
-          try { await unlink(pp); } catch {}
+          try { await unlink(pp); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
         }
         const workDir = `data/work/${id}`;
-        try { await rm(workDir, { recursive: true, force: true }); } catch {}
-      } catch {}
-      try { broadcast({ type: 'task-deleted', id }); } catch {}
+        try { await rm(workDir, { recursive: true, force: true }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      try { broadcast({ type: 'task-deleted', id }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
     }
-  } catch {}
+  } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
   // 崩溃恢复：将上次异常退出时遗留的 running 任务标记为 pending（可重新运行）
   try {
     const running = listRunningTaskIds(storage.db).map((id) => ({ id }));
     for (const r of running) {
-      try { setTaskStatus(storage.db, r.id, 'pending', Date.now()); } catch {}
+      try { setTaskStatus(storage.db, r.id, 'pending', Date.now()); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       // 队列 claimed 残留一并回滚 pending，否则崩溃时在途批次永远不会被重新认领
-      try { resetClaimedQueue(storage.db, r.id); } catch {}
+      try { resetClaimedQueue(storage.db, r.id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       log(`crash recovery: task ${r.id} reset from running to pending`);
     }
-  } catch {}
+  } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
   // 孤儿文件清理：删除 data/tasks/ 和 data/output/ 中无对应 DB 记录的文件
   try {
@@ -56,11 +57,11 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
         const id = f.replace(/\.json$/, '');
         const exists = taskExists(storage.db, id);
         if (!exists) {
-          try { await unlink(join(dir, f)); } catch {}
+          try { await unlink(join(dir, f)); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
         }
       }
     }
-  } catch {}
+  } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
   // 产物保留期清理：删除过期/已删除登记的产物文件与记录
   try {
@@ -78,8 +79,8 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
     const rows = listExpiredOrDeletedArtifacts(storage.db, now, (() => { const v = repoGetSetting(storage.db, 'artifactRetentionDays'); const n = v != null ? Number(v) : 7; return Number.isFinite(n) && n > 0 ? Math.floor(n) : 7; })());
     for (const r of rows) {
       const fp = safeArtifactPath(r.file_path ?? r.file_name);
-      if (fp) { try { await unlink(fp); } catch {} }
-      try { deleteArtifactById(storage.db, r.id); } catch {}
+      if (fp) { try { await unlink(fp); } catch (e) { logSwallowed('cleanup-jobs.ts', e); } }
+      try { deleteArtifactById(storage.db, r.id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       // 原始产物（导入模板）保留至最终产物一并删除：该任务无剩余产物记录时删除原始模板文件
       try {
         const tid = r.task_id ? String(r.task_id).replace(/[\\/]/g, '') : '';
@@ -87,28 +88,28 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
           const tasksBase = resolve(process.cwd(), 'data/tasks');
           for (const fn of [`${tid}.rvpacker.json`, `${tid}.json`]) {
             const ofp = resolve(tasksBase, fn);
-            if (ofp.startsWith(tasksBase + sep)) { try { await unlink(ofp); } catch {} }
+            if (ofp.startsWith(tasksBase + sep)) { try { await unlink(ofp); } catch (e) { logSwallowed('cleanup-jobs.ts', e); } }
           }
           // zip 任务：清单与每文件模板/骨架目录一并删除
           const manifestDir = resolve(tasksBase, tid);
-          if (manifestDir.startsWith(tasksBase + sep)) { try { await rm(manifestDir, { recursive: true, force: true }); } catch {} }
+          if (manifestDir.startsWith(tasksBase + sep)) { try { await rm(manifestDir, { recursive: true, force: true }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); } }
         }
-      } catch {}
+      } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
     }
-  } catch {}
+  } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
   // 审计日志保留期清理（默认30天，可配置）
   try {
     const getSetting = (key: string): string | null => {
-      try { return repoGetSetting(storage.db, key) ?? null; } catch {}
+      try { return repoGetSetting(storage.db, key) ?? null; } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       return null;
     };
     const v = getSetting('logRetentionDays');
     const n = v != null ? Number(v) : 30;
     const days = Number.isFinite(n) && n > 0 ? n : 30;
     const cutoff = Date.now() - days * 86400000;
-    try { deleteAuditOlderThan(storage.db, cutoff); } catch {}
-  } catch {}
+    try { deleteAuditOlderThan(storage.db, cutoff); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+  } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
   // 轮转日志保留：logger 的同步轮转流负责切分（写前检查大小、先关句柄再改名），
   // 这里只处理已切分并关闭的旧文件：超过保留期（logRetentionDays，默认30天）删除，
@@ -123,22 +124,22 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
     const cutoff = Date.now() - days * 86400000;
     const compressCutoff = Date.now() - 3600000;
     let names: string[] = [];
-    try { names = await readdir(dir); } catch {}
+    try { names = await readdir(dir); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
     for (const name of names) {
       if (!name.startsWith(`${base}.`)) continue;
       const fp = join(dir, name);
       let st;
       try { st = await stat(fp); } catch { continue; }
-      if (st.mtimeMs < cutoff) { try { await unlink(fp); } catch {} continue; }
+      if (st.mtimeMs < cutoff) { try { await unlink(fp); } catch (e) { logSwallowed('cleanup-jobs.ts', e); } continue; }
       if (!name.endsWith('.gz') && st.size > 0 && st.mtimeMs < compressCutoff) {
         const gzPath = `${fp}.gz`;
         try {
-          try { await unlink(gzPath); } catch {}
+          try { await unlink(gzPath); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
           await pipeline(createReadStream(fp), createGzip(), createWriteStream(gzPath));
           await unlink(fp);
-        } catch {}
+        } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       }
     }
-  } catch {}
+  } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
 }

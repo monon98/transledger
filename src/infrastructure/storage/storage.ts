@@ -4,6 +4,7 @@
 
 import { openDb } from './db.js';
 import { runMigrations } from './migrations.js';
+import { logSwallowed } from '../logging/logger.js';
 
 
 /** 存储句柄。 */
@@ -28,7 +29,7 @@ export function createStorage(dbPath: string): Storage {
   db.exec('COMMIT');
 
   } catch (e) {
-    try { db.exec('ROLLBACK'); } catch {}
+    try { db.exec('ROLLBACK'); } catch (e) { logSwallowed('storage.ts', e); }
     throw e;
   }
   let closed = false;
@@ -36,8 +37,8 @@ export function createStorage(dbPath: string): Storage {
   return { db, ping: () => { try { pingStmt.get(); return true; } catch { return false; } }, close: () => {
     if (closed) return;
     closed = true;
-    try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
-    try { db.exec('PRAGMA optimize'); } catch {}
-    try { db.close(); } catch {}
+    try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch (e) { logSwallowed('storage.ts', e); }
+    try { db.exec('PRAGMA optimize'); } catch (e) { logSwallowed('storage.ts', e); }
+    try { db.close(); } catch (e) { logSwallowed('storage.ts', e); }
   } };
 }

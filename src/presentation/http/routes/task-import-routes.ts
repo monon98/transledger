@@ -13,6 +13,7 @@ import { insertImportingTask, getTaskStatus } from '../../../infrastructure/stor
 import { listLedgerSourcesByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { getCheckpointData } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { CheckpointPayloadSchema, type CheckpointPayload } from '../../../infrastructure/storage/checkpoint.js';
+import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
 export interface TaskImportRouteDeps {
   app: FastifyInstance;
@@ -157,7 +158,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
       if (!sources.length) return { ok: false, error: 'no-entries', message: '任务没有可分析的源文本，无法进行术语分析' };
       // 先保留既有 checkpoint（done 时含导入计数）；提取过程中的进度广播会临时覆盖，结束后合并写回
       let prevData: CheckpointPayload | null = null;
-      try { const r = getCheckpointData(storage.db, id); if (r?.data != null) { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) prevData = parsed.data; } } catch {}
+      try { const r = getCheckpointData(storage.db, id); if (r?.data != null) { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) prevData = parsed.data; } } catch (e) { logSwallowed('task-import-routes.ts', e); }
       try {
         broadcastImportProgress(id, 'terms', 0, sources.length);
         const { termCount, derivedCount } = await runTermExtraction(id, sources, (doneCount, tot) => broadcastImportProgress(id, 'terms', doneCount, tot));

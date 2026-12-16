@@ -10,6 +10,7 @@ import { listAuditRecent, listAuditAll } from '../../../infrastructure/storage/r
 import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArtifactDeleted, deleteArtifactByIdOrFileName, countArtifactsByTask } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { setSetting as repoSetSetting, getSetting as repoGetSetting } from '../../../infrastructure/storage/repositories/settings.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel, LOG_LEVELS } from '../../../infrastructure/logging/logger.js';
+import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
 type ArtifactRow = {
   id?: unknown; task_id?: unknown; task_name?: unknown; file_name?: unknown; file_path?: unknown;
@@ -78,7 +79,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   app.get('/artifacts/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
     const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
     let rec: ArtifactRow | undefined = undefined;
-    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch {}
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
     if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
@@ -106,7 +107,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   app.get('/artifacts/:id/download', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
     const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
     let rec: ArtifactRow | undefined = undefined;
-    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch {}
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
     if (!rec || rec.deleted_at || (typeof rec.expires_at === 'number' && rec.expires_at <= Date.now())) { reply.code(404); return { error: 'not found' }; }
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
@@ -152,23 +153,23 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   app.delete('/artifacts/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req) => {
     const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
     let rec: ArtifactRow | undefined = undefined;
-    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch {}
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
     const fileName = rec ? sanitizeName(rec.file_name ?? dec) : dec;
     const fp = rec ? safeOutputPath(rec.file_path ?? fileName) : safeOutputPath(fileName);
     if (fp) {
-      try { const { unlink } = await import('node:fs/promises'); await unlink(fp); } catch {}
+      try { const { unlink } = await import('node:fs/promises'); await unlink(fp); } catch (e) { logSwallowed('ops-routes.ts', e); }
     }
-    try { markArtifactDeleted(storage.db, dec, Date.now()); } catch {}
-    try { deleteArtifactByIdOrFileName(storage.db, dec); } catch {}
+    try { markArtifactDeleted(storage.db, dec, Date.now()); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { deleteArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
     // 原始产物（导入模板）保留至最终产物一并删除：该任务无剩余产物记录时删除原始模板文件
     try {
       const tid = rec?.task_id ? sanitizeName(rec.task_id) : '';
       if (tid && countArtifactsByTask(storage.db, tid) === 0) {
         const { unlink } = await import('node:fs/promises');
-        try { await unlink(`data/tasks/${tid}.rvpacker.json`); } catch {}
-        try { await unlink(`data/tasks/${tid}.json`); } catch {}
+        try { await unlink(`data/tasks/${tid}.rvpacker.json`); } catch (e) { logSwallowed('ops-routes.ts', e); }
+        try { await unlink(`data/tasks/${tid}.json`); } catch (e) { logSwallowed('ops-routes.ts', e); }
       }
-    } catch {}
+    } catch (e) { logSwallowed('ops-routes.ts', e); }
     return { ok: true };
   });
 
@@ -183,8 +184,8 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
   app.get('/settings/entry-concurrency', async () => ({ value: getEntryConcurrency() }));
   app.post('/settings/entry-concurrency', { schema: { body: { type: 'object', required: ['value'], properties: { value: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
     const v = Math.max(1, Math.min(200, Math.floor(Number((req.body as { value?: unknown } | null)?.value)) || 5));
-    try { repoSetSetting(storage.db, 'entryConcurrency', String(v)); } catch {}
-    try { logger.info({ scope: 'settings', entryConcurrency: v }, 'entry-concurrency updated'); } catch {}
+    try { repoSetSetting(storage.db, 'entryConcurrency', String(v)); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { logger.info({ scope: 'settings', entryConcurrency: v }, 'entry-concurrency updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
     return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
@@ -201,9 +202,9 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     const body = (req.body ?? null) as { level?: unknown; value?: unknown } | null;
     const raw = body?.level ?? body?.value;
     if (!isLogLevel(raw)) return { error: 'invalid log level' };
-    try { repoSetSetting(storage.db, 'logLevel', raw); } catch {}
+    try { repoSetSetting(storage.db, 'logLevel', raw); } catch (e) { logSwallowed('ops-routes.ts', e); }
     setLogLevel(raw);
-    try { logger.warn({ scope: 'settings', logLevel: raw }, 'log level updated'); } catch {}
+    try { logger.warn({ scope: 'settings', logLevel: raw }, 'log level updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
     return { ok: true, level: raw };
   });
 
@@ -245,7 +246,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
             if (ymd && !name.includes(ymd)) continue;
             rotatedFiles.push(pathMod.join(dir, name));
           }
-        } catch {}
+        } catch (e) { logSwallowed('ops-routes.ts', e); }
       }
       const logFiles = [...rotatedFiles, env.LOG_PATH];
       // 有界保留（M2）：仅保留当页窗口，或 tail/无参数模式下末尾 N 行；total 用计数器精确统计，不再全量驻留

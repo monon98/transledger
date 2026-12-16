@@ -12,6 +12,7 @@ import { ENTRY_STATES } from '../../domain/translation/api-schemas.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
 import { promoteGlossaryTerm } from '../../infrastructure/storage/repositories/glossary.js';
 import { validateAllEntries, type ValidateAllSummary } from '../quality/validate-all.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown };
@@ -81,7 +82,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const targets = new Map<string, string | null>();
     for (const c of candidates) {
       let existing: string | null = null;
-      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term, c.normalizedKey) ?? null); if (row?.target) existing = String(row.target); } catch {}
+      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term, c.normalizedKey) ?? null); if (row?.target) existing = String(row.target); } catch (e) { logSwallowed('task-import-service.ts', e); }
       targets.set(c.normalizedKey, existing);
     }
 // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
@@ -127,7 +128,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
               derivedCount += Number((r as { changes?: unknown }).changes ?? 0);
             }
           });
-          for (const g of matched) { try { promoteGlossaryTerm(importDb, String(g.term ?? ''), Date.now()); } catch {} }
+          for (const g of matched) { try { promoteGlossaryTerm(importDb, String(g.term ?? ''), Date.now()); } catch (e) { logSwallowed('task-import-service.ts', e); } }
         }
       }
     } catch (e) { if (e === IMPORT_ABORTED) throw e; }
@@ -239,12 +240,12 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         try {
           const man: { files?: Array<{ kind?: unknown }> } = JSON.parse(await readFileAsync(`data/tasks/${baseIdStr}/manifest.json`, 'utf-8'));
           for (const f of man.files ?? []) if (typeof f.kind === 'string') baseKinds.add(f.kind);
-        } catch {}
+        } catch (e) { logSwallowed('task-import-service.ts', e); }
         if (baseKinds.size === 0) {
           try {
             const tpl: { separator?: unknown; format?: unknown } = JSON.parse(await readFileAsync(`data/tasks/${baseIdStr}.rvpacker.json`, 'utf-8'));
             if (tpl.format === 'txt' || tpl.format === 'rvpacker-txt') baseKinds.add(tpl.separator === '|||' ? 'txt-pipe' : tpl.separator === '\t' ? 'txt-tab' : 'txt-sep');
-          } catch {}
+          } catch (e) { logSwallowed('task-import-service.ts', e); }
         }
       }
       // 相同格式才继承：json-array/json-map 互认；其余须精确同 kind。不同格式统一不保留继承译文（走待译）。
@@ -415,7 +416,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         if (e === IMPORT_ABORTED) throw e;
         validationError = errMsg(e);
         log.error({ taskId: id, error: validationError }, 'import auto validate failed');
-        try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import-validate', target: id, result: 'failed', ts: Date.now(), meta: JSON.stringify({ total, error: validationError }) }); } catch {}
+        try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import-validate', target: id, result: 'failed', ts: Date.now(), meta: JSON.stringify({ total, error: validationError }) }); } catch (e) { logSwallowed('task-import-service.ts', e); }
       }
       const validationMeta = validationSummary
         ? { validation: { checked: validationSummary.checked, passed: validationSummary.passed, needsRetranslate: validationSummary.needsRetranslate, byReason: validationSummary.byReason, byCheck: validationSummary.byCheck, byDisposition: validationSummary.byDisposition, scope: incrementalValidate ? 'incremental' : 'full', ...(incrementalValidate ? { reusedSkipped: reusedRows.length } : {}), durationMs: validationSummary.durationMs } }
@@ -435,7 +436,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       }
       const importDoneMeta = { total, reused: reusedRows.length, imported: importedWork.length, pending: finalPending, terms: termCount, termSkipped, noTranslation: finalNoTranslation, ...(importMatchStats ?? {}), reusedByState, reusedTargetEqualsSource, ...validationMeta };
       log.info({ taskId: id, ...importDoneMeta, ...(termError ? { termError } : {}) }, 'task import done');
-      try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import', target: id, result: 'done', ts: Date.now(), meta: JSON.stringify(importDoneMeta) }); } catch {}
+      try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import', target: id, result: 'done', ts: Date.now(), meta: JSON.stringify(importDoneMeta) }); } catch (e) { logSwallowed('task-import-service.ts', e); }
       broadcast({ type: 'task-imported', id, name, total, reused: reusedRows.length, imported: importedWork.length, pending: finalPending, terms: termCount, termSkipped, noTranslation: finalNoTranslation, ...validationMeta, ...(termError ? { termsError: termError } : {}) });
       // 兼容旧前端：既有 task-created 监听在导入真正完成时才触发刷新
       broadcast({ type: 'task-created', id, name });
@@ -446,7 +447,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       }
       const message = errMsg(e);
       log.error({ taskId: id, error: message }, 'task import failed');
-      try { importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id); } catch {}
+      try { importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id); } catch (e) { logSwallowed('task-import-service.ts', e); }
       setImportCheckpoint(id, 'import-error', { stage: 'error', done: total, total, error: message });
       broadcast({ type: 'task-import-error', id, error: message });
     } finally {

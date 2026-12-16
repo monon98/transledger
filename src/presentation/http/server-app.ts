@@ -18,6 +18,7 @@ import { registerAuth } from './routes/auth.js';
 import { registerStaticWeb } from './static-web.js';
 import { runCleanup } from '../../runtime/daemon/cleanup-jobs.js';
 import { startWsPush } from './ws-push.js';
+import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 const redactUrl = (url: unknown): string => String(url ?? '').replace(/([?&](?:token|ticket)=)[^&\s]*/gi, '$1***');
 
@@ -32,15 +33,15 @@ export async function buildServer(dbPath: string) {
   try {
     const savedLevel = repoGetSetting(storage.db, 'logLevel');
     if (savedLevel && isLogLevel(savedLevel)) setLogLevel(savedLevel);
-  } catch {}
-  const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch {} };
+  } catch (e) { logSwallowed('server-app.ts', e); }
+  const log = (msg: string) => { try { logger.info({ scope: 'daemon' }, msg); } catch (e) { logSwallowed('server-app.ts', e); } };
   log(`daemon starting (log level ${getLogLevel()})`);
 
   // 请求旁路日志钩子（须在路由注册前加，保证作用于全部路由）：onRequest 只记起始时刻，
   // onResponse 按升格策略落日志——错误(>=400)、慢请求(>1s)、关键写接口(校验/导入/ledger 写)记 info，
   // 其余维持 debug（默认 info 级别下不落盘）。钩子内全部 fail-open。
   const reqStarts = new WeakMap<object, number>();
-  app.addHook('onRequest', async (req) => { try { reqStarts.set(req, Date.now()); } catch {} });
+  app.addHook('onRequest', async (req) => { try { reqStarts.set(req, Date.now()); } catch (e) { logSwallowed('server-app.ts', e); } });
   app.addHook('onResponse', async (req, reply) => {
     try {
       const startedAt = reqStarts.get(req);
@@ -58,7 +59,7 @@ export async function buildServer(dbPath: string) {
       if (reply.statusCode >= 400 || watched || (durationMs != null && durationMs > 1000)) logger.info(fields, 'http');
       // 查看日志本身不记常规行：其 url 含搜索词/q 参数，记下来会回写污染日志（按词搜索时自引用）
       else if (pathOnly !== '/logs') logger.debug(fields, 'http');
-    } catch {}
+    } catch (e) { logSwallowed('server-app.ts', e); }
   });
   app.addHook('onSend', async (_req, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -98,7 +99,7 @@ export async function buildServer(dbPath: string) {
           if (process.report?.writeReport) process.report.writeReport(reportPath);
           else reportPath = '';
         } catch { reportPath = ''; }
-        try { logger.warn({ scope: 'daemon', driftMs, ...snap, ...(reportPath ? { reportPath } : {}) }, 'event loop stall detected, diagnostic report written'); } catch {}
+        try { logger.warn({ scope: 'daemon', driftMs, ...snap, ...(reportPath ? { reportPath } : {}) }, 'event loop stall detected, diagnostic report written'); } catch (e) { logSwallowed('server-app.ts', e); }
       },
     });
     watchdog.start();
