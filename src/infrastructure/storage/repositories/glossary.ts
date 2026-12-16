@@ -53,7 +53,12 @@ export function updateFixedGlossaryTargetByTerm(db: DatabaseSync, term: string, 
 
 /** 仅回填指定作用域的 fixed 行译文。 */
 export function updateFixedGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string): void {
-  cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=? AND kind='fixed'").run(target, term, taskId);
+  if (taskId) {
+    cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=? AND kind='fixed'").run(target, term, taskId);
+  } else {
+    // 全局行历史上 task_id 可能为 '' 或 NULL，统一按全局更新。
+    cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND (task_id IS NULL OR task_id='') AND kind='fixed'").run(target, term);
+  }
 }
 
 export function updateGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string): void {

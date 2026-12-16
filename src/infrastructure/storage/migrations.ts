@@ -164,6 +164,24 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 CREATE INDEX IF NOT EXISTS idx_nodes_priority ON nodes(priority DESC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(ts);
+CREATE TABLE IF NOT EXISTS glossary_translate_jobs (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0,
+  processed INTEGER NOT NULL DEFAULT 0,
+  ok_count INTEGER NOT NULL DEFAULT 0,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  reset_count INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  current_term TEXT,
+  error TEXT,
+  failures TEXT NOT NULL DEFAULT '[]',
+  cancel_requested INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_translate_jobs_status ON glossary_translate_jobs(status, started_at DESC);
 `;
 
 export interface Migration {
@@ -312,6 +330,7 @@ function ensureColumns(db: DatabaseSync): void {
     entry_backups: ["task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', "target TEXT NOT NULL DEFAULT ''", 'node_id TEXT', 'created_at INTEGER NOT NULL DEFAULT 0'],
     artifacts: ['id TEXT', 'task_id TEXT', 'task_name TEXT', "file_name TEXT NOT NULL DEFAULT ''", "file_path TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT 'final'", 'target_lang TEXT', 'size_bytes INTEGER NOT NULL DEFAULT 0', 'source_file_name TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', 'expires_at INTEGER NOT NULL DEFAULT 0', 'deleted_at INTEGER', 'fingerprint TEXT'],
     app_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],
+    glossary_translate_jobs: ['id TEXT', "scope TEXT NOT NULL DEFAULT ''", "status TEXT NOT NULL DEFAULT 'done'", 'total INTEGER NOT NULL DEFAULT 0', 'processed INTEGER NOT NULL DEFAULT 0', 'ok_count INTEGER NOT NULL DEFAULT 0', 'fail_count INTEGER NOT NULL DEFAULT 0', 'reset_count INTEGER NOT NULL DEFAULT 0', 'started_at INTEGER NOT NULL DEFAULT 0', 'finished_at INTEGER', 'current_term TEXT', 'error TEXT', "failures TEXT NOT NULL DEFAULT '[]'", 'cancel_requested INTEGER NOT NULL DEFAULT 0', 'updated_at INTEGER NOT NULL DEFAULT 0'],
   };
   for (const [table, cols] of Object.entries(specs)) {
     if (!tableExists(db, table)) continue;

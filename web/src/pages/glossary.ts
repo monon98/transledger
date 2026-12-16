@@ -174,7 +174,9 @@ export async function loadGlossary(ctx: AppContext) {
   tbody.querySelectorAll('button[data-action=translate-term]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
-      const first = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }).catch(()=>null);
+      const scopeTaskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+      const scopePayload = scopeTaskId ? { taskId: scopeTaskId } : {};
+      const first = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopePayload) }).catch(()=>null);
       if (!first || !first.ok) { showToast('翻译失败：' + (first?.error || 'unknown'), 'error'); return; }
       const cands = Array.isArray(first.candidates) ? first.candidates : [];
       if (!cands.length) { showToast('无可用翻译节点', 'error'); return; }
@@ -184,9 +186,10 @@ export async function loadGlossary(ctx: AppContext) {
       const idx = parseInt(pick, 10) - 1;
       if (!Number.isFinite(idx) || idx < 0 || idx >= cands.length) { showToast('序号无效，已取消', 'error'); return; }
       const chosen = cands[idx];
-      const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: chosen.nodeId }) }).catch(()=>null);
+      const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: chosen.nodeId, ...scopePayload }) }).catch(()=>null);
       if (res && res.ok) {
-        showToast('术语已翻译（' + chosen.nodeId + '）：' + (res.translated || chosen.translated || ''), 'ok');
+        const usedNode = String(res.resolvedNodeId || chosen.nodeId);
+        showToast('术语已翻译（' + usedNode + (res.fallback ? '，原节点不可用已回退' : '') + '）：' + (res.translated || chosen.translated || ''), 'ok');
       } else {
         showToast('翻译失败：' + (res?.error || 'unknown'), 'error');
       }

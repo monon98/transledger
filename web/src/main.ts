@@ -128,9 +128,14 @@ document.getElementById('translateAllTermsBtn')!.addEventListener('click', async
 });
 document.getElementById('translatePendingTermsBtn')?.addEventListener('click', async () => {
   const btn = document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null;
+  const cancelBtn = document.getElementById('translateCancelJobBtn') as HTMLButtonElement | null;
   const statusEl = document.getElementById('termJobStatus');
   const scope = state.termScopeFilter === 'global' ? 'global' : (state.termScopeFilter || 'global');
-  const setBusy = (busy: boolean) => { if (btn) btn.disabled = busy; };
+  if (cancelBtn) { cancelBtn.style.display = 'none'; cancelBtn.disabled = false; cancelBtn.textContent = '取消补译'; }
+  const setBusy = (busy: boolean) => {
+    if (btn) btn.disabled = busy;
+    if (cancelBtn && !busy) { cancelBtn.style.display = 'none'; cancelBtn.disabled = false; cancelBtn.textContent = '取消补译'; }
+  };
   setBusy(true);
   try {
     const start = await api('/glossary/translate-pending', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) }).catch(()=>null);
@@ -147,6 +152,19 @@ document.getElementById('translatePendingTermsBtn')?.addEventListener('click', a
       return;
     }
     const jobId = String(start.jobId);
+    if (cancelBtn) {
+      cancelBtn.style.display = '';
+      cancelBtn.onclick = async () => {
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = '取消中…';
+        const r = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' }).catch(()=>null);
+        if (!r || !r.ok) {
+          showToast('取消失败：' + String(r?.error || 'unknown'), 'error');
+          cancelBtn.disabled = false;
+          cancelBtn.textContent = '取消补译';
+        }
+      };
+    }
     const poll = async (): Promise<void> => {
       const res = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId)).catch(()=>null);
       const job = res?.job;
@@ -155,13 +173,20 @@ document.getElementById('translatePendingTermsBtn')?.addEventListener('click', a
         setBusy(false);
         return;
       }
-      if (statusEl) statusEl.textContent = `补译${job.status === 'running' ? '中' : (job.status === 'done' ? '完成' : '失败')}：${job.processed}/${job.total}（成功 ${job.okCount}，失败 ${job.failCount}，联动重置 ${job.reset}）`;
+      const statusLabel = job.status === 'running' ? '中' : (job.status === 'done' ? '完成' : (job.status === 'cancelled' ? '已取消' : '失败'));
+      if (statusEl) statusEl.textContent = `补译${statusLabel}：${job.processed}/${job.total}（成功 ${job.okCount}，失败 ${job.failCount}，联动重置 ${job.reset}）`;
       if (job.status === 'running') {
         setTimeout(() => { void poll(); }, 1000);
         return;
       }
       setBusy(false);
-      showToast(job.status === 'done' ? `补译完成：成功 ${job.okCount} / 失败 ${job.failCount}` : ('补译失败：' + String(job.error || 'unknown')), job.status === 'done' ? 'ok' : 'error');
+      if (job.status === 'done') {
+        showToast(`补译完成：成功 ${job.okCount} / 失败 ${job.failCount}`, 'ok');
+      } else if (job.status === 'cancelled') {
+        showToast(`补译已取消：已处理 ${job.processed}/${job.total}（成功 ${job.okCount}）`, 'ok');
+      } else {
+        showToast('补译失败：' + String(job.error || 'unknown'), 'error');
+      }
       loadGlossary();
     };
     await poll();

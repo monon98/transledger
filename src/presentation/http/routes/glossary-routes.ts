@@ -8,7 +8,8 @@ import type { FastifyRequest } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { childLogger } from '../../../infrastructure/logging/logger.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { getGlossaryKindTarget, upsertGlossary, updateFixedGlossaryTargetByTerm, updateFixedGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, listPendingFixedGlossary, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
+import { getGlossaryKindTarget, upsertGlossary, updateFixedGlossaryTargetByTermTask, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, listPendingFixedGlossary, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
+import { upsertGlossaryTranslateJob, getGlossaryTranslateJob, markGlossaryTranslateJobCancelRequested, failInterruptedGlossaryTranslateJobs, pruneGlossaryTranslateJobs, type GlossaryTranslateJobRow } from '../../../infrastructure/storage/repositories/glossary-jobs.js';
 import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceContains, findLedgerEntriesBySourceContains } from '../../../infrastructure/storage/repositories/ledger.js';
 import { containsTerm } from '../../../domain/term/term-matcher.js';
 import { detectGlossaryConflicts } from '../../../domain/term/term-conflicts.js';
@@ -39,6 +40,10 @@ export interface GlossaryRouteDeps {
   yieldToLoop: () => Promise<void>;
   /** 测试可注入的节点适配器集合；缺省按基础设施工厂构建。 */
   buildAdapters?: () => Map<string, TranslationNode>;
+  /** 单节点术语翻译超时（毫秒），默认 15000；测试可注入短超时。 */
+  termTranslateTimeoutMs?: number;
+  /** 单节点术语翻译最大尝试次数（含首次），默认 2，仅对失败/超时重试。 */
+  termTranslateMaxAttempts?: number;
 }
 
 export function validTermTranslation(txt: string, term: string): boolean {
@@ -57,7 +62,7 @@ type TranslateJobSnapshot = {
   okCount: number;
   failCount: number;
   reset: number;
-  status: 'running' | 'done' | 'failed';
+  status: 'running' | 'done' | 'failed' | 'cancelled';
   startedAt: number;
   finishedAt?: number;
   currentTerm?: string;
@@ -68,8 +73,10 @@ type TranslateJobSnapshot = {
 /** 术语翻译一致性优选时同时采样的节点数上限。 */
 const TERM_CONSENSUS_SAMPLE = 3;
 
-export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop, buildAdapters: buildAdaptersOverride }: GlossaryRouteDeps): void {
+export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop, buildAdapters: buildAdaptersOverride, termTranslateTimeoutMs, termTranslateMaxAttempts }: GlossaryRouteDeps): void {
   const getAdapterMap = (): Map<string, TranslationNode> => (buildAdaptersOverride ? buildAdaptersOverride() : buildNodeAdapterMap());
+  const TERM_TRANSLATE_TIMEOUT_MS = Math.max(1, Math.floor(termTranslateTimeoutMs ?? 15000));
+  const TERM_TRANSLATE_MAX_ATTEMPTS = Math.max(1, Math.min(3, Math.floor(termTranslateMaxAttempts ?? 2)));
   const auditGlossary = (action: string, term: string, taskId: string, meta: Record<string, unknown>, actor = 'user', result = 'ok'): void => {
     try {
       insertAudit(storage.db, {
@@ -132,6 +139,30 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   };
 
   /**
+   * 单节点术语翻译：统一加超时与有限重试，避免某个慢节点无限挂起整个补译任务。
+   * 仅对抛错、超时或适配器返回 !ok 重试；返回空译文交给上层做有效性校验。
+   */
+  const translateOnNode = async (adapter: TranslationNode, term: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> => {
+    let lastErr = 'translate failed';
+    for (let attempt = 1; attempt <= TERM_TRANSLATE_MAX_ATTEMPTS; attempt++) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`timeout after ${TERM_TRANSLATE_TIMEOUT_MS}ms`)), TERM_TRANSLATE_TIMEOUT_MS);
+        });
+        const r = await Promise.race([adapter.translate({ text: term, targetLang: 'zh-CN' }), timeoutPromise]);
+        if (r.ok) return { ok: true, text: r.text ?? '' };
+        lastErr = r.error ?? 'translate failed';
+      } catch (e) {
+        lastErr = errMsg(e);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return { ok: false, error: lastErr };
+  };
+
+  /**
    * 多节点并行翻译并按票数优选：最多采样 3 个已启用节点，全部返回后按译文完全一致投票，
    * 最高票获胜；平票按节点顺序取最先出现者。仅保留通过 validTermTranslation 的结果。
    */
@@ -146,13 +177,11 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const results = await Promise.all(ids.map(async (nid) => {
       const ad = map.get(nid);
       if (!ad) return null;
-      try {
-        const r = await ad.translate({ text: term, targetLang: 'zh-CN' });
-        if (!r.ok) { errors.push(`${nid}: ${r.error ?? 'translate failed'}`); return null; }
-        const translated = (r.text ?? '').trim();
-        if (!validTermTranslation(translated, term)) { errors.push(`${nid}: invalid translation`); return null; }
-        return { nodeId: nid, translated };
-      } catch (e) { errors.push(`${nid}: ${errMsg(e)}`); return null; }
+      const tr = await translateOnNode(ad, term);
+      if (!tr.ok) { errors.push(`${nid}: ${tr.error}`); return null; }
+      const translated = tr.text.trim();
+      if (!validTermTranslation(translated, term)) { errors.push(`${nid}: invalid translation`); return null; }
+      return { nodeId: nid, translated };
     }));
     const consensus = selectTermConsensus(results.filter((r): r is { nodeId: string; translated: string } => !!r));
     if (!consensus) return { ok: false, error: errors[0] ?? 'translate failed' };
@@ -288,10 +317,13 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     return { ok: true, term, kind, target, affected: count };
   });
 
-  app.post('/glossary/:term/translate-single', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term/translate-single', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, scope: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
-    const body = req.body as { nodeId?: unknown; node_id?: unknown } | null;
+    const body = req.body as { nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown; scope?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
+    const rawScope = body?.taskId ?? body?.task_id ?? body?.scope ?? null;
+    const rawScopeStr = rawScope != null ? String(rawScope) : '';
+    const scope = rawScopeStr === 'global' || rawScopeStr === 'all' ? '' : rawScopeStr;
     const adapterMap = getAdapterMap();
     const wanted = nodeId ? String(nodeId) : '';
     if (!wanted) {
@@ -303,27 +335,37 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
     if (!adapter) return { ok: false, error: 'no adapter' };
     try {
-      const beforeRows = listGlossaryRowsByTerm(storage.db, term);
-      const fixedRows = beforeRows.filter((row) => normKind(row.kind) === 'fixed');
-      if (beforeRows.length > 0 && fixedRows.length === 0) {
+      const allRows = listGlossaryRowsByTerm(storage.db, term);
+      const rowsInScope = allRows.filter((row) => (scope ? String(row.task_id ?? '') === scope : !row.task_id));
+      const fixedRows = rowsInScope.filter((row) => normKind(row.kind) === 'fixed');
+      if (rowsInScope.length > 0 && fixedRows.length === 0) {
         return { ok: false, error: 'keep term cannot be translated; switch to fixed first' };
       }
-      const r = await adapter.translate({ text: term, targetLang: 'zh-CN' });
-      if (!r.ok) return { ok: false, error: r.error ?? 'translate failed' };
-      const translated = (r.text ?? '').trim() || term;
+      if (rowsInScope.length === 0 && (scope || allRows.length > 0)) {
+        return { ok: false, error: 'term not found in scope' };
+      }
+      const resolvedNodeId = String((adapter as { id?: unknown }).id ?? wanted);
+      const tr = await translateOnNode(adapter, term);
+      if (!tr.ok) return { ok: false, error: tr.error };
+      const translated = tr.text.trim() || term;
       // 变更检测（快照须在回填前取）：新建 fixed 行或既有 fixed 行译文变化才联动重置
       const fixedChanged = fixedRows.length === 0 || fixedRows.some((r) => (r.target != null ? String(r.target) : null) !== translated);
-      // 仅回填所有范围的 fixed 行，keep 行不写译文、不改类型
-      updateFixedGlossaryTargetByTerm(storage.db, term, translated);
-      // 若不存在任何行，则插入全局行
-      if (!glossaryTermExists(storage.db, term)) {
+      let reset = 0;
+      if (allRows.length === 0) {
+        // 全库不存在任何行时，才允许在全局范围新建 fixed 行。
         insertGlossaryRow(storage.db, { term, kind: 'fixed', target: translated, taskId: '', retranslate: 0, count: 1, createdAt: Date.now(), source: 'extracted' });
+        reset = resetEntriesForGlossaryChange(term, ['fixed'], '', { newKind: 'fixed', newTarget: translated });
+      } else {
+        // 只回填当前作用域的 fixed 行，keep 行不写译文、不改类型。
+        updateFixedGlossaryTargetByTermTask(storage.db, term, scope, translated);
+        if (fixedChanged) {
+          reset = resetEntriesForGlossaryChange(term, ['fixed'], scope, { newKind: 'fixed', newTarget: translated });
+        }
       }
-      const reset = fixedChanged ? resetEntriesForGlossaryChange(term, ['fixed'], '', { skipTasksWithTaskLevel: false, newKind: 'fixed', newTarget: translated }) : 0;
-      if (reset > 0) log.info({ term, reset }, 'glossary translate-single: reset affected entries to needs_retranslate');
-      const resolvedNodeId = String((adapter as { id?: unknown }).id ?? wanted);
-      auditGlossary('glossary.translate-single', term, '', { nodeId: wanted, resolvedNodeId, fallback: resolvedNodeId !== wanted, translated: translated.slice(0, 120), fixedChanged, reset, allFixedScopes: true });
-      return { ok: true, translated, nodeId: wanted, reset };
+      if (reset > 0) log.info({ term, scope: scope || 'global', reset }, 'glossary translate-single: reset affected entries to needs_retranslate');
+      const fallbackFinal = resolvedNodeId !== wanted;
+      auditGlossary('glossary.translate-single', term, scope, { scope: scope || 'global', nodeId: wanted, resolvedNodeId, fallback: fallbackFinal, translated: translated.slice(0, 120), fixedChanged, reset });
+      return { ok: true, translated, nodeId: wanted, resolvedNodeId, fallback: fallbackFinal, reset };
     } catch (e) {
       return { ok: false, error: errMsg(e) };
     }
@@ -371,15 +413,54 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   // 空 fixed 术语批量补译队列：异步逐条多节点聚合 + 回填 + 联动重置，同一 scope 复用运行中任务。
   const translateJobs = new Map<string, TranslateJobSnapshot>();
   const activeTranslateJobByScope = new Map<string, string>();
+  const cancelRequestedJobs = new Set<string>();
+  // 服务重启/路由重建后，遗留的 running 任务不应永远停在运行中。
+  try {
+    const interrupted = failInterruptedGlossaryTranslateJobs(storage.db, Date.now());
+    if (interrupted > 0) log.warn({ interrupted }, 'marked interrupted glossary translate jobs as failed');
+  } catch (e) { logSwallowed('glossary-routes.ts', e); }
+  const parseFailures = (raw: unknown): Array<{ term: string; scope: string; error: string }> => {
+    try {
+      const parsed: unknown = JSON.parse(String(raw ?? '[]'));
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((x): x is { term: unknown; scope: unknown; error: unknown } => !!x && typeof x === 'object').map((x) => ({ term: String(x.term ?? ''), scope: String(x.scope ?? 'global'), error: String(x.error ?? '') }));
+    } catch { return []; }
+  };
+  const jobFromRow = (row: GlossaryTranslateJobRow): TranslateJobSnapshot => {
+    const status: TranslateJobSnapshot['status'] = row.status === 'cancelled' ? 'cancelled' : row.status === 'failed' ? 'failed' : row.status === 'done' ? 'done' : 'failed';
+    const job: TranslateJobSnapshot = {
+      id: String(row.id), scope: String(row.scope), total: Number(row.total ?? 0), processed: Number(row.processed ?? 0),
+      okCount: Number(row.ok_count ?? 0), failCount: Number(row.fail_count ?? 0), reset: Number(row.reset_count ?? 0),
+      status, startedAt: Number(row.started_at ?? 0),
+      failures: parseFailures(row.failures),
+    };
+    if (row.finished_at != null) job.finishedAt = Number(row.finished_at);
+    if (row.current_term != null) job.currentTerm = String(row.current_term);
+    if (row.error != null) job.error = String(row.error);
+    else if (row.status === 'running') job.error = '服务重启中断';
+    return job;
+  };
+  const persistJob = (job: TranslateJobSnapshot): void => {
+    try {
+      upsertGlossaryTranslateJob(storage.db, {
+        id: job.id, scope: job.scope, status: job.status, total: job.total, processed: job.processed,
+        ok_count: job.okCount, fail_count: job.failCount, reset_count: job.reset,
+        started_at: job.startedAt, finished_at: job.finishedAt ?? null, current_term: job.currentTerm ?? null,
+        error: job.error ?? null, failures: JSON.stringify(job.failures), cancel_requested: (job.status === 'cancelled' || cancelRequestedJobs.has(job.id)) ? 1 : 0, updated_at: Date.now(),
+      });
+    } catch (e) { logSwallowed('glossary-routes.ts', e); }
+  };
   const broadcastJob = (job: TranslateJobSnapshot): void => {
     try { broadcast({ type: 'glossary-translate-job', job: { ...job, failures: job.failures.slice(0, 20) } }); } catch (e) { logSwallowed('glossary-routes.ts', e); }
   };
   const pruneTranslateJobs = (): void => {
-    if (translateJobs.size <= 30) return;
-    for (const [id, j] of translateJobs) {
-      if (translateJobs.size <= 30) break;
-      if (j.status !== 'running') translateJobs.delete(id);
+    if (translateJobs.size > 30) {
+      for (const [id, j] of translateJobs) {
+        if (translateJobs.size <= 30) break;
+        if (j.status !== 'running') { translateJobs.delete(id); cancelRequestedJobs.delete(id); }
+      }
     }
+    try { pruneGlossaryTranslateJobs(storage.db, 30); } catch (e) { logSwallowed('glossary-routes.ts', e); }
   };
 
   app.post('/glossary/translate-pending', { schema: { body: { type: 'object', properties: { scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
@@ -409,6 +490,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       };
       translateJobs.set(job.id, job);
       activeTranslateJobByScope.set(scope, job.id);
+      persistJob(job);
       pruneTranslateJobs();
       broadcastJob(job);
       void (async () => {
@@ -416,10 +498,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           const adapterMap = getAdapterMap();
           const enabledIds = resolveEnabledNodeIds(adapterMap);
           for (const row of rows) {
+            if (cancelRequestedJobs.has(job.id)) { job.status = 'cancelled'; break; }
             const taskIdRow = String(row.task_id ?? '');
             try {
               job.currentTerm = row.term;
               const tr = await translateTermConsensus(row.term, adapterMap, enabledIds);
+              if (cancelRequestedJobs.has(job.id)) { job.status = 'cancelled'; break; }
               if (tr.ok) {
                 // 仅当该作用域 fixed 行仍为空时才回填，避免覆盖期间的人工修改
                 const current = getGlossaryKindTarget(storage.db, row.term, taskIdRow);
@@ -437,9 +521,10 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
               if (job.failures.length < 200) job.failures.push({ term: row.term, scope: taskIdRow || 'global', error: errMsg(e) });
             }
             job.processed++;
+            persistJob(job);
             broadcastJob(job);
           }
-          job.status = 'done';
+          if (job.status === 'running') job.status = 'done';
         } catch (e) {
           job.status = 'failed';
           job.error = errMsg(e);
@@ -447,10 +532,13 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           job.finishedAt = Date.now();
           delete job.currentTerm;
           activeTranslateJobByScope.delete(scope);
+          cancelRequestedJobs.delete(job.id);
+          persistJob(job);
+          pruneTranslateJobs();
           broadcastJob(job);
           log.info({ jobId: job.id, scope, total: job.total, ok: job.okCount, fail: job.failCount, reset: job.reset, status: job.status }, 'glossary translate-pending finished');
           const jobTaskId = scope !== 'all' && scope !== 'global' ? scope : '';
-          auditGlossary('glossary.translate-pending', scope, jobTaskId, { jobId: job.id, total: job.total, okCount: job.okCount, failCount: job.failCount, reset: job.reset, status: job.status }, 'system', job.status === 'done' ? 'ok' : 'failed');
+          auditGlossary('glossary.translate-pending', scope, jobTaskId, { jobId: job.id, total: job.total, okCount: job.okCount, failCount: job.failCount, reset: job.reset, status: job.status }, 'system', job.status === 'done' ? 'ok' : job.status === 'cancelled' ? 'cancelled' : 'failed');
         }
       })();
       return { ok: true, jobId: job.id, total: job.total, job: { ...job, failures: [] } };
@@ -460,9 +548,40 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   });
 
   app.get('/glossary/translate-jobs/:jobId', { schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
-    const job = translateJobs.get(String(req.params.jobId));
+    const jobId = String(req.params.jobId);
+    let job = translateJobs.get(jobId);
+    if (!job) {
+      try {
+        const row = getGlossaryTranslateJob(storage.db, jobId);
+        if (row) { job = jobFromRow(row); translateJobs.set(job.id, job); }
+      } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    }
     if (!job) return { ok: false, error: 'job not found' };
     return { ok: true, job: { ...job, failures: job.failures.slice(0, 200) } };
+  });
+
+  app.post('/glossary/translate-jobs/:jobId/cancel', { schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
+    const jobId = String(req.params.jobId);
+    const job = translateJobs.get(jobId);
+    if (!job) {
+      try {
+        const row = getGlossaryTranslateJob(storage.db, jobId);
+        if (!row) return { ok: false, error: 'job not found' };
+        if (row.status === 'running') {
+          // 内存中不存在但库中仍为 running：说明是上次进程遗留的僵尸任务，直接收口为已取消。
+          const now = Date.now();
+          upsertGlossaryTranslateJob(storage.db, { ...row, status: 'cancelled', error: '服务重启中断', finished_at: now, current_term: null, cancel_requested: 1, updated_at: now });
+          return { ok: true, job: { ...jobFromRow({ ...row, status: 'cancelled', error: '服务重启中断', finished_at: now, current_term: null, cancel_requested: 1, updated_at: now }), failures: parseFailures(row.failures).slice(0, 20) }, alreadyFinished: true };
+        }
+        return { ok: true, job: { ...jobFromRow(row), failures: parseFailures(row.failures).slice(0, 20) }, alreadyFinished: true };
+      } catch (e) { return { ok: false, error: errMsg(e) }; }
+    }
+    if (job.status !== 'running') {
+      return { ok: true, job: { ...job, failures: job.failures.slice(0, 20) }, alreadyFinished: true };
+    }
+    cancelRequestedJobs.add(jobId);
+    try { markGlossaryTranslateJobCancelRequested(storage.db, jobId, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    return { ok: true, job: { ...job, failures: job.failures.slice(0, 20) } };
   });
 
   // 术语冲突检测（只读）：跨作用域 kind 不一致、fixed 译文不一致、仅大小写不同的拼写。
