@@ -1,0 +1,67 @@
+import { api } from '../api';
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+const INACTIVE_TASK_STATUSES = ['pending_delete', 'deleted', 'cancelled'];
+
+const RETRANSLATE_REASON_ZH: Record<string, string> = {
+  manual: '手动标记',
+  qa: '校验未过',
+  term: '术语不符',
+  'term+qa': '术语+校验',
+  glossary: '术语变更',
+  revalidate: '复核释放',
+};
+
+function retranslateReasonZh(reason: unknown): string {
+  return RETRANSLATE_REASON_ZH[String(reason || '')] || '';
+}
+
+function errorMessage(e: unknown): string {
+  if (e && typeof e === 'object' && 'message' in e) {
+    const msg = (e as { message?: unknown }).message;
+    if (msg) return String(msg);
+  }
+  return String(e);
+}
+
+function postJson(path: string, body: unknown) {
+  return api(path, { method: 'POST', headers: { ...JSON_HEADERS }, body: JSON.stringify(body) });
+}
+
+function runTask(taskId: unknown) {
+  return postJson('/tasks/' + encodeURIComponent(String(taskId)) + '/run', { targetLang: 'zh-CN' });
+}
+
+function ledgerEntryPath(taskId: unknown, idx: unknown, action: string): string {
+  return '/ledger/' + encodeURIComponent(String(taskId)) + '/' + String(idx) + '/' + action;
+}
+
+async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknown): Promise<{ tasks: Record<string, unknown>[]; tid: string }> {
+  const raw = await api('/tasks').catch(() => []);
+  const tasks = (Array.isArray(raw) ? raw : []) as Record<string, unknown>[];
+  const current = requestedTaskId || select.value;
+  select.innerHTML = '';
+  let activeCount = 0;
+  for (const t of tasks) {
+    if (INACTIVE_TASK_STATUSES.includes(t.status as string)) continue;
+    const opt = document.createElement('option');
+    opt.value = String(t.id);
+    opt.textContent = String(t.id) + ' (' + String(t.status) + ')';
+    select.appendChild(opt);
+    activeCount++;
+  }
+  if (activeCount === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '暂无可用任务';
+    opt.disabled = true;
+    select.appendChild(opt);
+  }
+  if (current) {
+    select.value = String(current);
+    if (!select.value && activeCount > 0) select.selectedIndex = 0;
+  }
+  return { tasks, tid: select.value || '' };
+}
+
+export { retranslateReasonZh, errorMessage, postJson, runTask, ledgerEntryPath, loadTaskSelect };

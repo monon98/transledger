@@ -147,21 +147,3 @@ export function listGlossaryDedupCandidates(db: DatabaseSync, kind: string): Glo
   if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
   return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary WHERE ${where.join(' AND ')}`, ...params);
 }
-
-/** 术语跨任务自动提升（19 号清单 #2）：同一术语已在 >=2 个任务以任务级行存在且尚无全局行时，
- *  提升一条全局行（优先 fixed 且有译文的行，其次最新行；任一行 manual 则全局行 source=manual；
- *  count 合并各任务行频次）。返回是否新建。 */
-export function promoteGlossaryTerm(db: DatabaseSync, term: string, now: number): boolean {
-  if (!term) return false;
-  const rows = cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary WHERE term=?`, term);
-  if (rows.length === 0 || rows.some((r) => !r.task_id)) return false;
-  const taskIds = new Set(rows.map((r) => r.task_id).filter(Boolean));
-  if (taskIds.size < 2) return false;
-  const pick = rows.find((r) => r.kind === 'fixed' && r.target) ?? rows.slice().sort((a, b) => b.created_at - a.created_at)[0];
-  if (!pick) return false;
-  const isFixed = pick.kind === 'fixed';
-  const source = rows.some((r) => r.source === 'manual') ? 'manual' : String(pick.source ?? 'extracted');
-  const count = rows.reduce((s, r) => s + (Number(r.count) || 1), 0);
-  insertGlossaryRow(db, { term, kind: isFixed ? 'fixed' : 'keep', target: isFixed ? String(pick.target ?? '') : '', taskId: '', retranslate: 0, count, createdAt: now, source });
-  return true;
-}

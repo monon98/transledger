@@ -10,7 +10,6 @@ import type { Logger } from 'pino';
 import { isTxtTemplate } from '../format/txt.js';
 import { ENTRY_STATES } from '../../domain/translation/api-schemas.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
-import { promoteGlossaryTerm } from '../../infrastructure/storage/repositories/glossary.js';
 import { validateAllEntries, type ValidateAllSummary } from '../quality/validate-all.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
 import { containsTerm } from '../../domain/term/term-matcher.js';
@@ -130,7 +129,6 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
               derivedCount += Number((r as { changes?: unknown }).changes ?? 0);
             }
           });
-          for (const g of matched) { try { promoteGlossaryTerm(importDb, String(g.term ?? ''), Date.now()); } catch (e) { logSwallowed('task-import-service.ts', e); } }
         }
       }
     } catch (e) { if (e === IMPORT_ABORTED) throw e; }

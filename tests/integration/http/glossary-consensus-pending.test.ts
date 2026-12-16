@@ -136,3 +136,49 @@ describe('术语待补译筛选与冲突检测路由', () => {
     }
   });
 });
+
+describe('任务级术语不自动提升为全局', () => {
+  it('任务级新增、空 fixed 自动补译与批量补译均不创建全局行', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      // 同一术语已存在于两个任务，模拟原先会触发自动提升的条件
+      insertGlossaryRow(db, { term: 'Shared', kind: 'keep', target: '', taskId: 'task-a', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'Shared', kind: 'fixed', target: '共享', taskId: 'task-b', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'TaskEmpty', kind: 'fixed', target: '', taskId: 'task-a', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      const adapters = buildFakeAdapters(() => ({ ok: true, text: '任务译文' }));
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const globalCount = (term: string) => Number((db.prepare("SELECT COUNT(*) c FROM glossary WHERE term=? AND (task_id IS NULL OR task_id='')").get(term) as { c: number }).c);
+
+      // 任务级新增空 fixed：自动补译只回填任务行，不提升全局行
+      const added = await handlers.get('POST /glossary/:term')!({ params: { term: 'TaskOnly' }, body: { kind: 'fixed', target: null, taskId: 'task-a', source: 'manual', confirmLowFrequency: true } }, fakeReply());
+      expect(added.ok).toBe(true);
+      expect(added.translated).toBe('任务译文');
+      expect(globalCount('TaskOnly')).toBe(0);
+
+      // 即使同名术语已分布在多个任务，任务级保存该术语也不产生全局行
+      const shared = await handlers.get('POST /glossary/:term')!({ params: { term: 'Shared' }, body: { kind: 'fixed', target: null, taskId: 'task-c', source: 'manual', confirmLowFrequency: true } }, fakeReply());
+      expect(shared.ok).toBe(true);
+      expect(globalCount('Shared')).toBe(0);
+
+      // 任务级批量补译同样不提升全局行
+      const start = await handlers.get('POST /glossary/translate-pending')!({ body: { scope: 'task-a' } }, fakeReply());
+      expect(start.ok).toBe(true);
+      expect(start.total).toBe(1);
+      for (let i = 0; i < 100; i++) {
+        const res = await handlers.get('GET /glossary/translate-jobs/:jobId')!({ params: { jobId: start.jobId } }, fakeReply());
+        if (res.job.status !== 'running') {
+          expect(res.job.status).toBe('done');
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const taskEmpty = db.prepare("SELECT target FROM glossary WHERE term='TaskEmpty' AND task_id='task-a'").get() as { target: string } | undefined;
+      expect(taskEmpty?.target).toBe('任务译文');
+      expect(globalCount('TaskEmpty')).toBe(0);
+      expect(globalCount('Shared')).toBe(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+});

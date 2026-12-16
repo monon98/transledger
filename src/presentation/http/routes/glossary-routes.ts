@@ -8,7 +8,7 @@ import type { FastifyRequest } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { childLogger } from '../../../infrastructure/logging/logger.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { getGlossaryKindTarget, upsertGlossary, updateFixedGlossaryTargetByTerm, updateFixedGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, listPendingFixedGlossary, promoteGlossaryTerm, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
+import { getGlossaryKindTarget, upsertGlossary, updateFixedGlossaryTargetByTerm, updateFixedGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, listPendingFixedGlossary, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
 import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceContains, findLedgerEntriesBySourceContains } from '../../../infrastructure/storage/repositories/ledger.js';
 import { containsTerm } from '../../../domain/term/term-matcher.js';
 import { detectGlossaryConflicts } from '../../../domain/term/term-conflicts.js';
@@ -207,7 +207,6 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       return { ok: false, lowFrequency: true, count: countIn, needsConfirm: true };
     }
     upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: countIn, createdAt: Date.now(), source: sourceIn });
-    if (taskIdNorm) { try { promoteGlossaryTerm(storage.db, term, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); } }
     let reset = 0;
     const matchKinds = prevKind && prevKind !== kind ? [prevKind, kind] : [kind];
     // 空 fixed：允许保存但不触发译后重置，由服务端自动补译；补译成功后回填 fixed 行并联动重置。
@@ -223,7 +222,6 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       }
       // 仅回填当前作用域的 fixed 行；keep 行不写译文
       updateFixedGlossaryTargetByTermTask(storage.db, term, taskIdNorm, auto.translated);
-      if (taskIdNorm) { try { promoteGlossaryTerm(storage.db, term, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); } }
       const autoReset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: 'fixed', newTarget: auto.translated });
       reset += autoReset;
       if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed (auto translated): reset affected entries to needs_retranslate');
@@ -296,7 +294,6 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const fixedChanged = fixedRows.length === 0 || fixedRows.some((r) => (r.target != null ? String(r.target) : null) !== translated);
       // 仅回填所有范围的 fixed 行，keep 行不写译文、不改类型
       updateFixedGlossaryTargetByTerm(storage.db, term, translated);
-      try { promoteGlossaryTerm(storage.db, term, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); }
       // 若不存在任何行，则插入全局行
       if (!glossaryTermExists(storage.db, term)) {
         insertGlossaryRow(storage.db, { term, kind: 'fixed', target: translated, taskId: '', retranslate: 0, count: 1, createdAt: Date.now(), source: 'extracted' });
@@ -404,7 +401,6 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
                 const current = getGlossaryKindTarget(storage.db, row.term, taskIdRow);
                 if (normKind(current?.kind) === 'fixed' && !String(current?.target ?? '').trim()) {
                   updateFixedGlossaryTargetByTermTask(storage.db, row.term, taskIdRow, tr.translated);
-                  if (taskIdRow) { try { promoteGlossaryTerm(storage.db, row.term, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); } }
                   job.reset += resetEntriesForGlossaryChange(row.term, ['fixed'], taskIdRow, { newKind: 'fixed', newTarget: tr.translated });
                   job.okCount++;
                 }
