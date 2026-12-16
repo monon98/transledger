@@ -111,25 +111,33 @@ export function listGlossaryTerms(db: DatabaseSync, taskId: string): { term: str
   return cachedAll<{ term: string; kind?: unknown }>(db, 'SELECT term, kind FROM glossary');
 }
 
-function listWhere(scope: string, kind: string): { whereSql: string; params: SqlVal[] } {
+function listWhere(scope: string, kind: string, pendingOnly = false): { whereSql: string; params: SqlVal[] } {
   const where: string[] = [];
   const params: SqlVal[] = [];
   if (scope === 'global') where.push("(task_id IS NULL OR task_id='')");
   else if (scope !== 'all' && scope !== '') { where.push('task_id=?'); params.push(scope); }
-  if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
+  if (pendingOnly) {
+    where.push("kind='fixed'", "(target IS NULL OR TRIM(target)='')");
+  } else if (kind !== 'all' && kind !== '') { where.push('kind=?'); params.push(kind); }
   return { whereSql: where.length ? ` WHERE ${where.join(' AND ')}` : '', params };
 }
 
-export function countGlossaryFiltered(db: DatabaseSync, opts: { scope: string; kind: string }): number {
-  const { whereSql, params } = listWhere(opts.scope, opts.kind);
+export function countGlossaryFiltered(db: DatabaseSync, opts: { scope: string; kind: string; pendingOnly?: boolean }): number {
+  const { whereSql, params } = listWhere(opts.scope, opts.kind, !!opts.pendingOnly);
   const row = cachedGet<{ c?: unknown }>(db, `SELECT COUNT(*) c FROM glossary${whereSql}`, ...params);
   const v = row?.c;
   return (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
 }
 
-export function listGlossaryPage(db: DatabaseSync, opts: { scope: string; kind: string; limit: number; offset: number }): GlossaryRow[] {
-  const { whereSql, params } = listWhere(opts.scope, opts.kind);
+export function listGlossaryPage(db: DatabaseSync, opts: { scope: string; kind: string; limit: number; offset: number; pendingOnly?: boolean }): GlossaryRow[] {
+  const { whereSql, params } = listWhere(opts.scope, opts.kind, !!opts.pendingOnly);
   return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary${whereSql} ORDER BY CASE WHEN source='manual' THEN 0 ELSE 1 END, COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`, ...params, opts.limit, opts.offset);
+}
+
+/** 待补译术语：kind=fixed 且译文为空/纯空白；scope 语义同 listWhere（global/任务id/all 或空）。 */
+export function listPendingFixedGlossary(db: DatabaseSync, scope: string): Array<{ term: string; task_id: string }> {
+  const { whereSql, params } = listWhere(scope, 'all', true);
+  return cachedAll<{ term: string; task_id: string }>(db, `SELECT term, task_id FROM glossary${whereSql} ORDER BY task_id ASC, term ASC`, ...params);
 }
 
 export function listGlossaryDedupCandidates(db: DatabaseSync, kind: string): GlossaryRow[] {

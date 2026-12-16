@@ -18,6 +18,9 @@
 | `audit_log` | 审计日志 | 导入与校验等关键动作的记录表 |
 | `glossary` | 术语库 | 术语表（`glossary` 表）；`keep` 保留原文术语、`fixed` 固定译文术语（存量 `candidate` 按 `keep` 处理） |
 | `pendingTranslation` | 待补译标记 | 新增/改为空 `fixed` 术语时服务端自动补译失败，行保留空译文并返回该标记，页面显示“待补译” |
+| `translate-pending` | 批量补译队列 | `POST /glossary/translate-pending` 异步补译范围内空 `fixed` 术语；`GET /glossary/translate-jobs/:jobId` 查询进度，同作用域运行中复用同一任务 |
+| `translateTermConsensus` | 术语多节点共识 | 单条/一键/自动/批量补译对最多 3 个已启用节点并行直译并投票，最高票胜出；`votes*2 > sampled` 为一致，并列按节点顺序取先出现者 |
+| `detectGlossaryConflicts` | 术语冲突检测 | `GET /glossary/conflicts` 只读返回 `kind`（同词跨作用域类型冲突）、`target`（同词多个非空 fixed 译文）、`case`（仅大小写不同的拼写提醒） |
 | `channel` | 来源渠道 | `imported` 导入 / `reused` 复用 / `manual` 人工 / `retranslated` 重译恢复 |
 | `state` | 条目状态 | `translated` 已译 / `untranslated` 未译 / `needs_retranslate` 需重译 / `no_translation` 无需翻译 / `kept_original` 保留原文 / `retranslated` 待选择（门禁未过、候选保留供挑选） |
 | `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `keep_original`、`manual_keep`、`skipReason` 值等 |

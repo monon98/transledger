@@ -83,6 +83,7 @@ function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
 
 document.getElementById('termScopeSelect')!.addEventListener('change', (e) => { state.termScopeFilter = (e.target as HTMLSelectElement).value; state.pageState.terms = 1; loadGlossary(); });
 document.getElementById('termKindFilter')!.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
+document.getElementById('termPendingOnly')?.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
 // 手动加入术语（写入当前范围）：复用 POST /glossary/:term 的 upsert，术语不存在时即新建
 // 译文输入框仅 fixed 类型出现；fixed 未填译文时加入后自动翻译补齐
 const syncNewTermTargetVisibility = () => {
@@ -124,6 +125,50 @@ document.getElementById('translateAllTermsBtn')!.addEventListener('click', async
   if (r && r.ok) showToast('一键翻译完成：成功 ' + r.okCount + ' / 失败 ' + r.failCount, 'ok');
   else showToast('一键翻译失败', 'error');
   loadGlossary();
+});
+document.getElementById('translatePendingTermsBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null;
+  const statusEl = document.getElementById('termJobStatus');
+  const scope = state.termScopeFilter === 'global' ? 'global' : (state.termScopeFilter || 'global');
+  const setBusy = (busy: boolean) => { if (btn) btn.disabled = busy; };
+  setBusy(true);
+  try {
+    const start = await api('/glossary/translate-pending', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) }).catch(()=>null);
+    if (!start || !start.ok) {
+      showToast('补译启动失败：' + String(start?.error || 'unknown'), 'error');
+      setBusy(false);
+      return;
+    }
+    if (!start.jobId) {
+      const msg = String(start.message || '没有待补译术语');
+      if (statusEl) statusEl.textContent = msg;
+      showToast(msg, 'ok');
+      setBusy(false);
+      return;
+    }
+    const jobId = String(start.jobId);
+    const poll = async (): Promise<void> => {
+      const res = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId)).catch(()=>null);
+      const job = res?.job;
+      if (!job) {
+        if (statusEl) statusEl.textContent = '补译状态查询失败';
+        setBusy(false);
+        return;
+      }
+      if (statusEl) statusEl.textContent = `补译${job.status === 'running' ? '中' : (job.status === 'done' ? '完成' : '失败')}：${job.processed}/${job.total}（成功 ${job.okCount}，失败 ${job.failCount}，联动重置 ${job.reset}）`;
+      if (job.status === 'running') {
+        setTimeout(() => { void poll(); }, 1000);
+        return;
+      }
+      setBusy(false);
+      showToast(job.status === 'done' ? `补译完成：成功 ${job.okCount} / 失败 ${job.failCount}` : ('补译失败：' + String(job.error || 'unknown')), job.status === 'done' ? 'ok' : 'error');
+      loadGlossary();
+    };
+    await poll();
+  } catch {
+    setBusy(false);
+    showToast('补译失败', 'error');
+  }
 });
 
 

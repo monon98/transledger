@@ -35,9 +35,12 @@
 - `GET /glossary`：术语列表（`glossary` 表）
 - `POST /glossary/:term`：更新术语
 - `DELETE /glossary/:term`：删除术语
-- `POST /glossary/:term/translate`：单术语 Google 翻译
-- `POST /glossary/:term/translate-single`：单术语翻译（指定）
-- `POST /glossary/translate-all`：批量术语翻译
+- `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）
+- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时多节点共识返回带票候选；指定节点时只写 fixed）
+- `POST /glossary/translate-all`：批量术语翻译（多节点共识，只写 fixed）
+- `POST /glossary/translate-pending`：异步批量补译空 fixed 术语（同作用域运行中复用任务）
+- `GET /glossary/translate-jobs/:jobId`：查询批量补译任务进度与结果
+- `GET /glossary/conflicts`：术语冲突检测（kind/target 冲突 + 仅大小写不同提醒）
 - `POST /glossary/:term/retranslate-affected`：重译受影响词条
 
 ## 代理池

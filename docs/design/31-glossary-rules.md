@@ -4,7 +4,8 @@
 > 术语门禁判据与保留/结算联动的权威定义在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3/§4，本文 §4 做摘要并补充匹配口径。
 > 历史旧表述（如 `keep_english`、`fixed_renderings`、5% 线性频次阈值、跨任务自动提升）已与代码不符并删除，以本文与代码为准。
 > 维护约定（2026-12-13）：术语主题全局只维护本文一份；旧文档相关章节已删除并以指针回链本文，后续新增规则只补本文对应层。
-> 2026-12-16 更新：统一大小写敏感术语匹配器、抽取大小写精确聚合与周几/月份噪声过滤、空 fixed 服务端自动补译与待补译返回、translate-single/translate-all 只写 fixed 不污染 keep。
+> 2026-12-16 更新（第一批）：统一大小写敏感术语匹配器、抽取大小写精确聚合与周几/月份噪声过滤、空 fixed 服务端自动补译与待补译返回、translate-single/translate-all 只写 fixed 不污染 keep。
+> 2026-12-16 更新（第二批）：术语翻译多节点共识投票（单条/一键/空 fixed 自动补译/批量补译，最多 3 节点、多数票胜出，票数对称即并列时选首选节点）、空 fixed 批量补译队列（`POST /glossary/translate-pending` + 轮询 `GET /glossary/translate-jobs/:jobId`）、待补译筛选（`GET /glossary?pending=1`）、术语冲突检测（`GET /glossary/conflicts`：同词 kind/target 冲突 + 仅大小写不同提醒）。
 
 ## 0. 概览：术语全链路
 
@@ -24,7 +25,11 @@ flowchart TD
     I --> M[门禁/保留联动<br/>统一匹配器，见 §4]
     I --> N[变更联动重置<br/>POST/删除按统一匹配器命中已结算条目]
     O[手动新增/改为空 fixed] --> P[服务端自动补译<br/>成功回填 fixed；失败 pendingTranslation 待补译]
+    Q[批量补译队列<br/>POST /glossary/translate-pending] --> R[异步任务逐条最多 3 节点共识翻译<br/>GET /glossary/translate-jobs/:jobId 轮询]
+    R --> S[成功回填空 fixed + 联动重置<br/>失败保留空 fixed 待下次补译]
     P --> M
+    S --> M
+    N --> T[冲突检测 GET /glossary/conflicts<br/>kind/target 冲突 + 仅大小写提醒]
 ```
 
 | 层 | 回答的问题 | 判定代码 | 详细节 |
@@ -62,6 +67,14 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | `candidate`（存量） | 门禁不参与；接口层 `normKind` 把非 `fixed` 一律映射为 `keep` | 历史数据；`POST /glossary/batch-delete` 仍可按低频清理存量 candidate |
 
 范围优先级：同一条术语在门禁、占位符替换、运行期加载时按“任务级行优先于全局行”生效；同层同名词条只取首条（精确同文再说，见 §4）。列表口径（`GET /glossary`）：`scope=all/''` 时按术语去重展示一行（全局行优先、其次频次最高任务行、`count` 求和、空 `target` 时取他行译文），并过滤孤儿行（`task_id` 指向不存在任务）；指定 scope 时按 `count DESC, term ASC` 分页（pageSize 默认 10、上限 200）。
+
+待补译与冲突查看：
+
+- `GET /glossary?pending=1`：只看空 `fixed`（`kind='fixed'` 且 `target` 为 NULL/空白）的待补译术语；`scope=all/''` 仍按术语去重展示，指定 scope 且 `pending=1` 时忽略 `kind` 参数只按空 `fixed` 过滤；响应 `total` 为当前筛选口径的行数（`all` 为去重后总数，指定 scope 为数据库计数）。
+- `GET /glossary/conflicts?scope=`：`scope` 缺省/`all` 扫描全部（先按术语去重候选），`global` 仅全局行，其他仅该任务行加全局行；返回 `{ok:true,total,conflicts}`，`conflicts` 为按 `kind → target → case` 排序的冲突数组：
+  - `kind`：同一精确术语在不同作用域存在多种 `kind`（如任务级 `fixed` 与全局 `keep` 并存）；
+  - `target`：同一精确术语存在多个不同的非空 `fixed` 译文（空译文不参与）；
+  - `case`：存在仅大小写不同的术语拼写（如 `Riley` / `riley`，严格匹配下视为不同术语，提醒人工核对而非自动合并）。
 
 ## 2. 详细：自动抽取流程与频次策略
 
@@ -130,9 +143,12 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | 端点 | 现行行为 |
 | --- | --- |
 | `POST /glossary/:term`（新增/改类/改译文） | 按 `(term, task_id)` 主键 upsert（taskId 缺省为全局 `''`）：kind 缺省沿用既存行、否则 `keep`（`normKind`）；`kind=keep` 强制 `target=NULL`；`source=manual` 受保护不被后续抽取覆盖；手动新增缺省按统一匹配器统计源文命中数为 `count`（最低 1），`count < 5` 且未传 `confirmLowFrequency` 时返回 `{ok:false, lowFrequency:true, needsConfirm:true}` 不入库。仅在新增、kind 切换或 fixed target 变化时重置命中已结算条目。**空 fixed 服务端自动补译**见下。 |
-| 空 fixed 自动补译（POST 内固定链路） | `kind=fixed` 且 target 为空时：若由 keep 切 fixed 先重置受 keep 约束条目（即使补译失败也不沿用旧 keep）；随后 `autoTranslateTerm` 按已启用节点（DB 顺序；配置缺失时回落适配器全集）逐个直译、经 `validTermTranslation` 校验取首个有效译文。成功：只回填当前作用域（taskId 精确）的 fixed 行（绝不写 keep），必要时 `promoteGlossaryTerm`，并以新译文联动重置命中条目，返回 `{ok:true, reset, translated, nodeId, autoTranslated:true}`。失败：行保留空 target 不重置 fixed 约束，返回 `{ok:true, reset, pendingTranslation:true, translationError}`；页面显示“待补译”，可再次保存或走单条/一键翻译补译。补译为空期间门禁跳过该 fixed。 |
-| `POST /glossary/:term/translate-single`（单条翻译） | 未指定 `nodeId`：全部已启用节点各译一次，去重后返回候选列表（`needsSelection`）供挑选，**不落库**；指定节点：若该术语只有 keep 行则拒绝（`keep term cannot be translated; switch to fixed first`），否则经该节点适配器（缺失时回落 `google-free`）译为 zh-CN，空结果以术语原文兜底，**只回填所有作用域的 fixed 行（清 `retranslate`），不修改 keep 行与类型**；无任何行时新建全局 fixed 行；fixed 行译文变化时联动重置命中条目。 |
-| `POST /glossary/translate-all`（一键翻译） | 对当前作用域的 **fixed 行**逐术语经默认调度器选节点翻译（按优先级/失败率轮换，失败换下一个节点试至多适配器数次，不使用专属节点），成功只回填 fixed 行译文并清 `retranslate`（keep 行不翻译不写 target）、译文变化时联动重置；返回总数与逐条成功/失败结果。抽取期自动翻译与此无关，见 §2 第 8 步 |
+| 空 fixed 自动补译（POST 内固定链路） | `kind=fixed` 且 target 为空时：若由 keep 切 fixed 先重置受 keep 约束条目（即使补译失败也不沿用旧 keep）；随后 `autoTranslateTerm` 走**多节点共识** `translateTermConsensus`：对已启用节点（DB 顺序；配置缺失时回落适配器全集）取前最多 3 个节点并行直译、经 `validTermTranslation` 校验后按译文合并投票，最高票胜出（多数票 `votes*2 > sampled` 为一致；并列时按节点顺序取先出现者，非一致记日志）。成功：只回填当前作用域（taskId 精确）的 fixed 行（绝不写 keep），必要时 `promoteGlossaryTerm`，并以新译文联动重置命中条目，返回 `{ok:true, reset, translated, nodeId, autoTranslated:true, votes, sampled}`。失败：行保留空 target 不重置 fixed 约束，返回 `{ok:true, reset, pendingTranslation:true, translationError}`；页面显示“待补译”，可再次保存、走单条/一键翻译或批量补译队列。补译为空期间门禁跳过该 fixed。 |
+| `POST /glossary/:term/translate-single`（单条翻译） | 未指定 `nodeId`：走**多节点共识** `translateTermConsensus`（最多 3 个已启用节点并行），返回候选列表（按票数降序，每项带 `votes`）、推荐译文 `recommended`、`votes/sampled/unanimous/tie`（并列即非一致且无多数票时为 true），`needsSelection:true` 供挑选，**不落库**；指定节点：若该术语只有 keep 行则拒绝（`keep term cannot be translated; switch to fixed first`），否则经该节点适配器（缺失时回落 `google-free`）译为 zh-CN，空结果以术语原文兜底，**只回填所有作用域的 fixed 行（清 `retranslate`），不修改 keep 行与类型**；无任何行时新建全局 fixed 行；fixed 行译文变化时联动重置命中条目。 |
+| `POST /glossary/translate-all`（一键翻译） | 对当前作用域的 **fixed 行**逐术语经 `translateTermConsensus` 多节点共识翻译（最多 3 个已启用节点并行投票；节点失败自动跳过，全部无有效译文计失败），成功只回填 fixed 行译文并清 `retranslate`（keep 行不翻译不写 target）、译文变化时联动重置；返回总数与逐条成功/失败结果（成功项含 `nodeId` 与 `votes`）。抽取期自动翻译与此无关，见 §2 第 8 步 |
+| `POST /glossary/translate-pending`（批量补译待补译） | 请求体 `{scope?, taskId?, task_id?}`；作用域缺省/空串归为 `all`，`''`/`global` 为全局，其他为任务 id。仅处理范围内空 `fixed` 行（`listPendingFixedGlossary`）；同 scope 已有运行中任务则复用并返回 `{ok:true, jobId, total, reused:true, job}`；为空返回 `{ok:true, jobId:null, total:0, message:'没有待补译术语'}`。否则建异步任务 `jobId = term-<毫秒>-<uuid8>`，逐条走多节点共识翻译；回填前复核该行仍为空 `fixed` 才写入（任务级行成功时 `promoteGlossaryTerm`），写入成功后按新译文联动重置命中条目并累加 `reset`；失败项保留空 fixed 记入 `failures`（响应/查询最多保留 200 条）供下次重试。任务进度通过 `GlossaryRouteDeps.broadcast` 广播 `glossary-translate-job`（含 `status:'done'|'failed'`、processed/total/okCount/failCount/reset/failures 等），内存保留最近 30 个非运行中任务。 |
+| `GET /glossary/translate-jobs/:jobId`（补译任务进度） | 返回 `{ok:true, job}`（`job.status` 为 `running`/`done`/`failed`，含 processed/total/okCount/failCount/reset/failures 等）；不存在返回 `{ok:false, error:'job not found'}`。前端补译时按 1 秒轮询直至非 running。 |
+| `GET /glossary/conflicts`（术语冲突检测） | 只读接口，口径见 §1 “待补译与冲突查看”。 |
 | `POST /glossary/:term/translate`（按术语标记重译） | 不翻译术语文本本身——扫描源文按统一匹配器命中该术语的词条（跳过 `no_translation`），置需重译并入队（可指定优先节点），任务状态回 `pending`，广播 `glossary-translated` 并返回受影响计数 |
 | `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文按统一匹配器命中该术语、且译文未命中该术语的词条置需重译（跳过 `no_translation`），只标记不入队；与删术语的异步标记（§下）相互独立 |
 | `POST /glossary/batch-delete` | 批量删低频存量 candidate：仅 `kind=candidate`、`count<=maxCount`、`source<>'manual'`，按 `scope`（global/任务 id/all）限定；须在带参路由前注册 |
@@ -149,6 +165,8 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 - 若未在该作用域查到术语行且 `retranslateAffected=1`（例如删除某任务级行但仅存全局行，或直接按源文清理），响应立即返回 `{ok:true, async:true}`，后台按统一匹配器扫描源文命中行（`findLedgerBySourceContains` + `containsTerm` 过滤），500 条/片让出事件循环标记 `needs_retranslate`（跳过 `no_translation`），完成后广播 `glossary-retranslate-done`；不带该参数则只删行不标记。
 
 直连与节点边界：单条/一键/空 fixed 自动补译走已配置翻译节点适配器（非导入期谷歌直连抓取）；任一节点失败只跳过换下一个，全部失败才计失败，无统一重试/配额控制。
+
+术语页交互（`web/src/pages/glossary.ts`、`web/src/main.ts`）：列表支持“仅待补译”筛选（传 `pending=1`）；“补译待补译”按钮按当前作用域调用批量补译队列并轮询进度；术语页下方展示 `GET /glossary/conflicts` 返回的冲突提醒（最多前 10 条 + 其余计数），仅提醒不自动修改词条；单条翻译弹窗候选附带票数。
 
 ## 附录：与旧文档的关系
 

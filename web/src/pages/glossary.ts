@@ -10,10 +10,13 @@ export async function loadGlossary(ctx: AppContext) {
   const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
   const scopeParam = state.termScopeFilter || 'global';
   const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(state.pageState.terms || 1), pageSize: String(pageSizeFor('terms')) });
+  const pendingOnly = !!(document.getElementById('termPendingOnly') as HTMLInputElement | null)?.checked;
+  if (pendingOnly) params.set('pending', '1');
   // 范围选项与术语页并发加载；仅服务端分页返回当前页数据，翻页不再全量拉取 glossary
-  const [tasks, gRes] = await Promise.all([
+  const [tasks, gRes, conflictsRes] = await Promise.all([
     api('/tasks').catch(() => []),
     api('/glossary?' + params.toString()).catch(() => null),
+    api('/glossary/conflicts?scope=' + encodeURIComponent(scopeParam)).catch(() => null),
   ]);
   // populate options (keep current selection)，签名未变不重建 DOM
   const cur = state.termScopeFilter || sel.value || 'global';
@@ -76,6 +79,19 @@ export async function loadGlossary(ctx: AppContext) {
     tbody.appendChild(tr);
   });
   pager('glossaryPager', total, state.pageState.terms, (p: number) => { state.pageState.terms = p; ctx.loadGlossary(); }, pageSizeFor('terms'), 'terms');
+  const conflictBox = document.getElementById('glossaryConflictBox');
+  if (conflictBox) {
+    const conflicts = conflictsRes?.ok && Array.isArray(conflictsRes.conflicts) ? conflictsRes.conflicts as Array<Record<string, unknown>> : [];
+    if (conflicts.length) {
+      conflictBox.style.display = '';
+      conflictBox.innerHTML = `<b>发现 ${conflicts.length} 组术语冲突/提醒：</b>`
+        + conflicts.slice(0, 10).map((c) => `<div>· ${esc(String(c.message ?? ''))}</div>`).join('')
+        + (conflicts.length > 10 ? `<div>…其余 ${conflicts.length - 10} 组</div>` : '');
+    } else {
+      conflictBox.style.display = 'none';
+      conflictBox.innerHTML = '';
+    }
+  }
   tbody.querySelectorAll('button[data-action=delete-term]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
@@ -162,7 +178,7 @@ export async function loadGlossary(ctx: AppContext) {
       if (!first || !first.ok) { showToast('翻译失败：' + (first?.error || 'unknown'), 'error'); return; }
       const cands = Array.isArray(first.candidates) ? first.candidates : [];
       if (!cands.length) { showToast('无可用翻译节点', 'error'); return; }
-      const list = cands.map((c: Record<string, unknown>, i: number) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated).join('\n');
+      const list = cands.map((c: Record<string, unknown>, i: number) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated + (c.votes != null ? '（' + c.votes + ' 票）' : '')).join('\n');
       const pick = prompt('选择翻译节点（输入序号）：\n' + list, '1');
       if (pick === null) return;
       const idx = parseInt(pick, 10) - 1;

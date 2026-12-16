@@ -105,12 +105,15 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
     <section>
       <h2>术语管理</h2>
       <details class="help"><summary>术语管理说明</summary>
-      <p class="hint">本页管理术语（按任务范围或全局）：「保留原文」的词条译文须保留原文词，「固定译文」须使用指定译文；翻译时命中的术语会先替换为占位符送译、译后还原。新增术语、删除术语、切换类型或修改固定译文都会自动把引用该术语的已译词条重置为需重译（译文保留，可重新翻译）。导入时自动提取术语（默认保留原文）：连续大写开头的短语（如 Machine Learning、New York），按频次自适应过滤（多词短语门槛更低、单个词更高，含停用词的再提高）。</p>
+      <p class="hint">本页管理术语（按任务范围或全局）：「保留原文」的词条译文须保留原文词，「固定译文」须使用指定译文；匹配区分大小写并按词边界命中完整术语。翻译时命中的术语会先替换为占位符送译、译后还原。新增术语、删除术语、切换类型或修改固定译文都会自动把引用该术语的已译词条重置为需重译（译文保留，可重新翻译）。固定译文为空时保存即异步自动补译（最多 3 个已启用节点并行按票数优选一致译文，平票取优先节点）。「仅待补译」可筛选空译文 fixed；「补译待补译」按当前范围批量补译；页面下方展示跨范围类型/译文冲突与仅大小写不同的术语提醒。</p>
       </details>
       <div class="row toolbar">
         <label>范围 <select id="termScopeSelect"><option value="global">全局</option></select></label>
         <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
+        <label><input type="checkbox" id="termPendingOnly"/> 仅待补译</label>
          <button id="translateAllTermsBtn" class="btn">一键翻译</button>
+         <button id="translatePendingTermsBtn" class="btn">补译待补译</button>
+         <span id="termJobStatus" class="hint"></span>
          <button id="glossaryRetermsBtn" class="btn">重新术语分析</button>
         <label>手动加入 <input id="newTermText" type="text" placeholder="如 Julia" class="w100"></label>
         <select id="newTermKind"><option value="keep">保留原文</option><option value="fixed">固定译文</option></select>
@@ -119,6 +122,7 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
       </div>
       <table><thead><tr><th>术语</th><th>类型</th><th>译文</th><th>来源</th><th>频次</th><th>操作</th></tr></thead><tbody id="glossaryBody"></tbody></table>
       <div id="glossaryPager"></div>
+      <div id="glossaryConflictBox" class="hint" style="display:none;margin-top:8px;"></div>
     </section>
   </div>
   <div id="view-review" class="view">

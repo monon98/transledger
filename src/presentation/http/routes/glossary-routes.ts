@@ -7,17 +7,17 @@ import type { FastifyInstance } from 'fastify';
 import type { FastifyRequest } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { childLogger } from '../../../infrastructure/logging/logger.js';
-import { createHash } from 'node:crypto';
-import { Scheduler } from '../../../application/scheduler/scheduler.js';
-import { DEFAULT_SCHEDULER_CONFIG } from '../../../application/scheduler/types.js';
-import { getGlossaryKindTarget, upsertGlossary, updateFixedGlossaryTargetByTerm, updateFixedGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, promoteGlossaryTerm, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { getGlossaryKindTarget, upsertGlossary, updateFixedGlossaryTargetByTerm, updateFixedGlossaryTargetByTermTask, glossaryTermExists, insertGlossaryRow, deleteGlossaryByTermTask, deleteGlossaryByTermGlobal, batchDeleteCandidateGlossary, listGlossaryTerms, listGlossaryRowsByTerm, countGlossaryFiltered, listGlossaryPage, listGlossaryDedupCandidates, listPendingFixedGlossary, promoteGlossaryTerm, type GlossaryRow } from '../../../infrastructure/storage/repositories/glossary.js';
 import { markLedgerRetranslate, getLedgerState, listLedgerEntriesByTask, listLedgerForRetranslateAffected, findLedgerBySourceContains, findLedgerEntriesBySourceContains } from '../../../infrastructure/storage/repositories/ledger.js';
 import { containsTerm } from '../../../domain/term/term-matcher.js';
+import { detectGlossaryConflicts } from '../../../domain/term/term-conflicts.js';
+import { selectTermConsensus, type TermTranslationVote } from '../../../application/term/term-consensus.js';
 import { insertQueuePending, updateQueuePendingPreferred } from '../../../infrastructure/storage/repositories/queue.js';
 import { listAllTaskIds, setTaskStatusFrom } from '../../../infrastructure/storage/repositories/tasks.js';
-import { listEnabledNodeIds, listNodeSchedulerRows } from '../../../infrastructure/storage/repositories/nodes.js';
+import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
-import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+import type { TranslationNode } from '../../../domain/translation/node-port.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
@@ -36,6 +36,8 @@ export interface GlossaryRouteDeps {
   broadcast: (msg: unknown) => void;
   runInTransaction: <T>(fn: () => T) => T;
   yieldToLoop: () => Promise<void>;
+  /** 测试可注入的节点适配器集合；缺省按基础设施工厂构建。 */
+  buildAdapters?: () => Map<string, TranslationNode>;
 }
 
 export function validTermTranslation(txt: string, term: string): boolean {
@@ -46,7 +48,27 @@ export function validTermTranslation(txt: string, term: string): boolean {
   return true;
 }
 
-export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop }: GlossaryRouteDeps): void {
+type TranslateJobSnapshot = {
+  id: string;
+  scope: string;
+  total: number;
+  processed: number;
+  okCount: number;
+  failCount: number;
+  reset: number;
+  status: 'running' | 'done' | 'failed';
+  startedAt: number;
+  finishedAt?: number;
+  currentTerm?: string;
+  error?: string;
+  failures: Array<{ term: string; scope: string; error: string }>;
+};
+
+/** 术语翻译一致性优选时同时采样的节点数上限。 */
+const TERM_CONSENSUS_SAMPLE = 3;
+
+export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop, buildAdapters: buildAdaptersOverride }: GlossaryRouteDeps): void {
+  const getAdapterMap = (): Map<string, TranslationNode> => (buildAdaptersOverride ? buildAdaptersOverride() : buildNodeAdapterMap());
   // 两态归一：fixed 原样，其余（含存量 candidate）按 keep
   const normKind = (k: unknown): 'keep' | 'fixed' => (k === 'fixed' ? 'fixed' : 'keep');
   /**
@@ -87,25 +109,52 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     } catch { return 0; }
   };
 
-  /** 服务端术语自动补译：按已启用节点顺序尝试，返回首个通过有效性校验的译文。 */
-  const autoTranslateTerm = async (term: string): Promise<{ ok: true; translated: string; nodeId: string } | { ok: false; error: string }> => {
-    const adapterMap = buildNodeAdapterMap();
+  /** 解析已启用节点顺序：优先数据库 enabled 行，否则回退到适配器全集顺序。 */
+  const resolveEnabledNodeIds = (adapterMap: Map<string, TranslationNode>): string[] => {
     let enabledIds: string[] = [];
     try { enabledIds = listEnabledNodeIds(storage.db); } catch (e) { logSwallowed('glossary-routes.ts', e); }
-    const ordered = enabledIds.length ? enabledIds.filter((id) => adapterMap.has(id)) : [...adapterMap.keys()];
-    let lastError = 'no enabled node';
-    for (const nid of ordered) {
-      const ad = adapterMap.get(nid);
-      if (!ad) continue;
+    return enabledIds.length ? enabledIds.filter((id) => adapterMap.has(id)) : [...adapterMap.keys()];
+  };
+
+  /**
+   * 多节点并行翻译并按票数优选：最多采样 3 个已启用节点，全部返回后按译文完全一致投票，
+   * 最高票获胜；平票按节点顺序取最先出现者。仅保留通过 validTermTranslation 的结果。
+   */
+  const translateTermConsensus = async (term: string, adapterMap?: Map<string, TranslationNode>, nodeIds?: string[]): Promise<
+    | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[]; errors: string[] }
+    | { ok: false; error: string }
+  > => {
+    const map = adapterMap ?? getAdapterMap();
+    const ids = (nodeIds ?? resolveEnabledNodeIds(map)).slice(0, TERM_CONSENSUS_SAMPLE);
+    if (!ids.length) return { ok: false, error: 'no enabled node' };
+    const errors: string[] = [];
+    const results = await Promise.all(ids.map(async (nid) => {
+      const ad = map.get(nid);
+      if (!ad) return null;
       try {
         const r = await ad.translate({ text: term, targetLang: 'zh-CN' });
-        if (!r.ok) { lastError = r.error ?? 'translate failed'; continue; }
+        if (!r.ok) { errors.push(`${nid}: ${r.error ?? 'translate failed'}`); return null; }
         const translated = (r.text ?? '').trim();
-        if (!validTermTranslation(translated, term)) { lastError = 'invalid translation'; continue; }
-        return { ok: true, translated, nodeId: nid };
-      } catch (e) { lastError = errMsg(e); }
+        if (!validTermTranslation(translated, term)) { errors.push(`${nid}: invalid translation`); return null; }
+        return { nodeId: nid, translated };
+      } catch (e) { errors.push(`${nid}: ${errMsg(e)}`); return null; }
+    }));
+    const consensus = selectTermConsensus(results.filter((r): r is { nodeId: string; translated: string } => !!r));
+    if (!consensus) return { ok: false, error: errors[0] ?? 'translate failed' };
+    if (consensus.sampled > 1 && !consensus.unanimous) {
+      log.info({ term, candidates: consensus.candidates, sampled: consensus.sampled }, 'term translation disagreement; picked highest votes by node order');
     }
-    return { ok: false, error: lastError };
+    return { ok: true, ...consensus, errors };
+  };
+
+  /** 服务端术语自动补译：并行采样最多 3 个已启用节点并取最高票译文。 */
+  const autoTranslateTerm = async (term: string): Promise<
+    | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[] }
+    | { ok: false; error: string }
+  > => {
+    const r = await translateTermConsensus(term);
+    if (!r.ok) return { ok: false, error: r.error };
+    return { ok: true, translated: r.translated, nodeId: r.nodeId, votes: r.votes, sampled: r.sampled, unanimous: r.unanimous, candidates: r.candidates };
   };
 
   // 批量删除低频候选术语：仅 kind=candidate 且 count<=maxCount，按 scope（global/任务id/all）限定。
@@ -178,7 +227,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const autoReset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: 'fixed', newTarget: auto.translated });
       reset += autoReset;
       if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed (auto translated): reset affected entries to needs_retranslate');
-      return { ok: true, reset, translated: auto.translated, nodeId: auto.nodeId, autoTranslated: true };
+      return { ok: true, reset, translated: auto.translated, nodeId: auto.nodeId, votes: auto.votes, sampled: auto.sampled, autoTranslated: true };
     }
     if (changed) {
       reset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: finalTargetStr });
@@ -224,32 +273,13 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const { term } = req.params;
     const body = req.body as { nodeId?: unknown; node_id?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
-    const adapterMap = buildNodeAdapterMap();
+    const adapterMap = getAdapterMap();
     const wanted = nodeId ? String(nodeId) : '';
     if (!wanted) {
-      // 未指定节点：用全部已启用节点各译一次，收集候选供用户选择（不落库）
-      let enabledIds: string[] = [];
-      try {
-        enabledIds = listEnabledNodeIds(storage.db);
-      } catch (e) { logSwallowed('glossary-routes.ts', e); }
-      const ordered = enabledIds.filter((id) => adapterMap.has(id));
-      const idsToTry = ordered.length ? ordered : [...adapterMap.keys()];
-      const candidates: { nodeId: string; translated: string }[] = [];
-      const seenText = new Set<string>();
-      for (const nid of idsToTry) {
-        const ad = adapterMap.get(nid);
-        if (!ad) continue;
-        try {
-          const r = await ad.translate({ text: term, targetLang: 'zh-CN' });
-          if (!r.ok) continue;
-          const txt = (r.text ?? '').trim() || term;
-          if (seenText.has(txt)) continue;
-          seenText.add(txt);
-          candidates.push({ nodeId: nid, translated: txt });
-        } catch (e) { logSwallowed('glossary-routes.ts', e); }
-      }
-      if (!candidates.length) return { ok: false, error: 'no enabled node' };
-      return { ok: true, needsSelection: true, candidates };
+      // 未指定节点：并行采样最多 3 个已启用节点，返回带票数的候选与推荐译文（不落库）
+      const res = await translateTermConsensus(term);
+      if (!res.ok) return { ok: false, error: res.error };
+      return { ok: true, needsSelection: true, candidates: res.candidates, recommended: res.translated, votes: res.votes, sampled: res.sampled, unanimous: res.unanimous, tie: res.sampled > 1 && !res.unanimous };
     }
     const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
     if (!adapter) return { ok: false, error: 'no adapter' };
@@ -281,46 +311,21 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
 
   app.post('/glossary/translate-all', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown } | null;
-    const nodeId = body?.nodeId ?? body?.node_id ?? null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
     const scopeNorm = taskId ? String(taskId) : '';
     // 一键翻译只处理 fixed 行；keep 行不翻译、不写 target
     const rows = listGlossaryTerms(storage.db, scopeNorm).filter((r) => normKind(r.kind) === 'fixed');
-    const adapterMap = buildNodeAdapterMap();
-    // 一键翻译使用默认调度策略（优先级/失败率轮换选节点，失败换下一个节点），不使用专属节点
-    const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
-    try {
-      const dbNodes = listNodeSchedulerRows(storage.db);
-      const schedNodes = dbNodes
-        .filter((n) => !!n.enabled)
-        .map((n) => ({ id: String(n.id), enabled: true as const, maxChars: Number(n.max_chars ?? 0) || 0, maxConcurrent: 5, batch: !!n.batch, adult: !!n.adult, failureRate: (Number(n.failure_count ?? 0) || 0) / 10, priority: Number(n.priority ?? 0) || 0 }));
-      sched.setNodes(schedNodes);
-    } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    const adapterMap = getAdapterMap();
+    const enabledIds = resolveEnabledNodeIds(adapterMap);
     let okCount = 0, failCount = 0;
     let resetTotal = 0;
-    const results: { term: string; ok: boolean; translated?: string; error?: string | undefined }[] = [];
+    const results: { term: string; ok: boolean; translated?: string; nodeId?: string; votes?: number; error?: string | undefined }[] = [];
     for (const r of rows) {
       try {
-        let tr: { ok: boolean; text?: string; error?: string } | null = null;
-        const failedSet = new Set<string>();
-        const maxAttempts = Math.max(1, adapterMap.size);
-        for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          let pickedId = '';
-          try { pickedId = sched.pickNode({ idx: 0, kind: 'plain', text: r.term }, failedSet)?.id ?? ''; } catch (e) { logSwallowed('glossary-routes.ts', e); }
-          const ad = adapterMap.get(pickedId) ?? adapterMap.get('google-free');
-          if (!ad) break;
-          tr = await ad.translate({ text: r.term, targetLang: 'zh-CN' });
-          if (tr && tr.ok) {
-            const t = (tr.text ?? '').trim();
-            if (validTermTranslation(t, r.term)) break;
-            tr = { ok: false, error: 'invalid translation' };
-          }
-          if (pickedId) failedSet.add(pickedId);
-          if (!pickedId) break;
-        }
-        if (!tr) tr = { ok: false, error: 'no adapter' };
+        // 一键翻译同样采用多节点并行一致优选（最多 3 个启用节点）
+        const tr = await translateTermConsensus(r.term, adapterMap, enabledIds);
         if (tr.ok) {
-          const translated = (tr.text ?? '').trim();
+          const translated = tr.translated;
           const prevTargetAll = getGlossaryKindTarget(storage.db, r.term, scopeNorm)?.target;
           const prevTargetStr = prevTargetAll != null ? String(prevTargetAll) : null;
           updateFixedGlossaryTargetByTermTask(storage.db, r.term, scopeNorm, translated);
@@ -328,7 +333,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
             resetTotal += resetEntriesForGlossaryChange(r.term, ['fixed'], scopeNorm, { newKind: 'fixed', newTarget: translated });
           }
           okCount++;
-          results.push({ term: r.term, ok: true, translated });
+          results.push({ term: r.term, ok: true, translated, nodeId: tr.nodeId, votes: tr.votes });
         } else {
           failCount++;
           results.push({ term: r.term, ok: false, error: tr.error });
@@ -340,6 +345,118 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     }
     if (resetTotal > 0) log.info({ reset: resetTotal, scope: scopeNorm || 'all' }, 'glossary translate-all: reset affected entries to needs_retranslate');
     return { ok: true, total: rows.length, okCount, failCount, results, reset: resetTotal };
+  });
+
+  // 空 fixed 术语批量补译队列：异步逐条多节点聚合 + 回填 + 联动重置，同一 scope 复用运行中任务。
+  const translateJobs = new Map<string, TranslateJobSnapshot>();
+  const activeTranslateJobByScope = new Map<string, string>();
+  const broadcastJob = (job: TranslateJobSnapshot): void => {
+    try { broadcast({ type: 'glossary-translate-job', job: { ...job, failures: job.failures.slice(0, 20) } }); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+  };
+  const pruneTranslateJobs = (): void => {
+    if (translateJobs.size <= 30) return;
+    for (const [id, j] of translateJobs) {
+      if (translateJobs.size <= 30) break;
+      if (j.status !== 'running') translateJobs.delete(id);
+    }
+  };
+
+  app.post('/glossary/translate-pending', { schema: { body: { type: 'object', properties: { scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+    const body = req.body as { scope?: unknown; taskId?: unknown; task_id?: unknown } | null;
+    const raw = body?.scope ?? body?.taskId ?? body?.task_id ?? 'all';
+    const scopeStr = String(raw);
+    const scope = scopeStr === '' ? 'all' : scopeStr;
+    try {
+      const activeId = activeTranslateJobByScope.get(scope);
+      const active = activeId ? translateJobs.get(activeId) : undefined;
+      if (active && active.status === 'running') {
+        return { ok: true, jobId: active.id, total: active.total, reused: true, job: { ...active, failures: active.failures.slice(0, 20) } };
+      }
+      const rows = listPendingFixedGlossary(storage.db, scope);
+      if (!rows.length) return { ok: true, jobId: null, total: 0, message: '没有待补译术语' };
+      const job: TranslateJobSnapshot = {
+        id: `term-${Date.now()}-${randomUUID().slice(0, 8)}`,
+        scope,
+        total: rows.length,
+        processed: 0,
+        okCount: 0,
+        failCount: 0,
+        reset: 0,
+        status: 'running',
+        startedAt: Date.now(),
+        failures: [],
+      };
+      translateJobs.set(job.id, job);
+      activeTranslateJobByScope.set(scope, job.id);
+      pruneTranslateJobs();
+      broadcastJob(job);
+      void (async () => {
+        try {
+          const adapterMap = getAdapterMap();
+          const enabledIds = resolveEnabledNodeIds(adapterMap);
+          for (const row of rows) {
+            const taskIdRow = String(row.task_id ?? '');
+            try {
+              job.currentTerm = row.term;
+              const tr = await translateTermConsensus(row.term, adapterMap, enabledIds);
+              if (tr.ok) {
+                // 仅当该作用域 fixed 行仍为空时才回填，避免覆盖期间的人工修改
+                const current = getGlossaryKindTarget(storage.db, row.term, taskIdRow);
+                if (normKind(current?.kind) === 'fixed' && !String(current?.target ?? '').trim()) {
+                  updateFixedGlossaryTargetByTermTask(storage.db, row.term, taskIdRow, tr.translated);
+                  if (taskIdRow) { try { promoteGlossaryTerm(storage.db, row.term, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); } }
+                  job.reset += resetEntriesForGlossaryChange(row.term, ['fixed'], taskIdRow, { newKind: 'fixed', newTarget: tr.translated });
+                  job.okCount++;
+                }
+              } else {
+                job.failCount++;
+                if (job.failures.length < 200) job.failures.push({ term: row.term, scope: taskIdRow || 'global', error: tr.error });
+              }
+            } catch (e) {
+              job.failCount++;
+              if (job.failures.length < 200) job.failures.push({ term: row.term, scope: taskIdRow || 'global', error: errMsg(e) });
+            }
+            job.processed++;
+            broadcastJob(job);
+          }
+          job.status = 'done';
+        } catch (e) {
+          job.status = 'failed';
+          job.error = errMsg(e);
+        } finally {
+          job.finishedAt = Date.now();
+          delete job.currentTerm;
+          activeTranslateJobByScope.delete(scope);
+          broadcastJob(job);
+          log.info({ jobId: job.id, scope, total: job.total, ok: job.okCount, fail: job.failCount, reset: job.reset, status: job.status }, 'glossary translate-pending finished');
+        }
+      })();
+      return { ok: true, jobId: job.id, total: job.total, job: { ...job, failures: [] } };
+    } catch (e) {
+      return { ok: false, error: errMsg(e) };
+    }
+  });
+
+  app.get('/glossary/translate-jobs/:jobId', { schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
+    const job = translateJobs.get(String(req.params.jobId));
+    if (!job) return { ok: false, error: 'job not found' };
+    return { ok: true, job: { ...job, failures: job.failures.slice(0, 200) } };
+  });
+
+  // 术语冲突检测（只读）：跨作用域 kind 不一致、fixed 译文不一致、仅大小写不同的拼写。
+  app.get('/glossary/conflicts', { schema: { querystring: { type: 'object', properties: { scope: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { scope?: string } }>) => {
+    try {
+      const scopeRaw = req.query?.scope == null ? 'all' : String(req.query.scope);
+      let rows = listGlossaryDedupCandidates(storage.db, 'all');
+      if (scopeRaw && scopeRaw !== 'all') {
+        if (scopeRaw === 'global') rows = rows.filter((r) => !r.task_id);
+        else rows = rows.filter((r) => !r.task_id || String(r.task_id) === scopeRaw);
+      }
+      const conflicts = detectGlossaryConflicts(rows);
+      return { ok: true, total: conflicts.length, conflicts };
+    } catch (e) {
+      return { ok: false, error: errMsg(e), total: 0, conflicts: [] };
+    }
   });
 
   app.delete('/glossary/:term', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, retranslateAffected: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; retranslateAffected?: string }; Body: { taskId?: unknown; retranslateAffected?: unknown } | null }>) => {
@@ -407,18 +524,20 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
 
-  app.get('/glossary', { schema: { querystring: { type: 'object', properties: { scope: { type: 'string' }, kind: { type: 'string' }, pageSize: { type: 'string' }, page: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
+  app.get('/glossary', { schema: { querystring: { type: 'object', properties: { scope: { type: 'string' }, kind: { type: 'string' }, pending: { type: 'string' }, pageSize: { type: 'string' }, page: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
     try {
       const q = (req?.query ?? {}) as Record<string, unknown>;
       const scope = q.scope === undefined ? 'all' : String(q.scope);
       const kind = q.kind === undefined ? 'all' : String(q.kind);
+      const pendingOnly = q.pending === '1' || q.pending === 'true';
       const pageSize = Math.min(200, Math.max(1, Number.parseInt(String(q.pageSize ?? '10'), 10) || 10));
       const page = Math.max(1, Number.parseInt(String(q.page), 10) || 1);
 
       // 全部范围按术语去重：同一术语在多个任务各有一行时只展示一行（全局行优先，其次频次最高任务行，count 求和）；
       // 同时过滤已删除任务残留的孤儿术语行（task_id 指向不存在任务）
       if (scope === 'all' || scope === '') {
-        const allRows = listGlossaryDedupCandidates(storage.db, kind);
+        let allRows = listGlossaryDedupCandidates(storage.db, kind);
+        if (pendingOnly) allRows = allRows.filter((r) => normKind(r.kind) === 'fixed' && !String(r.target ?? '').trim());
         const byTerm = new Map<string, GlossaryRow>();
         for (const r of allRows) {
           const cur = byTerm.get(r.term);
@@ -435,8 +554,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const total = deduped.length;
         return { rows: deduped.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
       }
-      const total = countGlossaryFiltered(storage.db, { scope, kind });
-      const rows = listGlossaryPage(storage.db, { scope, kind, limit: pageSize, offset: (page - 1) * pageSize });
+      const total = countGlossaryFiltered(storage.db, { scope, kind, pendingOnly });
+      const rows = listGlossaryPage(storage.db, { scope, kind, limit: pageSize, offset: (page - 1) * pageSize, pendingOnly });
       return { rows, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
     } catch { return { rows: [], total: 0, page: 1, pageSize: 10, totalPages: 1 }; }
   });
