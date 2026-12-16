@@ -157,6 +157,8 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文按统一匹配器命中该术语、且译文未命中该术语的词条置需重译（跳过 `no_translation`），只标记不入队；与删术语的异步标记（§下）相互独立 |
 | `POST /glossary/batch-delete` | 批量删低频存量 candidate：仅 `kind=candidate`、`count<=maxCount`、`source<>'manual'`，按 `scope`（global/任务 id/all）限定；须在带参路由前注册 |
 
+审计：术语新增/修改、删除、批量删除、翻译、单条翻译、一键翻译、补译任务完成与重译影响标记均写 `audit_log`，动作前缀 `glossary.`（`upsert` / `delete` / `batch-delete` / `translate` / `translate-single` / `translate-all` / `translate-pending` / `retranslate-affected`）；`taskId` 记录作用域任务 id（全局/全部为 `NULL`），`target` 为术语名（批量删除为 `batch-delete`），补译任务完成由 `system` 记录。翻译类元数据含作用域、译文摘要、节点、重置数量；单条翻译记录实际解析节点 `resolvedNodeId` 与是否 `fallback`。
+
 变更联动重置（`resetEntriesForGlossaryChange`）口径：
 
 - 命中原词条的源文判定统一走 `containsTerm`（大小写敏感 + 词边界）；全局变更同时扫描全局与任务级；任务级变更仅扫该任务。

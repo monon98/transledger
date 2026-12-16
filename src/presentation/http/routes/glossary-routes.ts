@@ -19,6 +19,7 @@ import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import type { TranslationNode } from '../../../domain/translation/node-port.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
+import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type DbNodeRow = { id: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
@@ -69,6 +70,20 @@ const TERM_CONSENSUS_SAMPLE = 3;
 
 export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop, buildAdapters: buildAdaptersOverride }: GlossaryRouteDeps): void {
   const getAdapterMap = (): Map<string, TranslationNode> => (buildAdaptersOverride ? buildAdaptersOverride() : buildNodeAdapterMap());
+  const auditGlossary = (action: string, term: string, taskId: string, meta: Record<string, unknown>, actor = 'user', result = 'ok'): void => {
+    try {
+      insertAudit(storage.db, {
+        id: randomUUID(),
+        taskId: taskId || null,
+        actor,
+        action,
+        target: term,
+        result,
+        ts: Date.now(),
+        meta: JSON.stringify(meta),
+      });
+    } catch (e) { logSwallowed('glossary-routes.ts', e); }
+  };
   // 两态归一：fixed 原样，其余（含存量 candidate）按 keep
   const normKind = (k: unknown): 'keep' | 'fixed' => (k === 'fixed' ? 'fixed' : 'keep');
   /**
@@ -166,6 +181,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const scope = body?.scope ?? body?.taskId ?? body?.task_id;
     const deleted = batchDeleteCandidateGlossary(storage.db, { maxCount, scope });
     if (deleted) log.info({ deleted, maxCount, scope: scope ?? 'all' }, 'glossary batch delete by count');
+    const batchTaskId = scope && scope !== 'global' && scope !== 'all' ? String(scope) : '';
+    if (deleted) auditGlossary('glossary.batch-delete', 'batch-delete', batchTaskId, { deleted, maxCount, scope: scope ?? 'all' });
     return { ok: true, deleted, maxCount };
   });
 
@@ -218,6 +235,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const auto = await autoTranslateTerm(term);
       if (!auto.ok) {
         log.warn({ term, kind, taskId: taskIdNorm || 'all', error: auto.error }, 'empty fixed term auto translation pending');
+        auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, changed, reset, pendingTranslation: true, translationError: auto.error.slice(0, 200) });
         return { ok: true, reset, pendingTranslation: true, translationError: auto.error };
       }
       // 仅回填当前作用域的 fixed 行；keep 行不写译文
@@ -225,12 +243,14 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const autoReset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: 'fixed', newTarget: auto.translated });
       reset += autoReset;
       if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed (auto translated): reset affected entries to needs_retranslate');
+      auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: auto.translated.slice(0, 120), prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, changed, reset, autoTranslated: true, nodeId: auto.nodeId });
       return { ok: true, reset, translated: auto.translated, nodeId: auto.nodeId, votes: auto.votes, sampled: auto.sampled, autoTranslated: true };
     }
     if (changed) {
       reset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: finalTargetStr });
       if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed: reset affected entries to needs_retranslate');
     }
+    auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: finalTargetStr ? finalTargetStr.slice(0, 120) : null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, changed, reset });
     return { ok: true, reset };
   });
   app.post('/glossary/:term/translate', { schema: { body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
@@ -264,6 +284,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       try { setTaskStatusFrom(storage.db, tid, 'pending', Date.now(), ['done', 'running', 'pending_delete']); } catch (e) { logSwallowed('glossary-routes.ts', e); }
     }
     broadcast({ type: 'glossary-translated', term, kind, target, count });
+    auditGlossary('glossary.translate', term, taskIdNormTr, { kind, target: String(target).slice(0, 120), affected: count, nodeId });
     return { ok: true, term, kind, target, affected: count };
   });
 
@@ -300,6 +321,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       }
       const reset = fixedChanged ? resetEntriesForGlossaryChange(term, ['fixed'], '', { skipTasksWithTaskLevel: false, newKind: 'fixed', newTarget: translated }) : 0;
       if (reset > 0) log.info({ term, reset }, 'glossary translate-single: reset affected entries to needs_retranslate');
+      const resolvedNodeId = String((adapter as { id?: unknown }).id ?? wanted);
+      auditGlossary('glossary.translate-single', term, '', { nodeId: wanted, resolvedNodeId, fallback: resolvedNodeId !== wanted, translated: translated.slice(0, 120), fixedChanged, reset, allFixedScopes: true });
       return { ok: true, translated, nodeId: wanted, reset };
     } catch (e) {
       return { ok: false, error: errMsg(e) };
@@ -341,6 +364,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       }
     }
     if (resetTotal > 0) log.info({ reset: resetTotal, scope: scopeNorm || 'all' }, 'glossary translate-all: reset affected entries to needs_retranslate');
+    auditGlossary('glossary.translate-all', scopeNorm || 'all', scopeNorm, { total: rows.length, okCount, failCount, reset: resetTotal, scope: scopeNorm || 'global' });
     return { ok: true, total: rows.length, okCount, failCount, results, reset: resetTotal };
   });
 
@@ -425,6 +449,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           activeTranslateJobByScope.delete(scope);
           broadcastJob(job);
           log.info({ jobId: job.id, scope, total: job.total, ok: job.okCount, fail: job.failCount, reset: job.reset, status: job.status }, 'glossary translate-pending finished');
+          const jobTaskId = scope !== 'all' && scope !== 'global' ? scope : '';
+          auditGlossary('glossary.translate-pending', scope, jobTaskId, { jobId: job.id, total: job.total, okCount: job.okCount, failCount: job.failCount, reset: job.reset, status: job.status }, 'system', job.status === 'done' ? 'ok' : 'failed');
         }
       })();
       return { ok: true, jobId: job.id, total: job.total, job: { ...job, failures: [] } };
@@ -455,9 +481,9 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     }
   });
 
-  app.delete('/glossary/:term', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, retranslateAffected: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; retranslateAffected?: string }; Body: { taskId?: unknown; retranslateAffected?: unknown } | null }>) => {
+  app.delete('/glossary/:term', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, retranslateAffected: { type: 'string' } } }, body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, retranslateAffected: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; retranslateAffected?: string }; Body: { taskId?: unknown; task_id?: unknown; retranslateAffected?: unknown } | null }>) => {
     const { term } = req.params;
-    const taskId = String(req.query?.taskId ?? req.body?.taskId ?? '');
+    const taskId = String(req.query?.taskId ?? req.query?.task_id ?? req.body?.taskId ?? req.body?.task_id ?? '');
     const retranslateAffected = req.query?.retranslateAffected === '1' || req.body?.retranslateAffected === true;
     try {
       const existingKind = getGlossaryKindTarget(storage.db, term, taskId)?.kind;
@@ -468,6 +494,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         // 译文保留在台账 target；全局删除时仍保有同名任务级术语行的任务不重置
         const reset = resetEntriesForGlossaryChange(term, [normKind(existingKind)], taskId);
         if (reset > 0) log.info({ term, kind: normKind(existingKind), reset, taskId: taskId || 'all' }, 'glossary deleted: reset affected entries to needs_retranslate');
+        auditGlossary('glossary.delete', term, taskId, { scope: taskId || 'global', kind: normKind(existingKind), reset, resetKept: reset, retranslateAffected });
         return { ok: true, reset, resetKept: reset };
       }
       if (retranslateAffected) {
@@ -496,14 +523,15 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
             log.warn({ term, error: errMsg(e) }, 'async glossary retranslate marking failed');
           }
         })();
+        auditGlossary('glossary.delete', term, taskId, { scope: taskId || 'global', kind: null, retranslateAffected: true, async: true });
         return { ok: true, async: true };
       }
       return { ok: true };
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
-  app.post('/glossary/:term/retranslate-affected', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string }; Body: { taskId?: unknown } | null }>) => {
+  app.post('/glossary/:term/retranslate-affected', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } }, body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string }; Body: { taskId?: unknown; task_id?: unknown } | null }>) => {
     const { term } = req.params;
-    const taskId = String(req.query?.taskId ?? req.body?.taskId ?? '');
+    const taskId = String(req.query?.taskId ?? req.query?.task_id ?? req.body?.taskId ?? req.body?.task_id ?? '');
     try {
       const rows = listLedgerForRetranslateAffected(storage.db, taskId);
       let n = 0;
@@ -516,6 +544,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           n++;
         }
       }
+      auditGlossary('glossary.retranslate-affected', term, taskId, { scope: taskId || 'global', affected: n });
       return { ok: true, affected: n };
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });

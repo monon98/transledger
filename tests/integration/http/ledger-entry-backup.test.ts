@@ -95,7 +95,7 @@ describe('manual keep-original backup and restore', () => {
 
   it('no_translation keep-original stays unchanged and creates no backup', async () => {
     const res = await app.inject({ method: 'POST', url: '/ledger/T/3/retranslate', payload: { keepOriginal: true } });
-    expect(JSON.parse(res.payload)).toMatchObject({ ok: true, backupSaved: false });
+    expect(JSON.parse(res.payload)).toMatchObject({ ok: true, skipped: true, backupSaved: false });
     expect(row(3).state).toBe('no_translation');
     expect(backup(3)).toBeUndefined();
   });

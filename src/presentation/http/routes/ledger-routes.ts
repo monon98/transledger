@@ -38,9 +38,9 @@ function keepOriginalWithBackup(
   source: string,
   priorRow: { state?: unknown; target?: unknown; origin?: unknown } | undefined,
   batch: boolean,
-): { backupSaved: boolean; priorTarget: string } {
+): { backupSaved: boolean; priorTarget: string; skipped: boolean } {
   const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
-  if (String(priorRow?.state ?? '') === 'no_translation') return { backupSaved: false, priorTarget };
+  if (String(priorRow?.state ?? '') === 'no_translation') return { backupSaved: false, priorTarget, skipped: true };
   const nodeId = priorRow?.origin != null && String(priorRow.origin) ? String(priorRow.origin) : 'manual';
   let backupSaved = false;
   if (priorTarget && priorTarget !== source) {
@@ -68,7 +68,7 @@ function keepOriginalWithBackup(
       }),
     });
   } catch (e) { logSwallowed('ledger-routes.ts', e); }
-  return { backupSaved, priorTarget };
+  return { backupSaved, priorTarget, skipped: false };
 }
 
 export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDeps): void {
@@ -238,7 +238,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         if (!row) return { error: 'entry not found' };
         const priorRow = getLedgerState(storage.db, taskId, Number(idx));
         const kept = keepOriginalWithBackup(storage.db, taskId, Number(idx), String(row.source ?? ''), priorRow, false);
-        return { ok: true, keepOriginal: true, backupSaved: kept.backupSaved, backupTarget: kept.backupSaved ? kept.priorTarget : null };
+        return { ok: true, keepOriginal: true, skipped: kept.skipped, backupSaved: kept.backupSaved, backupTarget: kept.backupSaved ? kept.priorTarget : null };
       }
       if (body?.retranslate) {
         // 置为需重译：清空 candidate 版本行，保留 current target 与独立旧译文备份（entry_backups）
