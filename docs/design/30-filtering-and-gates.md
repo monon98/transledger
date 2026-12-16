@@ -100,9 +100,10 @@ flowchart TD
 
 ### 2.3 术语门禁（`checkTermGate`）
 
-- 仅 `keep` / `fixed` 参与，`candidate` 不参与；
-- keep：源文命中（词边界匹配，含空格/符号/CJK 退子串）的保留词必须原样出现在译文；
-- fixed：源文命中的固定术语、译文必须包含其固定译文（translation 为空跳过；与同名 keep 冲突时让位 keep）；
+- 仅 `keep` / `fixed` 参与（存量 `candidate` 由调用方按 keep 归一）；
+- 匹配统一走 `src/domain/term/term-matcher.ts`：大小写敏感、字面量精确、ASCII 词边界（术语首尾为 `[A-Za-z0-9_]` 时生效），含空格/符号/CJK 的术语按原文命中；有效术语按任务级优先、原文精确去重（详见 31 号 §4）；
+- keep：源文命中的保留词必须按统一匹配器原样出现在译文；
+- fixed：`translation` 非空且不等于术语原文时参与，源文命中则译文必须包含其 `translation`；空译文 fixed 跳过不判（31 号 §5 空 fixed 自动补译/待补译）；
 - 长术语优先：长术语命中时，其子串短术语不单独判（防重复计罚）。
 
 ## 3. 详细：结算状态机（摘要）
@@ -141,7 +142,7 @@ stateDiagram-v2
 
 ### 4.3 删除联动与全量校验释放
 
-- **删 keep 术语**（`DELETE /glossary/:term`）：因该术语被自动保留的词条（`keep_original` 且源文命中该词）重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级 keep 术语的任务除外。
+- **删除术语**（`DELETE /glossary/:term`）：若当前作用域查到术语行（keep/fixed 两态一致），命中的已结算词条同步重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级术语行的任务除外；行未命中且 `retranslateAffected=1` 时异步按统一匹配器标记源文命中词条并广播 `glossary-retranslate-done`（完整口径见 31 号 §5）。
 - **全量校验**（`POST /ledger/validate-all`）：除手动调整到最终状态的条目（手动录入译文 / 手动保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；待选择其余存量统一置需重译（`revalidate`）入队重跑；`no_translation` 重判不命中 → 转待译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复已译并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回（`releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`）。
 
 ## 5. 详细：复用（增量 + 运行）

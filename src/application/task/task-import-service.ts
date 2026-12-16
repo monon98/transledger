@@ -13,6 +13,7 @@ import { insertAudit } from '../../infrastructure/storage/repositories/audit.js'
 import { promoteGlossaryTerm } from '../../infrastructure/storage/repositories/glossary.js';
 import { validateAllEntries, type ValidateAllSummary } from '../quality/validate-all.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
+import { containsTerm } from '../../domain/term/term-matcher.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown };
@@ -63,7 +64,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       const slice = sources.slice(k, k + TERM_CHUNK);
       for (const w of collectLowercaseWords(slice)) lowercaseWords.add(w);
       for (const f of collectCandidateFrequencies(slice)) {
-        const key = f.term.toLowerCase();
+        const key = f.term;
         const existing = freqMerged.get(key);
         if (existing) existing.count += f.count;
         else freqMerged.set(key, { term: f.term, count: f.count, kind: f.kind });
@@ -78,18 +79,19 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const candidateCap = Math.min(TERM_CANDIDATE_CAP_MAX, Math.max(50, Math.ceil(sources.length / 20)));
     const candidates = [...normalizedTerms].sort((a, b) => b.count - a.count).slice(0, candidateCap);
     // 导入期不再自动联网翻译术语：仅复用已有译文，缺失留空（手动分析/一键翻译时经代理与多节点补译）
-    const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE (term=? OR term=?) AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
+    // 大小写全匹配：仅复用完全同名术语的既有译文。
+    const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE term=? AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
     const targets = new Map<string, string | null>();
     for (const c of candidates) {
       let existing: string | null = null;
-      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term, c.normalizedKey) ?? null); if (row?.target) existing = String(row.target); } catch (e) { logSwallowed('task-import-service.ts', e); }
-      targets.set(c.normalizedKey, existing);
+      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term) ?? null); if (row?.target) existing = String(row.target); } catch (e) { logSwallowed('task-import-service.ts', e); }
+      targets.set(c.term, existing);
     }
 // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
     const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`);
     runInTransaction(() => {
       for (const c of candidates) {
-        glossaryStmt.run(c.term, c.kind, targets.get(c.normalizedKey) ?? null, id, 0, c.count, Date.now(), c.normalizedKey);
+        glossaryStmt.run(c.term, c.kind, targets.get(c.term) ?? null, id, 0, c.count, Date.now(), c.normalizedKey);
       }
     });
     // 全局术语派生：仅派生在本任务文本中实际出现的全局术语（旧 INSERT...SELECT 无条件全量派生，
@@ -100,24 +102,24 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         "SELECT term, kind, target, normalized_key, source FROM glossary WHERE task_id IS NULL OR task_id=''",
       ).all();
       if (globalRows.length) {
+        // 大小写精确：token 集合与全文均不做小写化，按统一匹配器判定全局术语是否在本文本出现。
         const tokenSet = new Set<string>();
         for (let si = 0; si < sources.length; si++) {
-          const m = (sources[si] ?? '').toLowerCase().match(/[a-z0-9][a-z0-9'-]*/g);
+          const m = (sources[si] ?? '').match(/[A-Za-z0-9_]+/g);
           if (m) for (const w of m) tokenSet.add(w);
           if (si % 5000 === 4999) { if (shouldAbort?.()) throw IMPORT_ABORTED; await yieldToLoop(); }
         }
-        const haystack = sources.join('\n').toLowerCase();
+        const haystack = sources.join('\n');
         const matched: GlobalTermRow[] = [];
         for (let gi = 0; gi < globalRows.length; gi++) {
           if (gi > 0 && gi % 200 === 0) { if (shouldAbort?.()) throw IMPORT_ABORTED; await yieldToLoop(); }
           const g = globalRows[gi];
           if (!g) continue;
-          const needle = String(g.normalized_key || g.term || '').toLowerCase().trim();
-          if (!needle) continue;
-          const needleWords = needle.split(/\s+/).filter(Boolean);
-          const appears = needleWords.length === 1 && /^[\x00-\x7f]+$/.test(needle)
-            ? tokenSet.has(needle)
-            : haystack.includes(needle);
+          const termStr = String(g.term ?? '').trim();
+          if (!termStr) continue;
+          const appears = /^[A-Za-z0-9_]+$/.test(termStr)
+            ? tokenSet.has(termStr)
+            : containsTerm(haystack, termStr);
           if (appears) matched.push(g);
         }
         if (matched.length) {

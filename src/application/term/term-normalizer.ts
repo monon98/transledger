@@ -56,18 +56,19 @@ export function processTerms(
  * 归一化去重 + 聚类（processTerms 管线的后半段，processTermsFromFrequencies 共用）。
  */
 function normalizeAndCluster(raw: CandidateTerm[], clusterConfig?: TermClusterConfig): NormalizedCandidate[] {
-  // 2. 归一化去重：相同 normalizedKey 的术语合并
+  // 2. 大小写精确去重：仅合并完全相同的术语原文，大小写不同视为不同术语。
   const byKey = new Map<string, NormalizedCandidate>();
   for (const c of raw) {
     const key = normalizeTermKey(c.term);
-    const existing = byKey.get(key);
+    const exactKey = c.term;
+    const existing = byKey.get(exactKey);
     if (existing) {
       existing.count += c.count;
       if (!existing.variants) existing.variants = [existing.term];
       existing.variants.push(c.term);
       existing.variants = [...new Set(existing.variants)];
     } else {
-      byKey.set(key, { ...c, normalizedKey: key, variants: [c.term], clusterId: key });
+      byKey.set(exactKey, { ...c, normalizedKey: key, variants: [c.term], clusterId: key });
     }
   }
   const deduped = [...byKey.values()];
@@ -75,7 +76,7 @@ function normalizeAndCluster(raw: CandidateTerm[], clusterConfig?: TermClusterCo
   // 3. 聚类（传入 countMap 用于频次加权 canonical 选择）
   const clustered = clusterCandidateTerms(
     deduped.map(d => ({ term: d.term, count: d.count })),
-    clusterConfig,
+    { ...clusterConfig, preserveCase: true },
   );
 
   // 4. 合并聚类结果回 NormalizedCandidate
@@ -111,4 +112,3 @@ export function processTermsFromFrequencies(
   const capped = [...filtered].sort((a, b) => b.count - a.count).slice(0, 1000);
   return normalizeAndCluster(capped, clusterConfig);
 }
-

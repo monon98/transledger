@@ -33,7 +33,7 @@
 | Queue | 待翻译队列 |
 | Profile | 任务配置描述 |
 | Checkpoint | 任务/条目级进度快照 |
-| Glossary | 术语表（keep-english / fixed-rendering / candidate） |
+| Glossary | 术语表（keep 保留原文 / fixed 固定译文） |
 
 ## 设计原则
 

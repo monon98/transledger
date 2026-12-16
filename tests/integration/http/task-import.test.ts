@@ -406,11 +406,11 @@ describe('async task import (POST /tasks)', () => {
     const id = `imp-global-derive-${Date.now()}`;
     trackFile(id);
     const db = storage.db as any;
-    // 全局术语：PresentTerm 在文本中以小写词元出现；AbsentTerm 不出现；Appear 仅是 Apples 的子串（非词元），不应误派生
+    // 全局术语：PresentTerm 在文本中以完全相同大小写出现；AbsentTerm 不出现；Appear 仅是 Apples 的子串（非词元），不应误派生
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('PresentTerm','fixed','已出现术语','',0,1,?,'presentterm')").run(Date.now());
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('AbsentTerm','fixed','未出现术语','',0,1,?,'absentterm')").run(Date.now());
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('Appear','fixed','子串','',0,1,?,'appear')").run(Date.now());
-    const entries = Array.from({ length: 30 }, (_, i) => ({ idx: i, source: `the presentterm and Apples occupy entry ${i}` }));
+    const entries = Array.from({ length: 30 }, (_, i) => ({ idx: i, source: `the PresentTerm and Apples occupy entry ${i}` }));
     await callPost({ id, entries });
     await ctx.whenImportSettled(id);
     const terms = db.prepare('SELECT term FROM glossary WHERE task_id=?').all(id).map((r: any) => r.term);

@@ -188,9 +188,18 @@ describe('case consistency: words must always appear capitalized', () => {
     expect(kept.map((t) => t.term)).toEqual(['Zephyr']);
   });
 
-  it('extracted terms default to keep (two-state model: no candidate kind)', () => {
+  it('extracted terms default to fixed (auto-translate pending; keep is explicit only)', () => {
     const ts = extractCandidateTerms(['the Zephyr flies with Quantum Leap daily']);
     expect(ts.length).toBeGreaterThan(0);
-    expect(ts.every((t) => t.kind === 'keep')).toBe(true);
+    expect(ts.every((t) => t.kind === 'fixed')).toBe(true);
+  });
+
+  it('excludes weekday and month noise words', () => {
+    const ts = extractCandidateTerms([
+      'Monday is cold', 'Tuesday is warm', 'Friday is nice', 'January was long', 'April is here', 'May is coming',
+    ]).map((t) => t.term);
+    for (const w of ['Monday', 'Tuesday', 'Friday', 'January', 'April', 'May']) {
+      expect(ts).not.toContain(w);
+    }
   });
 });

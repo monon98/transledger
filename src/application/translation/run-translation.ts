@@ -220,7 +220,15 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const now = Date.now();
           if (glossaryCache && now - glossaryCache.at < 5000) return glossaryCache;
           const grows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC").all(id, id));
-          const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] }));
+          // 精确同名去重：排序保证任务级行在前，任务级覆盖全局；大小写不同视为不同术语。
+          const seenTerms = new Set<string>();
+          const terms: TermEntry[] = [];
+          for (const x of grows) {
+            const term = String(x.term ?? '');
+            if (!term || seenTerms.has(term)) continue;
+            seenTerms.add(term);
+            terms.push({ term, translation: String(x.target ?? term), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] });
+          }
           glossaryCache = {
             at: now,
             terms,

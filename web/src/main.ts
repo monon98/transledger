@@ -109,18 +109,12 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
   const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual', confirmLowFrequency: true }) }).catch(()=>null);
   if (r && r.ok) {
     let autoNote = '';
-    if (kind === 'fixed' && !targetVal) {
-      // fixed 未填译文：自动翻译补齐（先取候选节点，再以该节点落库译文）
-      try {
-        const cand = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }) as { needsSelection?: unknown; candidates?: Array<{ nodeId?: unknown; translated?: unknown }> } | null;
-        const first = Array.isArray(cand?.candidates) ? cand.candidates[0] : undefined;
-        if (cand?.needsSelection && first?.nodeId) {
-          const done = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: String(first.nodeId) }) }) as { ok?: unknown; translated?: unknown } | null;
-          if (done?.ok && done.translated) autoNote = '，已自动翻译：' + String(done.translated);
-        }
-      } catch { /* 自动翻译失败不阻塞加入，可在列表中补译 */ }
+    if (r.pendingTranslation) {
+      autoNote = '，自动翻译失败（' + String(r.translationError || '无可用节点') + '），已标记待补译，可在列表中重试';
+    } else if (kind === 'fixed' && !targetVal && r.translated) {
+      autoNote = '，已自动翻译：' + String(r.translated);
     }
-    showToast('已加入术语：' + term + (r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + autoNote, 'ok'); input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
+    showToast('已加入术语：' + term + (r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + autoNote, r.pendingTranslation ? 'error' : 'ok'); input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
   }
   else showToast('加入术语失败', 'error');
 });

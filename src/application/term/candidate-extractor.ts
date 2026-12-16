@@ -32,6 +32,12 @@ function classifyKind(_term: string): 'keep' | 'fixed' {
  */
 const STOP = new Set(['the','and','for','are','but','not','you','all','can','her','was','one','our','out','this','that','with','have','from','they','will','your','said','each','which','their','time','about','would','there','could','other','into','more','some','than','then','when','what','where','who','how','why','also','just','only','even','back','after','before','between','through','during','without','under','over','again','further','once','here','there','any','both','few','most','such','nor','too','very','should','now','he','she','we','so','it','him','his','himself','herself','its','itself','us','me','my','mine','myself','them','theirs','themselves','an','at','by','in','of','on','to','up','upon','via','per','as','off','against','along','among','around','behind','below','beneath','beside','beyond','down','inside','like','near','outside','past','since','until','within','across','or','if','else','while','although','though','because','is','were','been','being','am','do','does','did','has','had','having','shall','may','might','must','ought','no','yes','oh','i','a','ah','eh','um','uh','wow','hey','yeah','yep','nope','okay','ok','please','thanks','thank','sorry','hello','hi','hmm','ooh','well','always','neither','never','ever','often','usually','sometimes','already','still','yet','either','none','nothing','something','anything','everything','everyone','somebody','anybody','nobody','everybody','anyway','anyhow','besides','however','therefore','thus','hence','moreover','furthermore','nevertheless','nonetheless','instead','otherwise','meanwhile','actually','basically','really','quite','rather','pretty','simply','mainly','mostly','hardly','barely','suddenly','finally','recently','currently','previously','originally','generally','particularly','especially','exactly','probably','possibly','certainly','definitely','hopefully']);
 
+/** 周几与月份等常见专名噪声（大小写精确匹配候选词），不进入自动抽取的术语表。 */
+const TIME_NOISE_WORDS = new Set([
+  'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+  'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December',
+]);
+
 /**
  * 核心功能词（代词/介词/连词/冠词/助动词/指示词）：多词短语中任意位置出现这类词，
  * 即句子碎片而非术语（XXX I、Something You Said、Zephyr I Run 等），整短语丢弃。
@@ -67,7 +73,6 @@ function isSentenceStartAt(text: string, idx: number): boolean {
 
 export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[] {
   const freq = new Map<string, number>();
-  const canonical = new Map<string, string>();
   for (const t of texts) {
     const matches = t.matchAll(/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g);
     for (const mm of matches) {
@@ -76,6 +81,7 @@ export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[
       const m = raw.trim().replace(/\s+/g, ' ');
       if (m.length < 2) continue;
       const words = m.split(/\s+/).filter(Boolean);
+      if (words.length === 1 && TIME_NOISE_WORDS.has(words[0]!)) continue;
       // 句首单独出现的大写单词不统计（多为句首普通词被大写造成的假阳性，如 Rushing/Sitting）；
       // 同一词在句中非句首出现时仍会计数。多词短语在句首不受此规则影响。
       // I 组合规则（下方 FUNCTION_WORDS 任意位置）只作用于多词短语，单个词语除外（如 Li）。
@@ -94,12 +100,12 @@ export function extractCandidateTermFrequencies(texts: string[]): CandidateTerm[
       if (firstWord && STOP.has(firstWord)) continue;
       // 短语任意位置含核心功能词 → 句子碎片非术语（XXX I、Something You Said 等）
       if (words.length > 1 && words.some((w) => FUNCTION_WORDS.has(w.toLowerCase()))) continue;
-      if (!canonical.has(key)) canonical.set(key, m);
-      freq.set(key, (freq.get(key) ?? 0) + 1);
+      // 大小写全匹配：按原文精确聚合，大小写不同的形态分别计数与入库。
+      freq.set(m, (freq.get(m) ?? 0) + 1);
     }
   }
   return [...freq.entries()]
-    .map(([key, count]) => ({ term: canonical.get(key)!, count, kind: classifyKind(canonical.get(key)!) }))
+    .map(([term, count]) => ({ term, count, kind: classifyKind(term) }))
     .sort((a, b) => b.count - a.count);
 }
 
@@ -129,6 +135,7 @@ export function filterCandidateTermsByFrequency(freqs: CandidateTerm[], entryCou
   const baseMin = minCount > 0 ? minCount : adaptiveMinCount(entryCount, 0);
   return freqs.filter((c) => {
     const words = c.term.split(/\s+/).filter(Boolean);
+    if (words.length === 1 && TIME_NOISE_WORDS.has(words[0]!)) return false;
     if (lowercaseWords && words.some((w) => lowercaseWords.has(w.toLowerCase()))) return false;
     const wordCount = words.length;
     const hasStop = words.some(w => STOP.has(w.toLowerCase()));

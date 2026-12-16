@@ -27,7 +27,8 @@ describe('glossary deletion and pagination (async task import)', () => {
     const id = `imp-del-async-${Date.now()}`;
     trackFile(id);
     const db = storage.db as any;
-    const entries = [0, 1].map((i) => ({ idx: i, source: `fixedterm entry ${i}` }));
+    // 大小写敏感匹配：术语为 FixedTerm，源文须含同样的 FixedTerm
+    const entries = [0, 1].map((i) => ({ idx: i, source: `FixedTerm entry ${i}` }));
     await callPost({ id, entries, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
     // 设计§3：未译(untranslated)条目置重译不变；先置为已译，删除术语才应标记 needs_retranslate

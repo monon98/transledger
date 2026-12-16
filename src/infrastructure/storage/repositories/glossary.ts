@@ -46,6 +46,16 @@ export function updateGlossaryTargetByTerm(db: DatabaseSync, term: string, targe
   cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0 WHERE term=?').run(target, term);
 }
 
+/** 仅回填 fixed 行译文（keep 行不得写入译文，防止历史脏数据与门禁误用）。 */
+export function updateFixedGlossaryTargetByTerm(db: DatabaseSync, term: string, target: string): void {
+  cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND kind='fixed'").run(target, term);
+}
+
+/** 仅回填指定作用域的 fixed 行译文。 */
+export function updateFixedGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string): void {
+  cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=? AND kind='fixed'").run(target, term, taskId);
+}
+
 export function updateGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string): void {
   cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=?').run(target, term, taskId);
 }

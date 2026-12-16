@@ -116,7 +116,7 @@ stateDiagram-v2
 | 手动应用译文 | §2 apply-translation 行（采纳即清版本行） |
 | 选择历史版本 | §2 select version 行 |
 | retry-failed / retranslate-marked | failed→untranslated 并入队；needs 行避开原 node 入队 |
-| 删除术语 | fixed：异步标记受影响词条需重译（30 号 §4.3）；keep：§2 删除联动行 |
+| 删除术语 | 同步重置命中已结算词条（keep/fixed 一致）；异步分支见 31 号 §5 / 30 号 §4.3 |
 | 全量校验 | §2 注的复检与释放/恢复/降级（细节 30 号 §4.3） |
 | 重新术语分析 | 仅更新术语与 checkpoint 术语状态，不动词条状态（31 号 §3） |
 

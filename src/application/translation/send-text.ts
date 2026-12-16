@@ -12,6 +12,8 @@
 /** 批合并分隔符：独占一行的 `####`（两侧换行）。 */
 export const BATCH_SEPARATOR = '\n####\n';
 
+import { containsTerm, replaceTermMatches } from '../../domain/term/term-matcher.js';
+
 /** 条目是否含字面 `\#`（决定收方是否需要还原换行）。 */
 export const hasHashEscape = (text: string): boolean => /\\#/.test(text);
 
@@ -65,12 +67,11 @@ export function termPlaceholderToken(n: number): string { return `\u27E6T${n}\u2
 /** 是否已含 ⟦T{n}⟧ 形态（原文碰撞 → 整条跳过占位替换，走门禁兜底）。 */
 export function hasTermPlaceholders(text: string): boolean { return TERM_TOKEN_RE.test(text); }
 
-function escapeRegExp(s: string): string { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-
 /**
  * 发送前术语占位替换：按术语长度降序逐个替换（长术语优先，与 checkTermGate 同口径过滤）：
- * - keep：纯 ASCII 词条用词边界匹配（同 containsKeepTerm），其余子串匹配；还原值=术语原文。
- * - fixed：子串匹配；还原值=固定译文；同名（小写）被 keep 覆盖或译文为空时跳过（同门禁）。
+ * - 所有类型共用统一匹配器：大小写敏感、字面量精确、ASCII 词边界（见 term-matcher.ts）。
+ * - keep：还原值=术语原文；fixed：还原值=固定译文；译文为空时跳过（同门禁）。
+ * - 同名精确 term 去重，首条生效（运行快照按任务级优先排序；keep 覆盖仅针对精确同名）。
  * 每处命中独立编号（⟦T0⟧、⟦T1⟧…只增不复用），已插入的 token 段不再被后续术语命中。
  * 原文已含 ⟦T{n}⟧ 形态（碰撞）时整条跳过，返回原文与空列表。
  */
@@ -79,10 +80,17 @@ export function applyTermPlaceholders(
   terms: readonly { term: string; kind: 'keep' | 'fixed'; translation: string }[],
 ): { text: string; placeholders: TermPlaceholder[] } {
   if (!text || terms.length === 0 || hasTermPlaceholders(text)) return { text, placeholders: [] };
-  const keepSet = new Set(terms.filter(t => t.kind === 'keep').map(t => t.term.toLowerCase()));
-  const active = terms
-    .filter(t => !!t.term && (t.kind === 'keep' || (!!t.translation && !keepSet.has(t.term.toLowerCase()))))
-    .filter(t => text.includes(t.term))
+  const effective: { term: string; kind: 'keep' | 'fixed'; translation: string }[] = [];
+  const seen = new Set<string>();
+  for (const t of terms) {
+    if (!t.term || seen.has(t.term)) continue;
+    seen.add(t.term);
+    effective.push(t);
+  }
+  const keepSet = new Set(effective.filter(t => t.kind === 'keep').map(t => t.term));
+  const active = effective
+    .filter(t => t.kind === 'keep' || (!!t.translation && !keepSet.has(t.term)))
+    .filter(t => containsTerm(text, t.term))
     .sort((a, b) => b.term.length - a.term.length);
   if (active.length === 0) return { text, placeholders: [] };
   const placeholders: TermPlaceholder[] = [];
@@ -90,30 +98,16 @@ export function applyTermPlaceholders(
   let out = text;
   for (const t of active) {
     const restore = t.kind === 'keep' ? t.term : t.translation;
-    const boundary = t.kind === 'keep' && /^[A-Za-z0-9_]+$/.test(t.term);
     const segments = out.split(TERM_TOKEN_SPLIT_RE);
     for (let si = 0; si < segments.length; si += 2) {
       const seg = segments[si];
-      if (!seg || !seg.includes(t.term)) continue;
-      if (boundary) {
-        const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(t.term)}(?![A-Za-z0-9_])`, 'g');
-        segments[si] = seg.replace(re, () => {
+      if (!seg || !containsTerm(seg, t.term)) continue;
+      const r = replaceTermMatches(seg, t.term, () => {
           const token = termPlaceholderToken(nextId++);
           placeholders.push({ token, restore, kind: t.kind });
           return token;
-        });
-      } else {
-        const parts = seg.split(t.term);
-        if (parts.length > 1) {
-          let rebuilt = parts[0] ?? '';
-          for (let pi = 1; pi < parts.length; pi++) {
-            const token = termPlaceholderToken(nextId++);
-            placeholders.push({ token, restore, kind: t.kind });
-            rebuilt += token + (parts[pi] ?? '');
-          }
-          segments[si] = rebuilt;
-        }
-      }
+      });
+      segments[si] = r.text;
     }
     out = segments.join('');
   }

@@ -1,9 +1,10 @@
-﻿# 31 · 术语管理规则
+# 31 · 术语管理规则
 
 > 本文是术语管理的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§5 详细）按代码事实逐层展开。
-> 术语门禁判据与删除 keep 的完整联动只在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3/§4，本文 §4 只做指针摘要。
+> 术语门禁判据与保留/结算联动的权威定义在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3/§4，本文 §4 做摘要并补充匹配口径。
 > 历史旧表述（如 `keep_english`、`fixed_renderings`、5% 线性频次阈值、跨任务自动提升）已与代码不符并删除，以本文与代码为准。
 > 维护约定（2026-12-13）：术语主题全局只维护本文一份；旧文档相关章节已删除并以指针回链本文，后续新增规则只补本文对应层。
+> 2026-12-16 更新：统一大小写敏感术语匹配器、抽取大小写精确聚合与周几/月份噪声过滤、空 fixed 服务端自动补译与待补译返回、translate-single/translate-all 只写 fixed 不污染 keep。
 
 ## 0. 概览：术语全链路
 
@@ -11,17 +12,19 @@
 flowchart TD
     A[任务文本 entries] --> B{触发抽取?<br/>work 非空且未显式跳过}
     B -- 否 --> C1[跳过, termSkipped]
-    B -- 是 --> D[本地正则分块抽取<br/>200 条/片跨片聚合频次]
-    D --> E[停用/功能词+大小写一致性过滤]
+    B -- 是 --> D[本地正则分块抽取<br/>200 条/片，按原文大小写聚合频次]
+    D --> E[停用/功能词+大小写一致性+周几月份噪声过滤]
     E --> F[频次自适应阈值过滤<br/>见 §2]
-    F --> G[归一化去重+聚类]
-    G --> H[复用已有译文 / 可选自动翻译<br/>termAutoTranslate 默认关]
+    F --> G[原文精确去重+保大小写聚类]
+    G --> H[同大小写复用已有译文；导入期不联网]
     H --> I[INSERT OR IGNORE 入库<br/>task_id=本任务, ''=全局派生]
     J[基任务导入] --> K[先继承基任务术语行]
     K --> L{补跑提取? 非强制重分析且未跳过}
     L -- 是 --> D
-    I --> M[门禁/保留联动<br/>判据见 30 §2.3/§4]
-    I --> N[删除联动<br/>删 keep 重置 / 删 fixed 异步标记]
+    I --> M[门禁/保留联动<br/>统一匹配器，见 §4]
+    I --> N[变更联动重置<br/>POST/删除按统一匹配器命中已结算条目]
+    O[手动新增/改为空 fixed] --> P[服务端自动补译<br/>成功回填 fixed；失败 pendingTranslation 待补译]
+    P --> M
 ```
 
 | 层 | 回答的问题 | 判定代码 | 详细节 |
@@ -29,6 +32,7 @@ flowchart TD
 | 数据模型 | 术语存什么、分几种、按什么作用域？ | `repositories/glossary.ts`、`migrations.ts` | §1 |
 | 自动抽取 | 新文本里哪些词值得入库？ | `candidate-extractor.ts`、`term-normalizer.ts`、`task-import-service.ts` `runTermExtraction` | §2 |
 | 继承补充 | 基任务术语怎么带到新任务？ | `task-import-service.ts` 术语阶段 | §3 |
+| 匹配口径 | 什么算“命中术语”？ | `src/domain/term/term-matcher.ts` | §4 |
 | 门禁保留 | 术语何时拦译文、何时保原文？ | `term-service.ts` `checkTermGate`（判据权威在 30 号） | §4 |
 | 术语翻译 | 译文从哪来、写回哪些行？ | `glossary-routes.ts`、`config/default.json` | §5 |
 
@@ -39,32 +43,32 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | 列 | 含义 |
 | --- | --- |
 | `term` | 术语原文（大小写敏感的原始写法，归一化键另存） |
-| `kind` | `candidate` / `keep` / `fixed` 三类（见下） |
-| `target` | 译文；`keep` 行写入时强制置 NULL（`POST /glossary/:term`），可为 NULL |
+| `kind` | 现行两态 `keep` / `fixed`；存量 `candidate` 行按 `keep` 处理（见下） |
+| `target` | 译文；`keep` 行写入时强制置 NULL；`fixed` 允许为空（待补译） |
 | `task_id` | 作用域；`''`=全局 |
 | `retranslate` | 是否待重译标记位，默认 0；翻译回填时清 0 |
-| `count` | 出现频次（抽取写入真实频次，全局派生/单条翻译新建为 1） |
+| `count` | 出现频次（抽取写入真实频次；手动新增按统一匹配器统计源文命中数，最低为 1） |
 | `source` | `extracted`（抽取）/ `manual`（手动）；upsert 时手动来源不被抽取来源覆盖 |
-| `normalized_key` | 归一化键（`normalizeTermKey`），去重与译文复用查询键 |
-| `cluster_id` | 聚类簇 ID（归一化+聚类管线产出，抽取直写路径不写、继承不带） |
+| `normalized_key` | 归一化键（`normalizeTermKey`），仅作记录；术语匹配与去重不再按它折叠大小写 |
+| `cluster_id` | 聚类簇 ID（聚类输出写入） |
 | `created_at` | 写入时间戳 |
 
-三类语义（与门禁的对应只摘要，判据见 30 号 §2.3）：
+类型语义：
 
 | kind | 语义 | 产生方式 |
 | --- | --- | --- |
-| `candidate` | 候选，待人工确认/改类；不参与门禁 | 自动抽取默认分类；手工新建默认类 |
-| `keep` | 保留原文：源文命中词必须原样出现在译文，可触发自动保留原文结算 | 抽取启发式（全大写或含大写/数字且无小写）；手工改类 |
-| `fixed` | 固定译文：源文命中词时译文必须包含 `target`，与同名 keep 冲突时让位 keep | 手工改类；单条翻译无既存行时新建的全局行 |
+| `keep` | 保留原文：源文按统一匹配器命中词必须原样出现在译文，可触发自动保留原文结算；`target` 恒 NULL | 用户在术语页显式设 keep；存量 `candidate` 经 `normKind` 归一按 keep 处理 |
+| `fixed` | 固定译文：源文按统一匹配器命中词时译文必须包含 `target`；`target` 为空时不参与门禁（待补译） | 自动抽取默认分类（`classifyKind` 一律返回 `fixed`）；用户手动新增/改类为 fixed；单条翻译无既存行时新建全局 fixed |
+| `candidate`（存量） | 门禁不参与；接口层 `normKind` 把非 `fixed` 一律映射为 `keep` | 历史数据；`POST /glossary/batch-delete` 仍可按低频清理存量 candidate |
 
-列表口径（`GET /glossary`）：`scope=all/''` 时按术语去重展示一行（全局行优先、其次频次最高任务行、`count` 求和、空 `target` 时取他行译文），并过滤孤儿行（`task_id` 指向不存在任务）；指定 scope 时按 `count DESC, term ASC` 分页（pageSize 默认 10、上限 200）。
+范围优先级：同一条术语在门禁、占位符替换、运行期加载时按“任务级行优先于全局行”生效；同层同名词条只取首条（精确同文再说，见 §4）。列表口径（`GET /glossary`）：`scope=all/''` 时按术语去重展示一行（全局行优先、其次频次最高任务行、`count` 求和、空 `target` 时取他行译文），并过滤孤儿行（`task_id` 指向不存在任务）；指定 scope 时按 `count DESC, term ASC` 分页（pageSize 默认 10、上限 200）。
 
 ## 2. 详细：自动抽取流程与频次策略
 
-触发（导入路径，`runTaskImport` 术语阶段）：工作集非空（过滤空白词条后 `work.length > 0`）且 `skipTermAnalysis !== true`。纯本地正则处理，无网络依赖（自动翻译除外）。
+触发（导入路径，`runTaskImport` 术语阶段）：工作集非空（过滤空白词条后 `work.length > 0`）且 `skipTermAnalysis !== true`。纯本地正则处理，无联网翻译（导入期只复用已有译文）。
 
-1. **分块聚合**：文本按 `TERM_CHUNK=200` 分片，逐片收集未过滤频次与跨片全小写词集合，按小写键归并 `count`，收尾按全量条目数统一过滤——避免逐片过滤丢掉跨片才达标的术语。
-2. **模式匹配**：`/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g` 匹配大写开头短语，长度 ≥2；>6 词、重复 token 短语（同一词 ≥3 连写/整短语重叠）丢弃；句首孤立单大写词不计（多为句首大写普通词假阳性，多词短语不受影响）。
+1. **分块聚合**：文本按 `TERM_CHUNK=200` 分片；逐片收集未过滤频次与跨片全小写词集合；频次按术语原文 `f.term` 精确归并（大小写不同视为不同候选，不折叠），收尾按全量条目数统一阈值过滤。
+2. **模式匹配**：`/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g` 匹配大写开头短语，长度 ≥2；>6 词、重复 token 短语（同一词 ≥3 连写/整短语重叠）丢弃；句首孤立单大写词不计（多词短语不受影响）；周几与月份等常见时间专名（`Monday..Sunday`、`January..December`，21 个词，大小写精确）单 token 直接丢弃。
 3. **停用/功能词过滤**：`STOP` 集管单词与首词（全停用词短语、首词为停用词的短语丢弃）；`FUNCTION_WORDS` 管多词短语任意位置，含核心功能词即判句子碎片整短语丢弃。
 4. **大小写一致性**：组成词只要在全文出现过全小写形式（长度 ≥2）的候选整条排除（既大写开头又出现过小写者不是始终大写的专名）。
 5. **频次自适应阈值**（`adaptiveMinCount`，以条目数 N 为据）：
@@ -77,10 +81,10 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
    | >50 | `min(8, 3 + floor(log10(N/50)))`（对数增长封顶 8；旧 5% 线性阈值已废弃） |
 
    长度加权：多词术语阈值 −1（最低 1），单词术语 +1，含停用词的短语再 +2。
-6. **分类启发式**：全大写且无数字、或含大写/数字且无小写 → `keep`；其余 → `candidate`。抽取不产生 `fixed`。
-7. **归一化去重+聚类**：`processTermsFromFrequencies` 先按频次保留前 1000 个，再按 `normalizedKey` 合并（`count` 累加、`variants` 收集），经 `clusterCandidateTerms`（`src/domain/term/cluster.ts`）分配 `clusterId` 与簇内变体；最后按 `count` 降序截断至候选上限 `min(500, max(50, ceil(N/20)))`。
-8. **译文复用/自动翻译**：先按 `(term = ? OR term = normalizedKey)` 查已有非空译文（全局行优先、`created_at` 降序）；仅当 `termAutoTranslate === true`（`config/default.json`，默认 `false`）、无现成译文、且存在已启用节点时，对前 100 个缺译术语以并发上限 5 直连谷歌翻译接口补译文（超时 10s，单条失败不阻断导入）。开关关闭时缺译候选 `target=NULL` 入库。
-9. **入库**：候选以 `INSERT OR IGNORE`（`retranslate=0`）批量写入本任务行；同事务再派生全局术语——仅派生在本次文本中实际出现的全局行（单 token 按词元集合精确匹配，多词/非 ASCII 按全文子串匹配），无关全局术语不塞入。既存行不被抽取覆盖（重抽只补新行，见 §3）。
+6. **分类**：抽取出的候选一律 `fixed`（固定译文，缺译时保持空 target）；`keep` 只由用户显式设置或历史数据归一产生。
+7. **原文精确去重+保大小写聚类**：`processTermsFromFrequencies` 先按频次保留前 1000 个，再按术语原文（而非小写键）合并同文候选；`clusterCandidateTerms` 以 `preserveCase:true` 调用，仅完全同大小写的术语可并簇，大小写不同的 `Riley`/`riley` 不合并；`normalizedKey` 仍生成留档。最后按 `count` 降序截断至候选上限 `min(500, max(50, ceil(N/20)))`。
+8. **译文复用**：按 `term = ?` 精确同名查已有非空 `target`（全局行优先、`created_at` 降序）；无现成译文时导入期不自动翻译，`target` 留空。`termAutoTranslate` 配置仅历史保留，不再触发导入期联网补译。
+9. **入库**：候选以 `INSERT OR IGNORE`（`retranslate=0`）批量写入本任务行；同事务再派生全局术语——仅派生在本任务文本中实际出现的全局行：单 ASCII 词 token 按原文大小写精确匹配词元集合，多词/非 ASCII 按统一匹配器 `containsTerm` 判定；无关全局术语不塞入。派生态写入后对匹配全局词调用 `promoteGlossaryTerm`。既存行不被抽取覆盖（重抽只补新行，见 §3）。
 
 术语阶段独立 try/catch：失败只记日志并广播 `task-term-error`，导入继续；导入中止信号（任务被删除）向上穿透不吞。
 
@@ -97,37 +101,60 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 重新术语分析端点 `POST /tasks/:id/terms/extract`（存量任务补抽，无导入标志）：任务导入中/翻译运行中/不存在/无源文本时拒绝；以 ledger 源文为输入调用同一 `runTermExtraction`，成功后合并回写 checkpoint（`terms`、`termSkipped=false`、清 `termsError`）并广播 `task-term-done`，失败广播 `task-term-error` 并返回错误。因抽取为 `INSERT OR IGNORE`，重抽只新增行——既存术语的 `kind/target/count` 不会被刷新。
 
-## 4. 详细：门禁与保留联动（指针摘要）
+## 4. 详细：统一匹配口径、占位符与门禁
 
-- **术语门禁判据**只在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3 定义（仅 keep/fixed 参与、keep 原文须出现在译文、fixed 须含固定译文、长术语优先、空译文 fixed 跳过与 keep 让位），实现为 `term-service.ts` `checkTermGate`；候选译文结算优先级与保留原文自动判定见 30 号 §2–§4，本节不重复定义。
-- **删 keep 术语**（`DELETE /glossary/:term`）：因该词被自动保留的词条（`keep_original` 且源文按词边界命中该词）重置为 `needs_retranslate`（reason=`glossary`）并入队、译文不变；`manual_keep` 不动；全局删除时仍保有同名任务级 keep 的任务除外——完整口径见 30 号 §4.3。
-- **删 fixed（及非 keep 术语）且 `retranslateAffected=1`**：删除响应立即返回，异步按源文 LIKE 分片（500 条/片、让出事件循环）标记受影响词条需重译，跳过 `no_translation` 行（确定性无需翻译），完成后广播 `glossary-retranslate-done`；不带该参数则只删行不标记。keep 删除走上行同步重置路径，不走此异步路径。
+### 4.1 统一匹配器（`src/domain/term/term-matcher.ts`）
 
-## 5. 详细：术语翻译
+占位符替换、门禁、联动重置、频次统计、删除扫描、重译标记、全局派生、抽取大小写一致性共用同一套规则：
+
+- **大小写敏感**：`Mars` 与 `mars`、`US` 与 `us` 是不同术语；全链不为匹配做大小写折叠（正则无 `i`）。
+- **字面量精确**：术语转义正则元字符，按原文匹配，不作为正则解释。
+- **ASCII 词边界**：术语首/尾字符属于 `[A-Za-z0-9_]` 时，该侧加前后不可为 `[A-Za-z0-9_]` 的边界；`Robert` 命中 `Robert's`（撇号非词字符），不命中 `Roberts`；`Tiff` 不命中 `Tiffany`。
+- **非 ASCII 侧不设边界**：含空格、符号或 CJK 的词条按原文匹配（`New York`、`主菜单` 直接命中）。
+- **有效术语去重**：同一次匹配/门禁/占位符替换中，同原文术语只取首条（调用方按任务级优先排序），不存在“同名 keep 与 fixed 同时生效”的冲突；`keepSet` 就来源于去重后的 keep 行。
+
+### 4.2 占位符 ⟦T{n}⟧
+
+常开：`claimBatch` 认领时加载适用术语（任务级覆盖全局，原文精确去重、长术语优先），按统一匹配器把每处命中替换为独立编号 `⟦T{n}⟧`（keep/fixed 用同一词边界规则）；原文已含 `⟦T{n}⟧` 的整条跳过；节点返回严格计数（每 token 恰一次、无游离）后还原，失败走 `term-placeholder` 门禁失败换节点链。探针结论见 28 号文档。
+
+### 4.3 术语门禁（`checkTermGate`）
+
+- 仅 `keep` / `fixed` 参与（调用方把存量 candidate 按 keep 归一）；
+- **keep**：译文必须按统一匹配器包含该术语原文；
+- **fixed**：仅当 `translation` 非空且不等于术语原文时参与；源文命中且译文不含 `translation` 即违规；空译文 fixed 跳过不判；
+- **长术语优先**：长术语命中时，其子串短术语不单独判（防重复计罚）；
+- 完整结算与保留联动见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3/§4；自动保留原文判定 `keepOriginalHit` 同样使用统一匹配器。
+
+## 5. 详细：术语翻译、变更重置与补译
 
 | 端点 | 现行行为 |
 | --- | --- |
-| `POST /glossary/:term`（新增/改类/改译文） | 按 `(term, task_id)` 主键 upsert（taskId 缺省为全局 `''`）：kind 缺省沿用既存行、否则 `candidate`；`kind=keep` 时译文强制 NULL；`source=manual` 受保护不被后续抽取覆盖；缺省 `count=1` |
-| `POST /glossary/:term/translate-single`（单条翻译） | 未指定 `nodeId`：全部已启用节点各译一次，去重后返回候选列表（`needsSelection`）供挑选，**不落库**；指定节点：经该节点适配器（缺失时回落 `google-free`）译为 zh-CN，空结果以术语原文兜底，回填该术语所有作用域行（清 `retranslate`），无任何行时新建全局 `fixed` 行 |
-| `POST /glossary/translate-all`（一键翻译） | 对当前作用域（`taskId` 缺省为全局行集）逐术语经默认调度器选节点翻译（按优先级/失败率轮换，失败换下一个节点试至多适配器数次，不使用专属节点），成功回填本作用域行译文并清 `retranslate`；返回总数与逐条成功/失败结果。抽取期自动翻译与此无关，见 §2 第 8 步 |
-| `POST /glossary/:term/translate`（按术语标记重译） | 注意：不翻译术语文本本身——扫描源文包含该术语的词条（跳过 `no_translation`），置需重译并入队（可指定优先节点），任务状态回 `pending`，广播 `glossary-translated` 并返回受影响计数 |
-| `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文含该术语且译文不含该术语的词条置需重译（跳过 `no_translation`），只标记不入队；与删术语的异步标记（§4）相互独立 |
-| `POST /glossary/batch-delete` | 批量删低频候选：仅 `kind=candidate`、`count<=maxCount`、`source<>'manual'`，按 `scope`（global/任务 id/all）限定；须在带参路由前注册（代码注记） |
+| `POST /glossary/:term`（新增/改类/改译文） | 按 `(term, task_id)` 主键 upsert（taskId 缺省为全局 `''`）：kind 缺省沿用既存行、否则 `keep`（`normKind`）；`kind=keep` 强制 `target=NULL`；`source=manual` 受保护不被后续抽取覆盖；手动新增缺省按统一匹配器统计源文命中数为 `count`（最低 1），`count < 5` 且未传 `confirmLowFrequency` 时返回 `{ok:false, lowFrequency:true, needsConfirm:true}` 不入库。仅在新增、kind 切换或 fixed target 变化时重置命中已结算条目。**空 fixed 服务端自动补译**见下。 |
+| 空 fixed 自动补译（POST 内固定链路） | `kind=fixed` 且 target 为空时：若由 keep 切 fixed 先重置受 keep 约束条目（即使补译失败也不沿用旧 keep）；随后 `autoTranslateTerm` 按已启用节点（DB 顺序；配置缺失时回落适配器全集）逐个直译、经 `validTermTranslation` 校验取首个有效译文。成功：只回填当前作用域（taskId 精确）的 fixed 行（绝不写 keep），必要时 `promoteGlossaryTerm`，并以新译文联动重置命中条目，返回 `{ok:true, reset, translated, nodeId, autoTranslated:true}`。失败：行保留空 target 不重置 fixed 约束，返回 `{ok:true, reset, pendingTranslation:true, translationError}`；页面显示“待补译”，可再次保存或走单条/一键翻译补译。补译为空期间门禁跳过该 fixed。 |
+| `POST /glossary/:term/translate-single`（单条翻译） | 未指定 `nodeId`：全部已启用节点各译一次，去重后返回候选列表（`needsSelection`）供挑选，**不落库**；指定节点：若该术语只有 keep 行则拒绝（`keep term cannot be translated; switch to fixed first`），否则经该节点适配器（缺失时回落 `google-free`）译为 zh-CN，空结果以术语原文兜底，**只回填所有作用域的 fixed 行（清 `retranslate`），不修改 keep 行与类型**；无任何行时新建全局 fixed 行；fixed 行译文变化时联动重置命中条目。 |
+| `POST /glossary/translate-all`（一键翻译） | 对当前作用域的 **fixed 行**逐术语经默认调度器选节点翻译（按优先级/失败率轮换，失败换下一个节点试至多适配器数次，不使用专属节点），成功只回填 fixed 行译文并清 `retranslate`（keep 行不翻译不写 target）、译文变化时联动重置；返回总数与逐条成功/失败结果。抽取期自动翻译与此无关，见 §2 第 8 步 |
+| `POST /glossary/:term/translate`（按术语标记重译） | 不翻译术语文本本身——扫描源文按统一匹配器命中该术语的词条（跳过 `no_translation`），置需重译并入队（可指定优先节点），任务状态回 `pending`，广播 `glossary-translated` 并返回受影响计数 |
+| `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文按统一匹配器命中该术语、且译文未命中该术语的词条置需重译（跳过 `no_translation`），只标记不入队；与删术语的异步标记（§下）相互独立 |
+| `POST /glossary/batch-delete` | 批量删低频存量 candidate：仅 `kind=candidate`、`count<=maxCount`、`source<>'manual'`，按 `scope`（global/任务 id/all）限定；须在带参路由前注册 |
 
-直连与节点边界：单条/一键翻译走已配置翻译节点适配器（非导入期的谷歌直连抓取）；任一节点失败只跳过该节点换下一个，全部失败才计该术语失败，无统一重试/配额控制。
+变更联动重置（`resetEntriesForGlossaryChange`）口径：
 
-## 6. 详细：两态收敛、占位符、联动重置与补译（2026-12-15）
+- 命中原词条的源文判定统一走 `containsTerm`（大小写敏感 + 词边界）；全局变更同时扫描全局与任务级；任务级变更仅扫该任务。
+- 命中且已结算（translated/retranslated 等，`no_translation` 跳过）、非手动保持（`manual_keep` 豁免）的条目重置为 `needs_retranslate`（`state_reason=glossary`，保留旧译文待回退）并入队；新译文已符合术语约束的条目不重置。
+- 新增术语、切换 keep/fixed、修改 fixed 译文、删除术语均走同一规则；完全未变不重置；全局变更跳过仍有同名任务级术语行的任务。接口返回 `reset`/`resetTotal` 计数。
 
-- kind 仅 keep/fixed：自动抽取默认 keep；存量 candidate 经一次性脚本迁 keep（5996 行）。术语翻译规则与单条/批量无关（同规则）。
-- 占位符 ⟦T{n}⟧ 常开：claimBatch 认领时按适用术语（任务级优先）长术语优先替换、keep 用词边界/fixed 用子串、每处独立编号、原文已含 ⟦T{n}⟧ 整条跳过；节点返回严格计数（每 token 恰一次、无游离）后还原，失败走 term-placeholder 门禁失败换节点链。探针结论见 28 号文档（92/96）。
-- 变更联动重置：新增术语、切换 kind、修改 fixed 译文、删除术语时，同步把命中且已结算的条目重置为 needs_retranslate（state_reason=glossary、译文保留待回退）；完全未变不重置；手动条目豁免；全局变更跳过仍有同名任务级术语的任务。接口返回 reset/resetTotal 计数。
-- 跨任务自动提升：同名任务级行 ≥2 且无全局行时经 promoteGlossaryTerm 提升为全局行（count 合并、source=manual 任一行则继承）。
-- 补译：导入期不直连抓取译文（仅复用已有译文、缺失留空）；仅手动一键翻译/单条翻译时补译，多节点逐个尝试、经译文有效性校验（非空/异于原文/无 ⟦ 残留/长度上限），无效不落库并换下一节点。
+删除 `DELETE /glossary/:term`：
+
+- 行同步删除；若按当前作用域（全局删除查全局行，任务删除精确查该任务行）查到术语行，则按上述规则同步重置命中条目并返回 `reset`/`resetKept`（keep/fixed 两态一致；`manual_keep` 豁免，全局删除时仍保有同名任务级术语的任务除外），**不走**异步路径。
+- 若未在该作用域查到术语行且 `retranslateAffected=1`（例如删除某任务级行但仅存全局行，或直接按源文清理），响应立即返回 `{ok:true, async:true}`，后台按统一匹配器扫描源文命中行（`findLedgerBySourceContains` + `containsTerm` 过滤），500 条/片让出事件循环标记 `needs_retranslate`（跳过 `no_translation`），完成后广播 `glossary-retranslate-done`；不带该参数则只删行不标记。
+
+直连与节点边界：单条/一键/空 fixed 自动补译走已配置翻译节点适配器（非导入期谷歌直连抓取）；任一节点失败只跳过换下一个，全部失败才计失败，无统一重试/配额控制。
 
 ## 附录：与旧文档的关系
 
 | 旧文档 | 与本文关系 |
 | --- | --- |
-| [30-filtering-and-gates.md](30-filtering-and-gates.md) | 门禁判据 §2.3、保留原文与删除联动 §4 仍为权威，本文 §4 只做指针摘要 |
+| [30-filtering-and-gates.md](30-filtering-and-gates.md) | 门禁判据 §2.3、保留原文与删除联动 §4 为权威，匹配口径与术语翻译以本文为准 |
+| [34-entry-state-management.md](34-entry-state-management.md) | 条目状态机与版本留痕权威，术语删除联动口径以本文 §5 为准 |
 
-主动舍弃的旧内容（无现行代码对应，不写成现行事实）：设计名 `keep_english`/`fixed_renderings` 与 `never_names`/`keep_in_source` 旧列名、`profile` 作用域、N-gram 提取法、>50 条 5% 线性频次阈值与“全部已译跳过抽取”条件、候选固定截断 50、跨任务自动提升（`promoteTerm`/`global_terms.json`/≥2 任务确认）与 `applyGlossary` 模块承诺、adult 硬编码映射叙述、闸门失败自动修复承诺。
+主动舍弃的旧内容（无现行代码对应，不写成现行事实）：设计名 `keep_english`/`fixed_renderings` 与 `never_names`/`keep_in_source` 旧列名、`profile` 作用域、N-gram 提取法、>50 条 5% 线性频次阈值与“全部已译跳过抽取”条件、候选固定截断 50、跨任务自动提升（`promoteTerm`/`global_terms.json`/≥2 任务确认）与 `applyGlossary` 模块承诺、adult 硬编码映射叙述、闸门失败自动修复承诺、抽取启发式产生 keep/candidate、导入期自动联网翻译。

@@ -2,34 +2,24 @@
  * 应用层：术语服务，管理 keep（保留原文）/fixed（固定译文）两态术语与门禁检查。
  */
 
+import { containsTerm as containsTermExact } from '../../domain/term/term-matcher.js';
+
 /** 术语条目。 */
 export interface TermEntry { term: string; translation: string; kind: 'keep' | 'fixed'; }
 
-/** 原文精确包含检查（词条不转义）。 */
-function containsTerm(text: string, term: string): boolean {
-  // 词条必须按原文精确匹配：不得转义、不得作为正则模式解释（特殊字符按字面量比对）
-  if (!text || !term) return false;
-  return text.includes(term);
-}
-
 /**
- * keep 术语包含判定：纯 ASCII 词条用词边界匹配（防短词子串误命中，如 keep 词 `Add` 命中 `Address`）；
- * 含空格/符号/CJK 的词条退回子串包含。
+ * 术语包含判定（统一匹配器）：大小写敏感、字面量精确匹配；ASCII 词字符首尾加词边界，
+ * 防短词子串误命中（`Add` 不命中 `Address`，`Robert` 不命中 `Roberts` 但命中 `Robert's`）。
  */
 export function containsKeepTerm(text: string, term: string): boolean {
-  const t = String(term ?? '');
-  if (!t) return false;
-  if (/^[A-Za-z0-9_]+$/.test(t)) {
-    const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?<![A-Za-z0-9_])${esc}(?![A-Za-z0-9_])`).test(text);
-  }
-  return String(text ?? '').includes(t);
+  return containsTermExact(text, term);
 }
 
 /**
  * 术语门禁：校验翻译保留 keep 术语与 fixed 译文。
  * - 仅 fixed/keep 两态参与（candidate 已收敛：存量行按 keep 处理，见各调用方映射）。
- * - 原文精确匹配（词条不转义）；长术语优先于其子术语。
+ * - 统一匹配器：大小写敏感、字面量精确、ASCII 词边界；长术语优先于其子术语。
+ * - 同名精确 term 去重，保留调用方顺序中的首条（运行快照按任务级优先排序，任务级覆盖全局）。
  * - fixed 仅在 translation != term 且未被 keep 覆盖时生效。
  * @param source 源文本。
  * @param target 目标文本。
@@ -38,30 +28,37 @@ export function containsKeepTerm(text: string, term: string): boolean {
  */
 export function checkTermGate(source: string, target: string, terms: TermEntry[]): { ok: boolean; violations: string[] } {
   const violations: string[] = [];
-  const keepTerms = terms.filter(x => x.kind === 'keep');
-  const fixedTerms = terms.filter(x => x.kind === 'fixed');
+  const effective: TermEntry[] = [];
+  const seen = new Set<string>();
+  for (const t of terms) {
+    if (!t.term || seen.has(t.term)) continue;
+    seen.add(t.term);
+    effective.push(t);
+  }
+  const keepTerms = effective.filter(x => x.kind === 'keep');
+  const fixedTerms = effective.filter(x => x.kind === 'fixed');
 
   // 长术语优先：若某术语是更长术语的子串且该长术语命中源文本，则跳过该子术语
   const activeKeep = [...keepTerms]
     .sort((a, b) => b.term.length - a.term.length)
-    .filter(t => ![...keepTerms].some(o => o !== t && o.term.length > t.term.length && o.term.includes(t.term) && containsTerm(source, o.term)));
+    .filter(t => ![...keepTerms].some(o => o !== t && o.term.length > t.term.length && o.term.includes(t.term) && containsTermExact(source, o.term)));
   for (const t of activeKeep) {
-    if (containsTerm(source, t.term) && !containsTerm(target, t.term)) {
+    if (containsTermExact(source, t.term) && !containsTermExact(target, t.term)) {
       violations.push(`keep term missing: ${t.term}`);
     }
   }
 
-  const keepSet = new Set(keepTerms.map(t => t.term.toLowerCase()));
+  const keepSet = new Set(keepTerms.map(t => t.term));
   const activeFixed = [...fixedTerms]
     .sort((a, b) => b.term.length - a.term.length)
     .filter(t => {
-      if (keepSet.has(t.term.toLowerCase())) return false;
+      if (keepSet.has(t.term)) return false;
       // t13 F3：translation===term 的 fixed 与 keep 同义，放行参与门禁（substring 即 term 本身），与 qa-gate contains-fixed 对齐
       if (!t.translation) return false;
-      return ![...fixedTerms].some(o => o !== t && o.term.length > t.term.length && o.term.includes(t.term) && containsTerm(source, o.term));
+      return ![...fixedTerms].some(o => o !== t && o.term.length > t.term.length && o.term.includes(t.term) && containsTermExact(source, o.term));
     });
   for (const t of activeFixed) {
-    if (containsTerm(source, t.term) && !containsTerm(target, t.translation)) {
+    if (containsTermExact(source, t.term) && !containsTermExact(target, t.translation)) {
       violations.push(`fixed rendering missing: ${t.term} -> ${t.translation}`);
     }
   }

@@ -16,7 +16,8 @@
 | `ledger` | 台账 | 逐词条存原文、译文与状态的主表 |
 | `checkpoint` | 断点记录 | 任务导入 / 运行进度落盘（`checkpoint` 表的 `data` 列） |
 | `audit_log` | 审计日志 | 导入与校验等关键动作的记录表 |
-| `glossary` | 术语库 | 术语表（`glossary` 表）；`candidate` 候选术语（不参与校验）、`keep` 保留术语、`fixed` 固定译法术语 |
+| `glossary` | 术语库 | 术语表（`glossary` 表）；`keep` 保留原文术语、`fixed` 固定译文术语（存量 `candidate` 按 `keep` 处理） |
+| `pendingTranslation` | 待补译标记 | 新增/改为空 `fixed` 术语时服务端自动补译失败，行保留空译文并返回该标记，页面显示“待补译” |
 | `channel` | 来源渠道 | `imported` 导入 / `reused` 复用 / `manual` 人工 / `retranslated` 重译恢复 |
 | `state` | 条目状态 | `translated` 已译 / `untranslated` 未译 / `needs_retranslate` 需重译 / `no_translation` 无需翻译 / `kept_original` 保留原文 / `retranslated` 待选择（门禁未过、候选保留供挑选） |
 | `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `keep_original`、`manual_keep`、`skipReason` 值等 |

@@ -56,6 +56,8 @@ export interface ClusterConfig {
   enableDbscan?: boolean;
   /** 规范代表选择策略：'shortest' | 'mostFrequent' | 'longest'（默认 'mostFrequent'）。 */
   canonicalStrategy?: 'shortest' | 'mostFrequent' | 'longest';
+  /** 大小写精确：仅大小写不同的形态不合并（默认 false，保持历史聚类语义）。 */
+  preserveCase?: boolean;
 }
 
 const DEFAULT_CONFIG: Required<ClusterConfig> = {
@@ -67,6 +69,7 @@ const DEFAULT_CONFIG: Required<ClusterConfig> = {
   dbscanMinPts: 2,
   enableDbscan: false,
   canonicalStrategy: 'mostFrequent',
+  preserveCase: false,
 };
 
 /**
@@ -87,7 +90,10 @@ function tokenOverlap(a: string, b: string): number {
 function shouldMerge(a: string, b: string, cfg: Required<ClusterConfig>): boolean {
   const ka = normalizeTermKey(a);
   const kb = normalizeTermKey(b);
-  if (ka === kb) return true;
+  if (ka === kb) {
+    if (cfg.preserveCase && a !== b) return false;
+    return true;
+  }
   if (ka.length < cfg.minFuzzyLength || kb.length < cfg.minFuzzyLength) {
     // 短术语只允许精确归一化匹配
     return false;

@@ -291,6 +291,25 @@ export function findLedgerEntriesBySourceLike(db: DatabaseSync, like: string, ta
   return cachedAll(db, "SELECT task_id, idx, source, target, state, origin, state_reason FROM ledger WHERE source LIKE ? ESCAPE '\\'", like);
 }
 
+/**
+ * 术语相关预筛（大小写敏感）：SQLite `instr` 区分大小写，避免默认 `LIKE` 的大小写不敏感把
+ * `mars`/`MARS` 等异大小写词条带入；JS 侧仍用统一术语匹配器（含词边界）做最终判定。
+ */
+export function findLedgerEntriesBySourceContains(db: DatabaseSync, term: string, taskId: string): Array<{ task_id: unknown; idx: unknown; source?: unknown; target?: unknown; state?: unknown; origin?: unknown; state_reason?: unknown }> {
+  if (taskId) {
+    return cachedAll(db, "SELECT task_id, idx, source, target, state, origin, state_reason FROM ledger WHERE task_id=? AND instr(source, ?) > 0", taskId, term);
+  }
+  return cachedAll(db, "SELECT task_id, idx, source, target, state, origin, state_reason FROM ledger WHERE instr(source, ?) > 0", term);
+}
+
+/** 删术语异步重译标记用：大小写敏感预筛（instr）并带源文供统一匹配器过滤。 */
+export function findLedgerBySourceContains(db: DatabaseSync, term: string, taskId: string): { task_id: unknown; idx: unknown; source?: unknown }[] {
+  if (taskId) {
+    return cachedAll<{ task_id: unknown; idx: unknown; source?: unknown }>(db, "SELECT task_id, idx, source FROM ledger WHERE task_id=? AND instr(source, ?) > 0", taskId, term);
+  }
+  return cachedAll<{ task_id: unknown; idx: unknown; source?: unknown }>(db, "SELECT task_id, idx, source FROM ledger WHERE instr(source, ?) > 0", term);
+}
+
 /** 删除条目全部译文版本行（进入需重译/未翻译时只保留台账原文与译文）。 */
 export function deleteEntryVersions(db: DatabaseSync, taskId: string, idx: number): void {
   cachedPrepare(db, 'DELETE FROM entry_versions WHERE task_id=? AND idx=?').run(taskId, idx);

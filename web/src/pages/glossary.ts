@@ -3,6 +3,8 @@ import { api } from '../api';
 import { esc } from '../utils';
 import { showToast, pager } from '../ui';
 
+type TermSaveResponse = { reset?: number; translated?: string; pendingTranslation?: boolean; translationError?: string } | null;
+
 export async function loadGlossary(ctx: AppContext) {
   const sel = document.getElementById('termScopeSelect')!;
   const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
@@ -50,6 +52,11 @@ export async function loadGlossary(ctx: AppContext) {
   }
   pageRows.forEach((x: Record<string, unknown>) => {
     const tr = document.createElement('tr');
+    const targetRaw = x.target != null ? String(x.target) : '';
+    const pendingFixed = x.kind === 'fixed' && !targetRaw;
+    const targetHtml = pendingFixed
+      ? '<span style="color:#d97706">待补译</span>'
+      : esc(targetRaw || '-');
     tr.innerHTML = `<td>${esc(x.term)}</td>
       <td>
         <select data-term="${esc(x.term)}" data-field="kind" class="w90">
@@ -57,7 +64,7 @@ export async function loadGlossary(ctx: AppContext) {
           <option value="fixed" ${x.kind==='fixed'?'selected':''}>固定译文</option>
         </select>
       </td>
-      <td>${esc(x.target || '-')}</td>
+      <td data-target="${esc(targetRaw)}">${targetHtml}</td>
       <td>${x.source === 'manual' ? '手动' : '自动提取'}</td>
       <td>${esc(x.count ?? 1)}</td>
       <td>
@@ -109,14 +116,19 @@ export async function loadGlossary(ctx: AppContext) {
       const term = sel.dataset.term;
       const kind = sel.value;
       const row = sel.closest('tr')!;
-      const target = row.querySelector('td:nth-child(3)')!.textContent.trim();
-      const targetVal = target === '-' ? null : target;
+      const targetCell = row.querySelector('td:nth-child(3)') as HTMLElement | null;
+      const targetVal = targetCell?.dataset.target || null;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-      let resK: { reset?: number } | null = null;
+      let resK: TermSaveResponse = null;
       try {
-        resK = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) }) as { reset?: number } | null;
+        resK = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'keep' ? null : targetVal, taskId }) }) as TermSaveResponse;
       } catch (e) { showToast('更新失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); return; }
-      showToast('类型已更新' + (Number(resK?.reset ?? 0) > 0 ? `，已重置 ${Number(resK?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
+      if (resK?.pendingTranslation) {
+        showToast('类型已更新，但自动翻译失败，待补译：' + String(resK.translationError || '无可用节点'), 'error');
+      } else {
+        showToast('类型已更新' + (resK?.translated ? '，已自动翻译：' + resK.translated : '') + (Number(resK?.reset ?? 0) > 0 ? `，已重置 ${Number(resK?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
+      }
+      ctx.loadGlossary();
     });
   });
 
@@ -124,17 +136,22 @@ export async function loadGlossary(ctx: AppContext) {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
       const row = btn.closest('tr')!;
-      const cur = row.querySelector('td:nth-child(3)')!.textContent.trim();
+      const targetCell = row.querySelector('td:nth-child(3)') as HTMLElement | null;
+      const cur = targetCell?.dataset.target || '';
       const val = prompt('输入译文（留空清除）', cur === '-' ? '' : cur);
       if (val === null) return;
       const target = val.trim() || null;
       const kind = row.querySelector('select[data-field=kind]')!.value;
       const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-      let resT: { reset?: number } | null = null;
+      let resT: TermSaveResponse = null;
       try {
-        resT = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }) as { reset?: number } | null;
+        resT = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target, taskId }) }) as TermSaveResponse;
       } catch (e) { showToast('保存失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); return; }
-      showToast('译文已更新' + (Number(resT?.reset ?? 0) > 0 ? `，已重置 ${Number(resT?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
+      if (resT?.pendingTranslation) {
+        showToast('空译文已保存，自动翻译失败，待补译：' + String(resT.translationError || '无可用节点'), 'error');
+      } else {
+        showToast('译文已更新' + (resT?.translated ? '，已自动翻译：' + resT.translated : '') + (Number(resT?.reset ?? 0) > 0 ? `，已重置 ${Number(resT?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
+      }
       ctx.loadGlossary();
     });
   });
