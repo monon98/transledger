@@ -75,6 +75,27 @@ describe('GoogleFreeTranslateResponseSchema (doc27 §5.1)', () => {
     expect(text).toBe('英雄打开门进去吧。');
   });
 
+  it('accepts real gtx trailing language code and extra top-level fields', () => {
+    const payload = [
+      [
+        ['英雄打开门', '勇者は扉を開けて、', null, null, 10],
+        ['进去吧。', '中へ入っていく。', null, null, 3],
+      ],
+      null,
+      'en',
+      null,
+      null,
+      null,
+      1,
+    ];
+    const parsed = GoogleFreeTranslateResponseSchema.parse(payload);
+    const first = Array.isArray(parsed) ? parsed[0] : undefined;
+    const text = Array.isArray(first)
+      ? first.map((seg) => (Array.isArray(seg) && seg[0] != null ? String(seg[0]) : '')).join('')
+      : '';
+    expect(text).toBe('英雄打开门进去吧。');
+  });
+
   it('still rejects a non-array top level', () => {
     expect(() => GoogleFreeTranslateResponseSchema.parse({ nope: 1 })).toThrow();
   });

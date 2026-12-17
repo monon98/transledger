@@ -73,7 +73,7 @@ export async function loadGlossary(ctx: AppContext) {
       <td>
         <button data-action="edit-target" data-term="${esc(x.term)}">译文</button>
         <button data-action="translate-term" data-term="${esc(x.term)}">翻译</button>
-        <button data-action="force-retranslate" data-term="${esc(x.term)}">强制重译</button>
+        <button data-action="force-retranslate" data-term="${esc(x.term)}">强制重译相关词条</button>
         <button data-action="delete-term" data-term="${esc(x.term)}">删除</button>
       </td>`;
     tbody.appendChild(tr);

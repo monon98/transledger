@@ -22,6 +22,20 @@ describe('google-free adapter contract', () => {
     expect(r).toEqual({ text: '你好世界', ok: true });
   });
 
+  it('joins segments with real gtx trailing language code and extra fields', async () => {
+    mockFetch.mockResolvedValue(res([
+      [['你好', 'Hello', null, null, 1], ['世界', ' world', null, null, 1]],
+      null,
+      'en',
+      null,
+      null,
+      null,
+      1,
+    ]));
+    const r = await new GoogleFreeNode().translate({ text: 'Hello world', sourceLang: 'en', targetLang: 'zh-CN' });
+    expect(r).toEqual({ text: '你好世界', ok: true });
+  });
+
   it('HTTP error returns status', async () => {
     mockFetch.mockResolvedValue(res({}, 500));
     const r = await new GoogleFreeNode().translate({ text: 'x', sourceLang: 'en', targetLang: 'zh-CN' });

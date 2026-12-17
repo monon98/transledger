@@ -683,7 +683,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       return { ok: true };
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
-  app.post('/glossary/:term/retranslate-affected', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } }, body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string }; Body: { taskId?: unknown; task_id?: unknown } | null }>) => {
+  // 不声明 body schema：前端以无 body 的 POST 调用，且有调用方把 taskId 放在 query/body 两种位置。
+  app.post('/glossary/:term/retranslate-affected', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string }; Body: { taskId?: unknown; task_id?: unknown } | null }>) => {
     const { term } = req.params;
     const taskId = String(req.query?.taskId ?? req.query?.task_id ?? req.body?.taskId ?? req.body?.task_id ?? '');
     try {

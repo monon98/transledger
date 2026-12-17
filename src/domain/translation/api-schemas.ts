@@ -129,12 +129,12 @@ export type ProxySettingRow = z.infer<typeof ProxySettingRowSchema>;
 
 /**
  * Google 免费翻译 API 响应架构
- * 格式：[[["translated","original",...],...],...]
- * 实测段元素含 int（下标4）与数组（下标7/8），内层放宽为 unknown 以避免 parse 抛错；提取仅用 seg[0]。
+ * 格式：[[["translated","original",...],...], null, "en", ...]
+ * 仅校验首元素为段数组，其余顶层字段（源语言码、计数、扩展数组等）放宽为 unknown；
+ * 实测段元素含 int（下标4）与数组（下标7/8），内层同样放宽为 unknown，提取仅用 seg[0]。
  */
-export const GoogleFreeTranslateResponseSchema = z.array(
-  z.array(z.union([z.array(z.unknown()), z.null()])).nullable().optional()
-).optional();
+const GoogleFreeSegmentsSchema = z.array(z.union([z.array(z.unknown()), z.null()])).nullable();
+export const GoogleFreeTranslateResponseSchema = z.tuple([GoogleFreeSegmentsSchema]).rest(z.unknown()).optional();
 
 export type GoogleFreeTranslateResponse = z.infer<typeof GoogleFreeTranslateResponseSchema>;
 

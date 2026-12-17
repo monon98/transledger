@@ -148,4 +148,14 @@ describe('route body schemas (Fastify validation)', () => {
     const res = await app.inject({ method: 'GET', url: '/tasks/schema-probe/progress', headers });
     expect(res.statusCode).not.toBe(400);
   });
+
+  it('accepts retranslate-affected without body or with taskId in query/body', async () => {
+    const noBody = await app.inject({ method: 'POST', url: '/glossary/Probe/retranslate-affected', headers });
+    expect(noBody.statusCode).toBe(200);
+    expect(JSON.parse(noBody.payload)).toMatchObject({ ok: true, affected: 0 });
+    const scoped = await app.inject({ method: 'POST', url: '/glossary/Probe/retranslate-affected?taskId=T', headers });
+    expect(scoped.statusCode).toBe(200);
+    const body = await app.inject({ method: 'POST', url: '/glossary/Probe/retranslate-affected', headers, payload: { taskId: 'T' } });
+    expect(body.statusCode).toBe(200);
+  });
 });
