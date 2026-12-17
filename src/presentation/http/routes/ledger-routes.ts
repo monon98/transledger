@@ -36,12 +36,12 @@ function keepOriginalWithBackup(
   taskId: string,
   idx: number,
   source: string,
-  priorRow: { state?: unknown; target?: unknown; origin?: unknown } | undefined,
+  priorRow: { state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown } | undefined,
   batch: boolean,
 ): { backupSaved: boolean; priorTarget: string; skipped: boolean } {
   const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
   if (String(priorRow?.state ?? '') === 'no_translation') return { backupSaved: false, priorTarget, skipped: true };
-  const nodeId = priorRow?.origin != null && String(priorRow.origin) ? String(priorRow.origin) : 'manual';
+  const nodeId = priorNodeId(priorRow);
   let backupSaved = false;
   if (priorTarget && priorTarget !== source) {
     saveEntryBackup(db, { taskId, idx, target: priorTarget, nodeId, createdAt: Date.now() });
@@ -69,6 +69,29 @@ function keepOriginalWithBackup(
     });
   } catch (e) { logSwallowed('ledger-routes.ts', e); }
   return { backupSaved, priorTarget, skipped: false };
+}
+
+/** 备份/审计记录实际产出节点：优先 node_id，其次非 manual 的旧 origin，最后 manual。 */
+function priorNodeId(row: { node_id?: unknown; origin?: unknown } | null | undefined): string {
+  const fromNode = row?.node_id != null ? String(row.node_id).trim() : '';
+  if (fromNode) return fromNode;
+  const fromOrigin = row?.origin != null ? String(row.origin).trim() : '';
+  return fromOrigin && fromOrigin !== 'manual' ? fromOrigin : 'manual';
+}
+
+/** 手动采纳前备份旧译文（不备份源文回退值/相同译文；记录实际节点）。 */
+function backupManualChange(
+  db: Storage['db'],
+  taskId: string,
+  idx: number,
+  priorRow: { target?: unknown; node_id?: unknown; origin?: unknown } | undefined,
+  source: string,
+  newTarget: string,
+): boolean {
+  const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
+  if (!priorTarget || priorTarget === source || priorTarget === newTarget) return false;
+  saveEntryBackup(db, { taskId, idx, target: priorTarget, nodeId: priorNodeId(priorRow), createdAt: Date.now() });
+  return true;
 }
 
 export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDeps): void {
@@ -262,7 +285,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
       const backup = getEntryBackup(storage.db, taskId, n);
       const target = backup?.target != null ? String(backup.target) : '';
       if (!target.trim()) return { error: 'backup not found' };
-      applyLedgerTranslation(storage.db, taskId, n, target, 'manual', 'translated', null);
+      applyLedgerTranslation(storage.db, taskId, n, target, 'manual', 'translated', null, backup?.node_id != null ? String(backup.node_id) : 'manual');
       try { deleteQueueEntry(storage.db, taskId, n); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       try { deleteEntryVersionsByIdx(storage.db, taskId, n); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       deleteEntryBackup(storage.db, taskId, n);
@@ -326,22 +349,24 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         const priorRow = getLedgerState(storage.db, taskId, Number(idx));
         const priorTarget = prevTarget != null ? String(prevTarget) : '';
         if (priorTarget && priorTarget !== source) {
-          saveEntryBackup(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorRow?.origin != null && String(priorRow.origin) ? String(priorRow.origin) : 'manual', createdAt: Date.now() });
+          saveEntryBackup(storage.db, { taskId, idx: Number(idx), target: priorTarget, nodeId: priorNodeId(priorRow), createdAt: Date.now() });
           backupSaved = true;
         }
-        applyLedgerTranslation(storage.db, taskId, Number(idx), source, nodeId ?? 'manual', 'kept_original', 'manual_keep');
+        applyLedgerTranslation(storage.db, taskId, Number(idx), source, 'manual', 'kept_original', 'manual_keep', nodeId ?? 'manual');
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
         // 统一口径：采纳即清除全部版本记录（保留原文译文=源文已落 ledger）
         try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       } else {
         // 手动应用/选用即采纳（方案A 收敛）：一律落 translated，不再因前置需重译/待选择或有历史版本落 retranslated（待选择语义仅归自动重译门禁失败路径）
-        applyLedgerTranslation(storage.db, taskId, Number(idx), text, nodeId ?? 'manual', 'translated', null);
+        const priorRow = getLedgerState(storage.db, taskId, Number(idx));
+        backupSaved = backupManualChange(storage.db, taskId, Number(idx), priorRow, source, text);
+        applyLedgerTranslation(storage.db, taskId, Number(idx), text, 'manual', 'translated', null, nodeId ?? 'manual');
         try { deleteQueueEntry(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
         // 统一口径：采纳即清除全部版本记录（本次译文已落 ledger，版本行只为待选择候选存在）
         try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       }
       // 手动应用审计：记录来源与新旧译文摘要，供审计页追溯手动词条
-      try { insertAudit(storage.db, { id: randomUUID(), taskId, actor: 'user', action: 'ledger.apply-translation', target: `${taskId}#${idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ state: isOriginal ? 'kept_original' : 'translated', nodeId: nodeId ?? 'manual', prevTarget: prevTarget != null ? String(prevTarget).slice(0, 120) : null, newTarget: text.slice(0, 120), ...(isOriginal ? { backup: backupSaved } : {}) }) }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
+      try { insertAudit(storage.db, { id: randomUUID(), taskId, actor: 'user', action: 'ledger.apply-translation', target: `${taskId}#${idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ state: isOriginal ? 'kept_original' : 'translated', nodeId: nodeId ?? 'manual', prevTarget: prevTarget != null ? String(prevTarget).slice(0, 120) : null, newTarget: text.slice(0, 120), ...(isOriginal || backupSaved ? { backup: backupSaved } : {}) }) }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       return { ok: true };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });

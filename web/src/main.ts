@@ -258,9 +258,14 @@ document.getElementById('translateAllTermsBtn')!.addEventListener('click', async
   const btn = document.getElementById('translateAllTermsBtn') as HTMLButtonElement | null;
   if (btn?.disabled) return;
   const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+  const overwriteBox = document.getElementById('termOverwriteManual') as HTMLInputElement | null;
+  const overwriteManual = !!overwriteBox?.checked;
+  if (overwriteManual && !confirm('将覆盖当前范围内人工确认或手动输入的固定译文术语，是否继续？')) return;
   beginTermJobUi('一键翻译');
   try {
-    const start = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope ? { taskId: scope } : {}) }).catch(() => null);
+    const payload: Record<string, unknown> = scope ? { taskId: scope } : {};
+    if (overwriteManual) payload.overwriteManual = true;
+    const start = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).catch(() => null);
     if (!start || !start.ok) {
       showToast('一键翻译启动失败：' + String(start?.error || 'unknown'), 'error');
       hideTermJobProgress();

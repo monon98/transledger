@@ -15,7 +15,7 @@ import { logSwallowed } from '../../infrastructure/logging/logger.js';
 import { containsTerm } from '../../domain/term/term-matcher.js';
 
 type Row = Record<string, unknown>;
-type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown };
+type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown };
 type IncrementalOldRow = { source_hash?: unknown; target?: unknown; state?: unknown; state_reason?: unknown; node_id?: unknown; attempts?: unknown; duration_ms?: unknown; idx?: unknown };
 type VersionCopyRow = { target?: unknown; node_id?: unknown; selected?: unknown; created_at?: unknown };
 type RawEntry = { idx?: unknown; source?: unknown; sourceHash?: unknown; target?: unknown };
@@ -80,18 +80,29 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const candidates = [...normalizedTerms].sort((a, b) => b.count - a.count).slice(0, candidateCap);
     // 导入期不再自动联网翻译术语：仅复用已有译文，缺失留空（手动分析/一键翻译时经代理与多节点补译）
     // 大小写全匹配：仅复用完全同名术语的既有译文。
-    const lookupStmt = importDb.prepare("SELECT target FROM glossary WHERE term=? AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
-    const targets = new Map<string, string | null>();
+    const lookupStmt = importDb.prepare("SELECT target, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
+    const targets = new Map<string, { target: string; targetSource: string; targetNodeId: string | null; reviewedAt: number | null } | null>();
     for (const c of candidates) {
-      let existing: string | null = null;
-      try { const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term) ?? null); if (row?.target) existing = String(row.target); } catch (e) { logSwallowed('task-import-service.ts', e); }
+      let existing: { target: string; targetSource: string; targetNodeId: string | null; reviewedAt: number | null } | null = null;
+      try {
+        const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term) ?? null);
+        if (row?.target) {
+          existing = {
+            target: String(row.target),
+            targetSource: row.target_source === 'manual' ? 'manual' : 'auto',
+            targetNodeId: row.target_node_id ?? null,
+            reviewedAt: typeof row.reviewed_at === 'number' ? row.reviewed_at : null,
+          };
+        }
+      } catch (e) { logSwallowed('task-import-service.ts', e); }
       targets.set(c.term, existing);
     }
 // 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
-    const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES (?,?,?,?,?,?,?,?)`);
+    const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
     runInTransaction(() => {
       for (const c of candidates) {
-        glossaryStmt.run(c.term, c.kind, targets.get(c.term) ?? null, id, 0, c.count, Date.now(), c.normalizedKey);
+        const reused = targets.get(c.term) ?? null;
+        glossaryStmt.run(c.term, c.kind, reused?.target ?? null, id, 0, c.count, Date.now(), c.normalizedKey, reused?.targetSource ?? 'auto', reused?.targetNodeId ?? null, reused?.reviewedAt ?? null);
       }
     });
     // 全局术语派生：仅派生在本任务文本中实际出现的全局术语（旧 INSERT...SELECT 无条件全量派生，
@@ -99,7 +110,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     let derivedCount = 0;
     try {
       const globalRows = importDb.prepare(
-        "SELECT term, kind, target, normalized_key, source FROM glossary WHERE task_id IS NULL OR task_id=''",
+        "SELECT term, kind, target, normalized_key, source, target_source, target_node_id, reviewed_at FROM glossary WHERE task_id IS NULL OR task_id=''",
       ).all();
       if (globalRows.length) {
         // 大小写精确：token 集合与全文均不做小写化，按统一匹配器判定全局术语是否在本文本出现。
@@ -123,10 +134,10 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           if (appears) matched.push(g);
         }
         if (matched.length) {
-          const deriveStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source) VALUES (?,?,?,?,0,1,?,?,?)`);
+          const deriveStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,0,1,?,?,?,?,?,?)`);
           runInTransaction(() => {
             for (const g of matched) {
-              const r = deriveStmt.run(String(g.term ?? ''), String(g.kind ?? ''), g.target != null ? String(g.target) : null, id, Date.now(), g.normalized_key != null ? String(g.normalized_key) : null, String(g.source ?? 'extracted'));
+              const r = deriveStmt.run(String(g.term ?? ''), String(g.kind ?? ''), g.target != null ? String(g.target) : null, id, Date.now(), g.normalized_key != null ? String(g.normalized_key) : null, String(g.source ?? 'extracted'), g.target_source === 'manual' ? 'manual' : 'auto', g.target_node_id != null ? String(g.target_node_id) : null, g.reviewed_at != null ? Number(g.reviewed_at) : null);
               derivedCount += Number((r as { changes?: unknown }).changes ?? 0);
             }
           });
@@ -198,8 +209,8 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         // 基于已有翻译任务创建：先继承基任务的术语行（含其全局派生行），再按下方决定是否补跑提取
         try {
           importDb.prepare(
-            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source)
-             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key, COALESCE(source,'extracted') FROM glossary WHERE task_id=?`,
+            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at)
+             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key, COALESCE(source,'extracted'), COALESCE(target_source,'auto'), target_node_id, reviewed_at FROM glossary WHERE task_id=?`,
           ).run(id, Date.now(), String(baseTaskIdEarly));
           termCount = countGlossaryForTask();
         } catch (e) {

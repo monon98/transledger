@@ -375,3 +375,68 @@ describe('术语一键翻译异步进度', () => {
     }
   });
 });
+
+describe('人工译文保护与来源可追溯', () => {
+  it('translate-all 默认跳过 manual 译文，显式 overwriteManual 才覆盖', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertGlossaryRow(db, { term: 'ManualTerm', kind: 'fixed', target: '人工译', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual', targetSource: 'manual', targetNodeId: 'bing', reviewedAt: 1 });
+      insertGlossaryRow(db, { term: 'AutoTerm', kind: 'fixed', target: '旧自动', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'extracted' });
+      const seen: string[] = [];
+      const adapters = buildFakeAdapters((_node, term) => {
+        seen.push(term);
+        return { ok: true, text: term === 'ManualTerm' ? '人工新译' : '自动新译' };
+      });
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const waitDone = async (jobId: string) => {
+        for (let i = 0; i < 100; i++) {
+          const res = await handlers.get('GET /glossary/translate-jobs/:jobId')!({ params: { jobId } }, fakeReply());
+          if (res.job.status !== 'running') return res.job;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        return null;
+      };
+
+      const first = await handlers.get('POST /glossary/translate-all')!({ body: { taskId: null } }, fakeReply());
+      expect(first).toMatchObject({ ok: true, total: 1, skippedManual: 1 });
+      const firstJob = await waitDone(first.jobId);
+      expect(firstJob).toMatchObject({ status: 'done', okCount: 1 });
+      expect(seen).not.toContain('ManualTerm');
+      expect(db.prepare("SELECT target, target_source, target_node_id FROM glossary WHERE term='ManualTerm'").get()).toMatchObject({ target: '人工译', target_source: 'manual', target_node_id: 'bing' });
+      expect(db.prepare("SELECT target, target_source, target_node_id FROM glossary WHERE term='AutoTerm'").get()).toMatchObject({ target: '自动新译', target_source: 'auto' });
+
+      seen.length = 0;
+      const second = await handlers.get('POST /glossary/translate-all')!({ body: { taskId: null, overwriteManual: true } }, fakeReply());
+      expect(second).toMatchObject({ ok: true, total: 2, skippedManual: 0 });
+      const secondJob = await waitDone(second.jobId);
+      expect(secondJob).toMatchObject({ status: 'done', okCount: 2 });
+      expect(seen).toContain('ManualTerm');
+      expect(db.prepare("SELECT target, target_source FROM glossary WHERE term='ManualTerm'").get()).toMatchObject({ target: '人工新译', target_source: 'auto' });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('空 fixed 自动补译标记 auto/真实节点，显式人工译文标记 manual', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      const adapters = buildFakeAdapters((_node, term) => ({ ok: true, text: term === 'EmptyTerm' ? '空位译' : '其他译' }));
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const autoSaved = await handlers.get('POST /glossary/:term')!({ params: { term: 'EmptyTerm' }, body: { kind: 'fixed', target: null, source: 'manual', confirmLowFrequency: true } }, fakeReply());
+      expect(autoSaved).toMatchObject({ ok: true, translated: '空位译' });
+      const autoRow = db.prepare("SELECT target, source, target_source, target_node_id, reviewed_at FROM glossary WHERE term='EmptyTerm'").get() as { target: string; source: string; target_source: string; target_node_id: string | null; reviewed_at: number | null };
+      expect(autoRow).toMatchObject({ target: '空位译', source: 'manual', target_source: 'auto', reviewed_at: null });
+      expect(autoRow.target_node_id).toBeTruthy();
+
+      const manualSaved = await handlers.get('POST /glossary/:term')!({ params: { term: 'DirectTerm' }, body: { kind: 'fixed', target: '人工直译', source: 'manual', confirmLowFrequency: true } }, fakeReply());
+      expect(manualSaved).toMatchObject({ ok: true });
+      const manualRow = db.prepare("SELECT target, target_source, target_node_id, reviewed_at FROM glossary WHERE term='DirectTerm'").get() as { target: string; target_source: string; target_node_id: string | null; reviewed_at: number | null };
+      expect(manualRow).toMatchObject({ target: '人工直译', target_source: 'manual', target_node_id: null });
+      expect(manualRow.reviewed_at).toBeGreaterThan(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+});

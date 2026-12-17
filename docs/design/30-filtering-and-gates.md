@@ -138,7 +138,9 @@ stateDiagram-v2
 
 ### 4.2 手动保留与二分源
 
-手动「不翻译/保持原文」、批量保留、手动译文等于原文 → `kept_original` 且 reason=`manual_keep`，与自动来源可查区分；手动保留不被任何自动逻辑释放。
+手动「不翻译/保持原文」、批量保留、手动译文等于原文 → `kept_original`、reason=`manual_keep`、`origin='manual'`，旧译文与节点备份到 `entry_backups`，与自动来源可查区分；手动保留不被任何自动逻辑释放，自动重译标记默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`）。
+
+术语层同样区分人工与自动：`glossary.target_source='manual'` 的一键翻译默认跳过，仅显式 `overwriteManual=true` 才覆盖；人工译文/人工保留的 `origin='manual'` 与 `node_id` 分离，`node_id` 保留真实产生节点。
 
 ### 4.3 删除联动与全量校验释放
 

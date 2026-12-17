@@ -123,4 +123,27 @@ describe('manual keep-original backup and restore', () => {
     const e = json.entries.find((x) => Number(x.idx) === 2);
     expect(e).toMatchObject({ idx: 2, state: 'retranslated', backupTarget: '待选择旧译文' });
   });
+
+  it('manual apply backs up prior auto target and restore returns it with the active node', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run('T2', 1, 'h1', 'Hello', '旧自动译', 'free', 'bing', 'translated', null, now);
+    db.prepare('INSERT INTO queue (task_id, idx, source_hash, status, priority) VALUES (?,?,?,?,?)').run('T2', 1, 'h1', 'pending', 1);
+
+    const applied = await app.inject({ method: 'POST', url: '/ledger/T2/1/apply-translation', payload: { text: '你好' } });
+    expect(applied.statusCode).toBe(200);
+    expect(JSON.parse(applied.payload)).toMatchObject({ ok: true });
+    expect(db.prepare("SELECT target, origin, node_id, state FROM ledger WHERE task_id='T2' AND idx=1").get()).toMatchObject({ target: '你好', origin: 'manual', node_id: 'manual', state: 'translated' });
+    expect(db.prepare("SELECT target, node_id FROM entry_backups WHERE task_id='T2' AND idx=1").get()).toEqual({ target: '旧自动译', node_id: 'bing' });
+    expect(db.prepare("SELECT COUNT(*) AS c FROM queue WHERE task_id='T2' AND idx=1").get()).toEqual({ c: 0 });
+    const applyAudit = db.prepare("SELECT meta FROM audit_log WHERE action='ledger.apply-translation' AND target='T2#1'").get() as { meta: string };
+    expect(JSON.parse(applyAudit.meta)).toMatchObject({ prevTarget: '旧自动译', newTarget: '你好', backup: true });
+
+    const restored = await app.inject({ method: 'POST', url: '/ledger/T2/1/restore-backup', payload: {} });
+    expect(restored.statusCode).toBe(200);
+    expect(JSON.parse(restored.payload)).toMatchObject({ ok: true, target: '旧自动译' });
+    expect(db.prepare("SELECT target, origin, node_id, state FROM ledger WHERE task_id='T2' AND idx=1").get()).toMatchObject({ target: '旧自动译', origin: 'manual', node_id: 'bing', state: 'translated' });
+    expect(db.prepare("SELECT COUNT(*) AS c FROM entry_backups WHERE task_id='T2' AND idx=1").get()).toEqual({ c: 0 });
+  });
 });

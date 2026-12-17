@@ -128,6 +128,9 @@ describe('storage', () => {
     expect(g.term).toBe('t');
     expect(g.target).toBe('v');
     expect(g.task_id).toBe('');
+    const provenance = s.db.prepare("SELECT target_source, normalized_key FROM glossary WHERE term='t'").get() as { target_source?: unknown; normalized_key?: unknown };
+    expect(provenance.target_source).toBe('auto');
+    expect(provenance.normalized_key).toBe('t');
     const l = s.db.prepare('SELECT idx, target, task_id FROM ledger').get() as { idx?: unknown; target?: unknown; task_id?: unknown };
     expect(l.target).toBe('hi');
     expect(l.idx).toBe(0);

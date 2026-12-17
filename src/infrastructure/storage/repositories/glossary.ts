@@ -1,5 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare, cachedAll, cachedGet } from '../statement-cache.js';
+import { normalizeTermKey } from '../../../domain/term/normalize.js';
+
+export type GlossaryTargetSource = 'auto' | 'manual';
+
+export interface GlossaryTargetProvenance {
+  targetSource?: GlossaryTargetSource;
+  nodeId?: string | null;
+  reviewedAt?: number | null;
+  /** 自动写入默认不得覆盖人工译文；须由明确的用户覆盖入口显式打开。 */
+  allowOverwriteManual?: boolean;
+}
 
 export interface GlossaryRow {
   term: string;
@@ -11,11 +22,14 @@ export interface GlossaryRow {
   source: string;
   normalized_key?: string | null;
   cluster_id?: string | null;
+  target_source?: string | null;
+  target_node_id?: string | null;
+  reviewed_at?: number | null;
   created_at: number;
   [key: string]: unknown;
 }
 
-export const GLOSSARY_COLUMNS = 'term, kind, target, task_id, retranslate, count, source, normalized_key, cluster_id, created_at';
+export const GLOSSARY_COLUMNS = 'term, kind, target, task_id, retranslate, count, source, normalized_key, cluster_id, target_source, target_node_id, reviewed_at, created_at';
 
 type SqlVal = string | number | bigint | null;
 
@@ -23,8 +37,8 @@ export function listGlossaryByTask(db: DatabaseSync, taskId: string): GlossaryRo
   return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary WHERE task_id=?`, taskId);
 }
 
-export function getGlossaryKindTarget(db: DatabaseSync, term: string, taskId: string): { kind?: unknown; target?: unknown; source?: unknown; count?: unknown } | undefined {
-  return cachedGet<{ kind?: unknown; target?: unknown; source?: unknown; count?: unknown }>(db, 'SELECT kind, target, source, count FROM glossary WHERE term=? AND task_id=?', term, taskId);
+export function getGlossaryKindTarget(db: DatabaseSync, term: string, taskId: string): { kind?: unknown; target?: unknown; source?: unknown; count?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown } | undefined {
+  return cachedGet<{ kind?: unknown; target?: unknown; source?: unknown; count?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown }>(db, 'SELECT kind, target, source, count, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND task_id=?', term, taskId);
 }
 
 export function upsertGlossary(db: DatabaseSync, g: {
@@ -36,33 +50,55 @@ export function upsertGlossary(db: DatabaseSync, g: {
   count: number;
   createdAt: number;
   source: string;
+  targetSource?: GlossaryTargetSource;
+  targetNodeId?: string | null;
+  reviewedAt?: number | null;
 }): void {
-  cachedPrepare(db, `INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)
-      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count, source=CASE WHEN excluded.source='manual' THEN 'manual' ELSE glossary.source END`)
-    .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.source);
+  cachedPrepare(db, `INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source, normalized_key, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(term, task_id) DO UPDATE SET kind=excluded.kind, target=excluded.target, retranslate=excluded.retranslate, count=excluded.count, source=CASE WHEN excluded.source='manual' THEN 'manual' ELSE glossary.source END, normalized_key=excluded.normalized_key, target_source=excluded.target_source, target_node_id=excluded.target_node_id, reviewed_at=excluded.reviewed_at`)
+    .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.source, normalizeTermKey(g.term), g.targetSource ?? 'auto', g.targetNodeId ?? null, g.reviewedAt ?? null);
 }
 
-export function updateGlossaryTargetByTerm(db: DatabaseSync, term: string, target: string): void {
-  cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0 WHERE term=?').run(target, term);
+function targetProvenance(g?: GlossaryTargetProvenance): { source: GlossaryTargetSource; nodeId: string | null; reviewedAt: number | null; allowManual: number } {
+  const source = g?.targetSource ?? 'auto';
+  return {
+    source,
+    nodeId: g?.nodeId ?? null,
+    reviewedAt: g?.reviewedAt ?? null,
+    allowManual: g?.allowOverwriteManual === true || source === 'manual' ? 1 : 0,
+  };
+}
+
+export function updateGlossaryTargetByTerm(db: DatabaseSync, term: string, target: string, provenance?: GlossaryTargetProvenance): number {
+  const p = targetProvenance(provenance);
+  const info = cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0, target_source=?, target_node_id=?, reviewed_at=? WHERE term=? AND (target_source IS NULL OR target_source<>\'manual\' OR ?=1)').run(target, p.source, p.nodeId, p.reviewedAt, term, p.allowManual);
+  return Number(info?.changes ?? 0);
 }
 
 /** 仅回填 fixed 行译文（keep 行不得写入译文，防止历史脏数据与门禁误用）。 */
-export function updateFixedGlossaryTargetByTerm(db: DatabaseSync, term: string, target: string): void {
-  cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND kind='fixed'").run(target, term);
+export function updateFixedGlossaryTargetByTerm(db: DatabaseSync, term: string, target: string, provenance?: GlossaryTargetProvenance): number {
+  const p = targetProvenance(provenance);
+  const info = cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0, target_source=?, target_node_id=?, reviewed_at=? WHERE term=? AND kind='fixed' AND (target_source IS NULL OR target_source<>'manual' OR ?=1)").run(target, p.source, p.nodeId, p.reviewedAt, term, p.allowManual);
+  return Number(info?.changes ?? 0);
 }
 
 /** 仅回填指定作用域的 fixed 行译文。 */
-export function updateFixedGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string): void {
+export function updateFixedGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string, provenance?: GlossaryTargetProvenance): number {
+  const p = targetProvenance(provenance);
   if (taskId) {
-    cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=? AND kind='fixed'").run(target, term, taskId);
+    const info = cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0, target_source=?, target_node_id=?, reviewed_at=? WHERE term=? AND task_id=? AND kind='fixed' AND (target_source IS NULL OR target_source<>'manual' OR ?=1)").run(target, p.source, p.nodeId, p.reviewedAt, term, taskId, p.allowManual);
+    return Number(info?.changes ?? 0);
   } else {
     // 全局行历史上 task_id 可能为 '' 或 NULL，统一按全局更新。
-    cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND (task_id IS NULL OR task_id='') AND kind='fixed'").run(target, term);
+    const info = cachedPrepare(db, "UPDATE glossary SET target=?, retranslate=0, target_source=?, target_node_id=?, reviewed_at=? WHERE term=? AND (task_id IS NULL OR task_id='') AND kind='fixed' AND (target_source IS NULL OR target_source<>'manual' OR ?=1)").run(target, p.source, p.nodeId, p.reviewedAt, term, p.allowManual);
+    return Number(info?.changes ?? 0);
   }
 }
 
-export function updateGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string): void {
-  cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0 WHERE term=? AND task_id=?').run(target, term, taskId);
+export function updateGlossaryTargetByTermTask(db: DatabaseSync, term: string, taskId: string, target: string, provenance?: GlossaryTargetProvenance): number {
+  const p = targetProvenance(provenance);
+  const info = cachedPrepare(db, 'UPDATE glossary SET target=?, retranslate=0, target_source=?, target_node_id=?, reviewed_at=? WHERE term=? AND task_id=? AND (target_source IS NULL OR target_source<>\'manual\' OR ?=1)').run(target, p.source, p.nodeId, p.reviewedAt, term, taskId, p.allowManual);
+  return Number(info?.changes ?? 0);
 }
 
 export function glossaryTermExists(db: DatabaseSync, term: string): boolean {
@@ -83,9 +119,12 @@ export function insertGlossaryRow(db: DatabaseSync, g: {
   count: number;
   createdAt: number;
   source: string;
+  targetSource?: GlossaryTargetSource;
+  targetNodeId?: string | null;
+  reviewedAt?: number | null;
 }): void {
-  cachedPrepare(db, 'INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source) VALUES (?,?,?,?,?,?,?,?)')
-    .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.source);
+  cachedPrepare(db, 'INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source, normalized_key, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.source, normalizeTermKey(g.term), g.targetSource ?? 'auto', g.targetNodeId ?? null, g.reviewedAt ?? null);
 }
 
 export function deleteGlossaryByTermTask(db: DatabaseSync, term: string, taskId: string): void {
@@ -160,9 +199,10 @@ export function listPendingFixedGlossary(db: DatabaseSync, scope: string): Array
 }
 
 /** 一键翻译候选：指定作用域内全部 fixed 行；scope 语义同 listWhere（global/任务id/all 或空）。 */
-export function listFixedGlossaryByScope(db: DatabaseSync, scope: string): Array<{ term: string; kind?: unknown }> {
+export function listFixedGlossaryByScope(db: DatabaseSync, scope: string, opts?: { skipManual?: boolean }): Array<{ term: string; kind?: unknown; target_source?: unknown; target_node_id?: unknown }> {
   const { whereSql, params } = listWhere(scope, 'fixed');
-  return cachedAll<{ term: string; kind?: unknown }>(db, `SELECT term, kind FROM glossary${whereSql} ORDER BY term ASC`, ...params);
+  const manualCond = opts?.skipManual ? " AND (target_source IS NULL OR target_source<>'manual')" : '';
+  return cachedAll<{ term: string; kind?: unknown; target_source?: unknown; target_node_id?: unknown }>(db, `SELECT term, kind, target_source, target_node_id FROM glossary${whereSql}${manualCond} ORDER BY term ASC`, ...params);
 }
 
 export function listGlossaryDedupCandidates(db: DatabaseSync, kind: string): GlossaryRow[] {

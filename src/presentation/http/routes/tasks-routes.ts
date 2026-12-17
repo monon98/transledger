@@ -3,9 +3,9 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
-import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, getLedgerSource, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
-import { listEntryBackupsByTaskIdxs, deleteEntryBackupsByTask } from '../../../infrastructure/storage/repositories/entry-backups.js';
+import { listEntryBackupsByTaskIdxs, saveEntryBackup, deleteEntryBackupsByTask } from '../../../infrastructure/storage/repositories/entry-backups.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
 import { getCheckpoint, deleteCheckpointByTask } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { upsertArtifact, getArtifactByTaskAndFileName } from '../../../infrastructure/storage/repositories/artifacts.js';
@@ -458,13 +458,25 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       if (!v) return { ok: false, error: 'version not found' };
       // 选版即采纳：落 translated（待选择/需重译/首译任一版本选择后均为翻译完成）；选版本后删队列行防再领取
       const newState = 'translated';
-      applySelectedVersionToLedger(storage.db, id, v.idx, v.target != null ? String(v.target) : null, newState as typeof ENTRY_STATES[number]);
+      const priorNode = getLedgerTargetNode(storage.db, id, v.idx);
+      const sourceRow = getLedgerSource(storage.db, id, v.idx);
+      const priorTarget = priorNode?.target != null ? String(priorNode.target) : '';
+      const nextTarget = v.target != null ? String(v.target) : null;
+      const source = String(sourceRow?.source ?? '');
+      let backupSaved = false;
+      if (priorTarget && priorTarget !== source && priorTarget !== String(nextTarget ?? '')) {
+        const priorNodeId = priorNode?.node_id != null && String(priorNode.node_id).trim() ? String(priorNode.node_id) : 'manual';
+        saveEntryBackup(storage.db, { taskId: id, idx: v.idx, target: priorTarget, nodeId: priorNodeId, createdAt: Date.now() });
+        backupSaved = true;
+      }
+      const selectedNodeId = v.node_id != null && String(v.node_id).trim() ? String(v.node_id) : 'manual';
+      applySelectedVersionToLedger(storage.db, id, v.idx, nextTarget, newState as typeof ENTRY_STATES[number], selectedNodeId);
       try { deleteQueueEntry(storage.db, id, v.idx); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // 统一口径：采纳即清除全部版本记录（所选译文已落 ledger，版本行只为待选择候选存在）
       deleteEntryVersionsByIdx(storage.db, id, v.idx);
       // 手动选版审计：版本行已删，出处只存审计（所选版本节点/译文摘要）
-      try { insertAudit(storage.db, { id: randomUUID(), taskId: id, actor: 'user', action: 'ledger.select-version', target: `${id}#${v.idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ versionId: Number(versionId), nodeId: v.node_id ?? null, target: v.target != null ? String(v.target).slice(0, 120) : null }) }); } catch (e) { logSwallowed('tasks-routes.ts', e); }
-      return { ok: true };
+      try { insertAudit(storage.db, { id: randomUUID(), taskId: id, actor: 'user', action: 'ledger.select-version', target: `${id}#${v.idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ versionId: Number(versionId), nodeId: v.node_id ?? null, target: v.target != null ? String(v.target).slice(0, 120) : null, backup: backupSaved }) }); } catch (e) { logSwallowed('tasks-routes.ts', e); }
+      return { ok: true, nodeId: selectedNodeId, backupSaved };
     });
 
     // 清除某 idx 的版本选择（导出时默认用最新）

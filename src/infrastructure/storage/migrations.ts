@@ -6,6 +6,7 @@ import { DEFAULT_NODES } from './seeds.js';
 import { PragmaTableInfoRowSchema } from '../../domain/translation/api-schemas.js';
 import { isNoTranslationText } from '../../domain/text/special.js';
 import { logSwallowed } from '../logging/logger.js';
+import { normalizeTermKey } from '../../domain/term/normalize.js';
 
 export const MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -87,6 +88,11 @@ CREATE TABLE IF NOT EXISTS glossary (
   retranslate INTEGER NOT NULL DEFAULT 0,
   count INTEGER NOT NULL DEFAULT 1,
   source TEXT NOT NULL DEFAULT 'extracted',
+  normalized_key TEXT,
+  cluster_id TEXT,
+  target_source TEXT NOT NULL DEFAULT 'auto',
+  target_node_id TEXT,
+  reviewed_at INTEGER,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (term, task_id)
 );
@@ -157,6 +163,7 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_expires ON artifacts(expires_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at);
 CREATE INDEX IF NOT EXISTS idx_glossary_task_id ON glossary(task_id);
+CREATE INDEX IF NOT EXISTS idx_glossary_normalized_key ON glossary(normalized_key);
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -267,6 +274,21 @@ export const MIGRATIONS: Migration[] = [
       run(`UPDATE ledger SET state='untranslated', state_reason=NULL, error=NULL, target='' WHERE state IN ('gate_failed','retranslated')`);
     },
   },
+  {
+    version: 7,
+    up: (db) => {
+      // v7 术语译文来源可追溯：normalized_key 存量补全；target_source 默认 'auto'（不猜测历史人工译文），
+      // target_node_id/reviewed_at 由后续人工/自动写入维护。
+      try {
+        const rows = db.prepare("SELECT rowid AS rid, term FROM glossary WHERE normalized_key IS NULL OR TRIM(normalized_key)=''").all() as Array<{ rid?: unknown; term?: unknown }>;
+        const upd = db.prepare('UPDATE glossary SET normalized_key=? WHERE rowid=?');
+        for (const r of rows) {
+          const key = normalizeTermKey(String(r.term ?? ''));
+          if (key && r.rid != null) upd.run(key, Number(r.rid));
+        }
+      } catch (e) { logSwallowed('migrations.ts', e); }
+    },
+  },
 ];
 
 function tableExists(db: DatabaseSync, table: string): boolean {
@@ -322,7 +344,7 @@ function ensureColumns(db: DatabaseSync): void {
     nodes: ['id TEXT', "type TEXT NOT NULL DEFAULT ''", 'enabled INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 0', 'max_chars INTEGER NOT NULL DEFAULT 500', 'max_concurrent INTEGER NOT NULL DEFAULT 5', 'batch INTEGER NOT NULL DEFAULT 1', 'adult INTEGER NOT NULL DEFAULT 0', 'config TEXT', "circuit TEXT NOT NULL DEFAULT 'CLOSED'", 'cooldown_until INTEGER NOT NULL DEFAULT 0', 'failure_count INTEGER NOT NULL DEFAULT 0', 'last_failure_type TEXT'],
     audit_log: ['id TEXT', 'task_id TEXT', "actor TEXT NOT NULL DEFAULT ''", "action TEXT NOT NULL DEFAULT ''", 'target TEXT', 'result TEXT', 'ts INTEGER NOT NULL DEFAULT 0', 'meta TEXT'],
     // glossary.task_id 故意可空添加：触发 upgradeGlossaryPk 的 notnull=0 判定并升级复合主键
-    glossary: ["term TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT ''", 'target TEXT', 'task_id TEXT', 'retranslate INTEGER NOT NULL DEFAULT 0', 'count INTEGER NOT NULL DEFAULT 1', "source TEXT NOT NULL DEFAULT 'extracted'", 'normalized_key TEXT', 'cluster_id TEXT', 'created_at INTEGER NOT NULL DEFAULT 0'],
+    glossary: ["term TEXT NOT NULL DEFAULT ''", "kind TEXT NOT NULL DEFAULT ''", 'target TEXT', 'task_id TEXT', 'retranslate INTEGER NOT NULL DEFAULT 0', 'count INTEGER NOT NULL DEFAULT 1', "source TEXT NOT NULL DEFAULT 'extracted'", 'normalized_key TEXT', 'cluster_id TEXT', "target_source TEXT NOT NULL DEFAULT 'auto'", 'target_node_id TEXT', 'reviewed_at INTEGER', 'created_at INTEGER NOT NULL DEFAULT 0'],
     proxy_endpoints: ['id TEXT', "host TEXT NOT NULL DEFAULT ''", 'port INTEGER NOT NULL DEFAULT 0', "protocol TEXT NOT NULL DEFAULT ''", 'healthy INTEGER NOT NULL DEFAULT 1', 'latency INTEGER NOT NULL DEFAULT -1', 'last_check INTEGER NOT NULL DEFAULT 0', 'fail_count INTEGER NOT NULL DEFAULT 0', 'active INTEGER NOT NULL DEFAULT 0', 'upstream_subscription TEXT', 'ping_fail_count INTEGER NOT NULL DEFAULT 0', 'priority INTEGER NOT NULL DEFAULT 100', 'last_success_at INTEGER NOT NULL DEFAULT 0', 'username TEXT', 'password TEXT'],
     proxy_subscriptions: ['id TEXT', "url TEXT NOT NULL DEFAULT ''", 'fail_count INTEGER NOT NULL DEFAULT 0', 'last_refresh_at INTEGER NOT NULL DEFAULT 0', 'last_error TEXT', "status TEXT NOT NULL DEFAULT 'active'", 'removed_at INTEGER'],
     proxy_settings: ['key TEXT', "value TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],

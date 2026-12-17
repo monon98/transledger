@@ -17,6 +17,11 @@
 | `checkpoint` | 断点记录 | 任务导入 / 运行进度落盘（`checkpoint` 表的 `data` 列） |
 | `audit_log` | 审计日志 | 导入与校验等关键动作的记录表 |
 | `glossary` | 术语库 | 术语表（`glossary` 表）；`keep` 保留原文术语、`fixed` 固定译文术语（存量 `candidate` 按 `keep` 处理） |
+| `target_source` | 术语译文来源 | `manual` 人工确认 / `auto` 自动翻译；默认自动流程不得覆盖 `manual` |
+| `target_node_id` | 术语译文节点 | 产生当前术语译文的节点 id（人工确认与自动翻译均保留真实来源节点）；无则 NULL |
+| `reviewed_at` | 术语人工确认时间 | 人工写入或确认术语译文的时间戳（毫秒）；未确认为 NULL |
+| `overwriteManual` | 一键翻译覆盖人工译文 | `POST /glossary/translate-all` 显式布尔选项；默认跳过 `target_source='manual'` 行，仅 `true` 时纳入 |
+| `includeManual` | 强制重译含人工条目 | `retranslate-affected` 与删除异步标记的显式选项；默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`） |
 | `pendingTranslation` | 待补译标记 | 新增/改为空 `fixed` 术语时服务端自动补译失败，行保留空译文并返回该标记，页面显示“待补译” |
 | `translate-pending` | 批量补译队列 | `POST /glossary/translate-pending` 异步补译范围内空 `fixed` 术语；`GET /glossary/translate-jobs/:jobId` 查询进度，同作用域运行中复用同一任务 |
 | `translate-all` | 一键翻译队列 | `POST /glossary/translate-all` 异步翻译当前作用域全部 `fixed` 术语；返回 `jobId`，复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消 |

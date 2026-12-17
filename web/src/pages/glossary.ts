@@ -105,9 +105,14 @@ export async function loadGlossary(ctx: AppContext) {
     const tr = document.createElement('tr');
     const targetRaw = x.target != null ? String(x.target) : '';
     const pendingFixed = x.kind === 'fixed' && !targetRaw;
+    const targetSource = String(x.target_source ?? 'auto');
+    const targetNode = x.target_node_id != null ? String(x.target_node_id) : '';
+    const provenance = targetRaw && (targetSource === 'manual' || targetSource === 'auto')
+      ? `<div class="hint">${targetSource === 'manual' ? '人工译文' : '自动译文'}${targetNode ? ' · ' + esc(targetNode) : ''}</div>`
+      : '';
     const targetHtml = pendingFixed
       ? '<span style="color:#d97706">待补译</span>'
-      : esc(targetRaw || '-');
+      : esc(targetRaw || '-') + provenance;
     tr.innerHTML = `<td>${esc(x.term)}</td>
       <td>
         <select data-term="${esc(x.term)}" data-field="kind" class="w90">

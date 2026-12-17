@@ -74,14 +74,14 @@ stateDiagram-v2
 | 节点失败（全部节点/传输失败） | 任意 | `failed`（error=失败分类） | 保留旧 target（如有；不导出） | 删行 |
 | 保留原文自动判定命中（keep 术语、任一版本都不含保留词；首次翻译同样判定；门禁未过且节点成功时） | 任意 | `kept_original`（reason=keep_original） | 回落原文，删除全部版本行 | 删行 |
 | 译文等于原文且无可译形态（itranslatable 逃生门：小写占比 <0.45 / 词重复≥3 / 全标识符词元，30 号 §3） | 任意（节点成功时） | `kept_original`（reason=keep_original） | 原文 | 删行 |
-| 手动「不翻译/保持原文」 | 任意（no_translation 除外，幂等） | `kept_original`（reason=manual_keep） | 回落原文，旧译文写入 `entry_backups` 备份后删除全部版本行 | 删行 |
+| 手动「不翻译/保持原文」 | 任意（no_translation 除外，幂等） | `kept_original`（reason=manual_keep，`origin=manual`） | 回落原文，旧译文与来源节点写入 `entry_backups` 备份后删除全部版本行 | 删行 |
 | 删除保留原文术语 | `kept_original`（reason=keep_original 且源文词边界命中该术语；manual_keep 不动） | `needs_retranslate`（reason=glossary） | **不变**（仍为原文） | 入队 pending |
 | 手动/批量/术语置重译标记 | translated/retranslated/failed/kept_original | `needs_retranslate`（reason=manual 或 glossary） | 不变 | 入队/置 pending，避开原 node_id |
 | 同上 | no_translation | 默认**拒绝**；仅显式 `includeNoTranslation` 时改判 `needs_retranslate`（reason=manual；空 target 则 `untranslated`） | 不变 | 强制时入队 pending |
 | 同上 | untranslated | 不变（已待译） | NULL | 已 pending |
 | 取消重译标记（前端「置为已翻译」） | needs_retranslate | target 非空→`translated`；空→`untranslated`（reason 清空） | 不变 | 按结果：translated 删队列行；untranslated 留队列 |
-| 手动应用译文（apply-translation） | 任意（见上表外） | 文本==原文→`kept_original`（reason=manual_keep，旧译文先入 `entry_backups`）；否则一律 `translated`（channel=manual/节点 id），删除全部版本行 | 应用文本 | 删行 |
-| 选择历史版本（select version） | 任意 | 一律 `translated`（删除全部版本行） | 选中版本 target | 删行 |
+| 手动应用译文（apply-translation） | 任意（见上表外） | 文本==原文→`kept_original`（reason=manual_keep，`origin=manual`，旧译文/旧节点先入 `entry_backups`）；否则一律 `translated`（`origin=manual`，`node_id` 记实际节点 id），删除全部版本行 | 应用文本 | 删行 |
+| 选择历史版本（select version） | 任意 | 一律 `translated`（`origin=manual`，实际 `node_id` 保留所选版本节点，删除全部版本行） | 选中版本 target | 删行 |
 | retry-failed | failed | `untranslated`（旧 target 先落版本行 selected=0，再清 target） | NULL | 入队 pending |
 | 结构失败但还有节点可换 | 任意 | 不变（留在 claimed 循环内换节点，不写 ledger 终态） | 不变 | 仍 claimed |
 | 运行复用命中（同 hash 已译兄弟，30 号 §5） | untranslated/needs_retranslate | 按门禁结算（通过→`translated` 并清版本行；未过→`retranslated` 待选择）（channel=reused） | 兄弟译文 | 删行 |
@@ -95,6 +95,7 @@ stateDiagram-v2
 - **`tasks.status` 任务级聚合缓存**：值域 `importing/pending/running/paused/done/failed/cancelled/pending_delete`，仅在导入完成、运行结束、暂停/取消、重试/重译标记、删除标记等边界由任务级动作置位；终态聚合改读 `ledger.state`（如 failed 数 = count(state='failed')）。禁止用它反推词条状态。
 - **`entry_versions.selected` 指针语义**：采纳（自动过门禁/运行复用/手动应用/选版）统一删除该条目全部版本行，译文只存台账 target；待选择条目版本行 selected 恒 0（候选留痕）。前端「版本数 ≥2」只用于展示待选择候选，不再推导状态。`glossary.retranslate` 是术语级脏标记，与词条状态无关。
 - **`entry_backups` 单条备份**：主键 `(task_id, idx)`，仅保存最近一次手动保留原文前的旧译文与节点；不参与待选择/版本列表/门禁判定，独立于 `entry_versions` 生命周期，可经受 `POST /ledger/:taskId/:idx/restore-backup` 恢复并消耗；重译标记、全量校验、自动重译不删除，任务删除/清理时随任务删除。
+- **人工来源判定（`isManualLedgerEntry`，`src/domain/translation/manual-entry.ts`）**：`origin='manual'` 或 `state_reason='manual_keep'` 视为用户明确决定过的人工条目；自动重译/删除/术语联动默认跳过人工条目，强制入口需显式 `includeManual=true`。`origin` 与真实节点分离：`node_id` 始终保留实际产生译文的节点，人工动作不再把节点手写为 `manual`。
 
 ## 4. 详细：结算优先级（摘要）
 

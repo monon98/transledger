@@ -228,6 +228,9 @@ export const GlossaryRowSchema = z.object({
   source: z.union([z.string(), z.number()]).transform(String).optional(),
   normalized_key: nullableString.optional(),
   cluster_id: nullableString.optional(),
+  target_source: z.union([z.string(), z.number()]).transform(String).optional(),
+  target_node_id: nullableString.optional(),
+  reviewed_at: z.union([z.string(), z.number()]).transform(Number).nullable().optional(),
   created_at: z.union([z.string(), z.number()]).transform(Number).optional(),
 }).passthrough();
 

@@ -32,7 +32,7 @@ describe('task import inheritance and auto validation', () => {
     const baseEntries = [0, 1, 2].map((i) => ({ idx: i, source: i === 0 ? 'base entry 0 InheritedKeep' : `base entry ${i} Zephyr`, target: `基译 ${i}` }));
     await callPost({ id: baseId, entries: baseEntries, skipTermAnalysis: true });
     await ctx.whenImportSettled(baseId);
-    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm')").run(baseId, Date.now());
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm','manual','manual','node-inherit',1700000000123)").run(baseId, Date.now());
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedKeep','keep',NULL,?,0,2,?,'inheritedkeep')").run(baseId, Date.now());
     // 基任务条目重译标记应透传到复用行，而不是清零（idx0 待重译、idx1 已采纳翻译完成）
     db.prepare("UPDATE ledger SET state='needs_retranslate', state_reason='term' WHERE task_id=? AND idx=0").run(baseId);
@@ -45,10 +45,11 @@ describe('task import inheritance and auto validation', () => {
     await callPost({ id, entries, baseTaskId: baseId });
     await ctx.whenImportSettled(id);
 
-    const terms = db.prepare('SELECT term, target FROM glossary WHERE task_id=? ORDER BY term').all(id);
+    const terms = db.prepare('SELECT term, target, target_source, target_node_id, reviewed_at FROM glossary WHERE task_id=? ORDER BY term').all(id);
     // 继承基任务术语行 + 对新文本补跑一轮提取：继承项必须在，补充候选可多不可少
     expect(terms.map((r: any) => r.term)).toEqual(expect.arrayContaining(['InheritedKeep', 'InheritedTerm']));
     expect(terms.find((r: any) => r.term === 'InheritedTerm')?.target).toBe('继承术语');
+    expect(terms.find((r: any) => r.term === 'InheritedTerm')).toMatchObject({ target_source: 'manual', target_node_id: 'node-inherit', reviewed_at: 1700000000123 });
     const ckpt = JSON.parse(db.prepare('SELECT data FROM checkpoint WHERE task_id=?').get(id).data);
     expect(ckpt.termSkipped).toBe(false);
     expect(ckpt.terms).toBeGreaterThanOrEqual(2);
@@ -85,6 +86,32 @@ describe('task import inheritance and auto validation', () => {
       expect(q0?.status).toBe('pending');
       expect(q0?.avoid_node).toBe('bing');
     }, { timeout: 10000, interval: 50 });
+  });
+
+  it('preserves manual provenance when new import candidates reuse an existing term', async () => {
+    const id = `imp-provenance-${Date.now()}`;
+    trackFile(id);
+    const db = storage.db as any;
+    const reviewedAt = 1710000000456;
+    const reviewedAt2 = reviewedAt + 1;
+    const reviewedAt3 = reviewedAt + 2;
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES ('ManualReuseTerm','fixed','人工复用译','',0,1,?,'manualreuseterm','manual','manual','node-manual',?)").run(Date.now(), reviewedAt);
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES ('CrossTaskManualTerm','fixed','跨任务人工译','imp-provenance-source',0,1,?,'crosstaskmanualterm','manual','manual','node-cross',?)").run(Date.now(), reviewedAt2);
+    db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES ('lowercaseglobal','fixed','小写全局译','',0,1,?,'lowercaseglobal','manual','manual','node-derived',?)").run(Date.now(), reviewedAt3);
+    try {
+      await callPost({ id, entries: [{ idx: 0, source: 'We saw ManualReuseTerm and CrossTaskManualTerm; ManualReuseTerm and CrossTaskManualTerm again with lowercaseglobal' }] });
+      await ctx.whenImportSettled(id);
+      const row = db.prepare('SELECT kind, target, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND task_id=?').get('ManualReuseTerm', id);
+      expect(row).toMatchObject({ kind: 'fixed', target: '人工复用译', target_source: 'manual', target_node_id: 'node-manual', reviewed_at: reviewedAt });
+      // 跨任务既有译文只能走候选复用 lookup，不能由全局派生分支兜底
+      const cross = db.prepare('SELECT kind, target, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND task_id=?').get('CrossTaskManualTerm', id);
+      expect(cross).toMatchObject({ kind: 'fixed', target: '跨任务人工译', target_source: 'manual', target_node_id: 'node-cross', reviewed_at: reviewedAt2 });
+      // 小写全局术语不会被大写候选提取，只能由全局派生分支复制到任务并保留人工来源
+      const derived = db.prepare('SELECT kind, target, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND task_id=?').get('lowercaseglobal', id);
+      expect(derived).toMatchObject({ kind: 'fixed', target: '小写全局译', target_source: 'manual', target_node_id: 'node-derived', reviewed_at: reviewedAt3 });
+    } finally {
+      db.prepare("DELETE FROM glossary WHERE term IN ('ManualReuseTerm','CrossTaskManualTerm','lowercaseglobal')").run();
+    }
   });
 
   it('reuses translations from a legacy base task without manifest (unknown format wildcard)', async () => {

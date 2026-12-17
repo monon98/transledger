@@ -37,13 +37,13 @@
 - `POST /glossary/:term`：更新术语
 - `DELETE /glossary/:term`：删除术语（无 body 或可选 JSON body；`taskId`/`retranslateAffected` 支持 query 与 body）
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）
-- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时按节点优先级取前 3 个已启用节点共识，返回带票候选及 `attempted/errors/sampled/unanimous` 供前端区分一致共识与部分节点失败；指定节点时只写 fixed，单节点失败默认最多尝试 5 次且仍只调用该节点；同作用域+术语在途并发返回 `{ok:false,busy:true}`）
-- `POST /glossary/translate-all`：异步一键翻译当前作用域全部 fixed 术语（多节点共识，只写 fixed；返回 `jobId/total/job`，同作用域运行中复用）
+- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时按节点优先级取前 3 个已启用节点共识，返回带票候选及 `attempted/errors/sampled/unanimous` 供前端区分一致共识与部分节点失败；指定节点时只写 fixed，单节点失败默认最多尝试 5 次且仍只调用该节点；显式指定节点落库写 `target_source=manual/target_node_id/reviewed_at`；同作用域+术语在途并发返回 `{ok:false,busy:true}`）
+- `POST /glossary/translate-all`：异步一键翻译当前作用域 fixed 术语（多节点共识，只写 fixed；默认跳过 `target_source=manual` 人工译文，请求 `overwriteManual:true` 才覆盖；响应含 `skippedManual`，返回 `jobId/total/job`，同作用域运行中复用）
 - `POST /glossary/translate-pending`：异步批量补译空 fixed 术语（同作用域运行中复用任务）
 - `GET /glossary/translate-jobs/:jobId`：查询一键翻译 / 批量补译任务进度与结果
 - `POST /glossary/translate-jobs/:jobId/cancel`：取消运行中的一键翻译 / 补译任务
 - `GET /glossary/conflicts`：术语冲突检测（kind/target 冲突 + 仅大小写不同提醒）
-- `POST /glossary/:term/retranslate-affected`：重译受影响词条（query/body `taskId` 限定范围；默认跳过 `no_translation`，显式 `includeNoTranslation=1/true` 时一并强制重置）
+- `POST /glossary/:term/retranslate-affected`：重译受影响词条（query/body `taskId` 限定范围；默认跳过 `no_translation` 与人工条目 `origin=manual/manual_keep`，显式 `includeNoTranslation=1/true`、`includeManual=1/true` 时一并强制重置；响应含 `skippedManual`）
 
 ## 代理池
 - `GET /proxy`：状态与端点（含 thresholds、subscriptions 元数据、subscriptionUrls 兼容字段、`refreshProgress`：`{active,total,completed,currentUrl,startedAt,finishedAt}`）
@@ -81,8 +81,8 @@
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询
-- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则手动保留原文（旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）；传 `{retranslate:true, includeNoTranslation:true}` 可显式强制把 `no_translation` 条目改为 `needs_retranslate` 并入队（默认 `no_translation` 幂等跳过，返回 `changed:0` 且不产生备份/审计；`keepOriginal` 仍跳过 `no_translation`）
-- `POST /ledger/:taskId/:idx/restore-backup`：找回手动保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`）
+- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则手动保留原文（写 `origin=manual`、`state_reason=manual_keep`；旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）；传 `{retranslate:true, includeNoTranslation:true}` 可显式强制把 `no_translation` 条目改为 `needs_retranslate` 并入队（默认 `no_translation` 幂等跳过，返回 `changed:0` 且不产生备份/审计；`keepOriginal` 仍跳过 `no_translation`）
+- `POST /ledger/:taskId/:idx/restore-backup`：找回手动保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`；恢复译文 `origin=manual`，`node_id` 采用备份记录的真实节点）
 - `POST /ledger/batch-keep-original`：批量手动保留原文（逐条备份旧译文、清候选版本、写审计 `ledger.keep-original`）
 - `GET /audit`：审计日志（最近 100 条）
 - `GET /audit/export`：导出
@@ -93,7 +93,7 @@
 - `POST /glossary/:term`：新增/编辑术语（taskId 缺省为全局，任务级术语不自动提升到全局）；写审计 `glossary.upsert`
 - `DELETE /glossary/:term`：删除术语/异步标记受影响词条；写审计 `glossary.delete`
 - `POST /glossary/batch-delete`：批量删除低频存量 candidate；写审计 `glossary.batch-delete`（target=`batch-delete`）
-- `POST /glossary/:term/retranslate-affected`：同步标记受影响词条（`includeNoTranslation` 时含 `no_translation`，仅显式人工入口使用）；写审计 `glossary.retranslate-affected`
+- `POST /glossary/:term/retranslate-affected`：同步标记受影响词条（`includeNoTranslation` 时含 `no_translation`，`includeManual` 时含人工条目；默认仅自动条目）；写审计 `glossary.retranslate-affected`（meta 含 `includeManual/skippedManual`）
 - `POST /glossary/:term/translate`、`/translate-single`、`/translate-all`、`/translate-pending`：术语翻译/补译/异步补译队列；写审计 `glossary.translate` / `glossary.translate-single` / `glossary.translate-all` / `glossary.translate-pending`（补译任务完成时由 `system` 写审计）
 
 ## WebSocket

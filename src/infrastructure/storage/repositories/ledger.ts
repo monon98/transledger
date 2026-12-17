@@ -277,13 +277,13 @@ export function listLedgerSourcesByTask(db: DatabaseSync, taskId: string): { sou
   return cachedAll<{ source?: unknown }>(db, "SELECT source FROM ledger WHERE task_id=? AND source IS NOT NULL AND TRIM(source) <> ''", taskId);
 }
 
-export interface RetranslateAffectedRow { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; origin?: unknown; state?: unknown }
+export interface RetranslateAffectedRow { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; origin?: unknown; state?: unknown; state_reason?: unknown }
 
 export function listLedgerForRetranslateAffected(db: DatabaseSync, taskId: string): RetranslateAffectedRow[] {
   if (taskId) {
-    return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, origin, state FROM ledger WHERE task_id=?', taskId);
+    return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, origin, state, state_reason FROM ledger WHERE task_id=?', taskId);
   }
-  return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, origin, state FROM ledger');
+  return cachedAll<RetranslateAffectedRow>(db, 'SELECT task_id, idx, source, target, origin, state, state_reason FROM ledger');
 }
 
 export function findLedgerBySourceLike(db: DatabaseSync, like: string, taskId: string): { task_id: unknown; idx: unknown }[] {
@@ -396,8 +396,8 @@ export function resetLedgerToUntranslated(db: DatabaseSync, taskId: string, idx:
   return n;
 }
 
-export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown; target?: unknown; origin?: unknown } | undefined {
-  return cachedGet<{ state?: unknown; target?: unknown; origin?: unknown }>(db, 'SELECT state, target, origin FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
+export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown; state_reason?: unknown } | undefined {
+  return cachedGet<{ state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown; state_reason?: unknown }>(db, 'SELECT state, target, origin, node_id, state_reason FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
 }
 
 export interface FailedLedgerRow { idx: number; source_hash?: unknown; target?: unknown }
@@ -437,15 +437,14 @@ export function updateLedgerNeedsRetranslateReason(db: DatabaseSync, taskId: str
 }
 
 export function keepOriginalLedgerEntry(db: DatabaseSync, taskId: string, idx: number): number {
-  // no_translation 除外（幂等不变更）；origin 为纯溯源、不在此改写
-  // 手动保留原文（reason=manual_keep，与自动判定 keep_original 分源；origin 纯溯源保持不变）
-  const info = cachedPrepare(db, "UPDATE ledger SET target=source, state='kept_original', state_reason='manual_keep', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
+  // no_translation 除外（幂等不变更）；origin 仅做人工标记，手动保留统一落 manual + manual_keep。
+  const info = cachedPrepare(db, "UPDATE ledger SET target=source, origin='manual', state='kept_original', state_reason='manual_keep', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
   return Number(info?.changes ?? 0);
 }
 
-export function applyLedgerTranslation(db: DatabaseSync, taskId: string, idx: number, target: string, origin: string, state: EntryState, stateReason?: string | null): void {
-  cachedPrepare(db, 'UPDATE ledger SET target=?, origin=?, state=?, state_reason=?, error=NULL WHERE task_id=? AND idx=?').run(
-    target, origin, state, stateReason ?? null, taskId, idx
+export function applyLedgerTranslation(db: DatabaseSync, taskId: string, idx: number, target: string, origin: string, state: EntryState, stateReason?: string | null, nodeId?: string | null): void {
+  cachedPrepare(db, 'UPDATE ledger SET target=?, origin=?, node_id=?, state=?, state_reason=?, error=NULL WHERE task_id=? AND idx=?').run(
+    target, origin, nodeId ?? 'manual', state, stateReason ?? null, taskId, idx
   );
 }
 
@@ -453,9 +452,9 @@ export function resetLedgerTargetForRetry(db: DatabaseSync, taskId: string, idx:
   cachedPrepare(db, "UPDATE ledger SET target=NULL, state='untranslated', state_reason=NULL WHERE task_id=? AND idx=?").run(taskId, idx);
 }
 
-export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, idx: number, target: string | null, state: EntryState): void {
-  // 手动选择版本采纳：origin 记 manual（复核页手动角标与术语联动豁免据此识别）
-  cachedPrepare(db, "UPDATE ledger SET target=?, origin='manual', state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=?").run(target, state, taskId, idx);
+export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, idx: number, target: string | null, state: EntryState, nodeId?: string | null): void {
+  // 手动选择版本采纳：origin 记 manual（人工标记），node_id 保留所选版本节点（真实来源）。
+  cachedPrepare(db, "UPDATE ledger SET target=?, origin='manual', node_id=?, state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=?").run(target, nodeId ?? 'manual', state, taskId, idx);
 }
 
 export function deleteLedgerByTask(db: DatabaseSync, taskId: string): void {

@@ -82,4 +82,26 @@ describe('glossary mutation audit', () => {
     expect(db.prepare("SELECT state, state_reason, target FROM ledger WHERE task_id='RT2' AND idx=1").get()).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual', target: 'Patch is here' });
     expect(db.prepare("SELECT status FROM queue WHERE task_id='RT2' AND idx=1").get()).toEqual({ status: 'pending' });
   });
+
+  it('retranslate-affected 默认跳过人工台账条目，显式 includeManual 才重置', async () => {
+    const db = h.storage.db;
+    const postRetranslate = h.handlers.get('POST /glossary/:term/retranslate-affected');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
+    const now = Date.now();
+    ins.run('RT3', 1, 'h1', 'Patch is here', '人工旧译', 'manual', 'translated', null, now);
+    ins.run('RT3', 2, 'h2', 'Patch is here', '人工保留旧译', 'manual', 'kept_original', 'manual_keep', now);
+    ins.run('RT3', 3, 'h3', 'Patch is here', '自动旧译', 'free', 'translated', null, now);
+
+    const skipped = await postRetranslate({ params: { term: 'Patch' }, query: { taskId: 'RT3' }, body: {} }, fakeReply());
+    expect(skipped).toMatchObject({ ok: true, affected: 1, skippedManual: 2 });
+    expect((db.prepare("SELECT state FROM ledger WHERE task_id='RT3' AND idx=1").get() as { state: string }).state).toBe('translated');
+    expect((db.prepare("SELECT state FROM ledger WHERE task_id='RT3' AND idx=2").get() as { state: string }).state).toBe('kept_original');
+    expect((db.prepare("SELECT state FROM ledger WHERE task_id='RT3' AND idx=3").get() as { state: string }).state).toBe('needs_retranslate');
+
+    const forced = await postRetranslate({ params: { term: 'Patch' }, query: { taskId: 'RT3', includeManual: '1' }, body: {} }, fakeReply());
+    expect(forced).toMatchObject({ ok: true, affected: 2 });
+    expect(db.prepare("SELECT state, state_reason FROM ledger WHERE task_id='RT3' AND idx=1").get()).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual' });
+    expect(db.prepare("SELECT state, state_reason FROM ledger WHERE task_id='RT3' AND idx=2").get()).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual' });
+    expect(db.prepare("SELECT status FROM queue WHERE task_id='RT3' AND idx=1").get()).toEqual({ status: 'pending' });
+  });
 });
