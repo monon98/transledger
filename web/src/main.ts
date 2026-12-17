@@ -339,18 +339,52 @@ document.getElementById('proxyImportUrlBtn')!.addEventListener('click', async ()
     showToast('导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
   }
 });
+let proxyRefreshRunning = false;
 document.getElementById('proxyRefreshBtn')!.addEventListener('click', async () => {
+  if (proxyRefreshRunning) return;
+  const btn = document.getElementById('proxyRefreshBtn') as HTMLButtonElement | null;
   const status = document.getElementById('proxyStatus')!;
+  proxyRefreshRunning = true;
+  if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
   status.textContent = '刷新中…';
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  const pollProgress = async () => {
+    try {
+      const p = await api('/proxy');
+      const rp = p?.refreshProgress;
+      if (rp?.active) {
+        status.textContent = `正在刷新全部订阅（${rp.completed ?? 0}/${rp.total ?? 0}）${rp.currentUrl ? '：' + String(rp.currentUrl) : ''}`;
+        if (btn) btn.textContent = `刷新中 ${rp.completed ?? 0}/${rp.total ?? 0}`;
+      }
+    } catch { /* 进度轮询失败不打断正在进行的刷新 */ }
+  };
+  pollTimer = setInterval(() => { void pollProgress(); }, 700);
   try {
+    await pollProgress();
     const r = await api('/proxy/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
     if (r.error) throw new Error(r.error);
-    status.textContent = `刷新：导入 ${r.imported} 个，共 ${r.total} 个`;
-    showToast(`刷新：${r.imported} 个节点`, 'ok');
+    const failures = Array.isArray(r.failures) ? r.failures : [];
+    const removed = Array.isArray(r.removedSubscriptions) ? r.removedSubscriptions : [];
+    let summary = `刷新完成：导入 ${r.imported} 个，共 ${r.total} 个`;
+    if (failures.length) summary += `；${failures.length} 个订阅刷新失败`;
+    if (removed.length) summary += `；已自动移除 ${removed.length} 个订阅`;
     await loadProxy();
+    status.textContent = summary;
+    if (failures.length) {
+      const detail = failures.slice(0, 3).map((f: { url?: unknown; error?: unknown; removed?: unknown }) => `${String(f.url ?? '')}${f.removed ? '（已移除）' : ''}：${String(f.error ?? '')}`).join('；');
+      showToast(`刷新完成，但有 ${failures.length} 个订阅失败：${detail}`, 'error');
+    } else {
+      showToast(`刷新：${r.imported} 个节点${removed.length ? `，自动移除 ${removed.length} 个订阅` : ''}`, 'ok');
+    }
   } catch (e) {
-    status.textContent = '刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e));
-    showToast('刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
+    const msg = '刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e));
+    await loadProxy();
+    status.textContent = msg;
+    showToast(msg, 'error');
+  } finally {
+    if (pollTimer) clearInterval(pollTimer);
+    proxyRefreshRunning = false;
+    if (btn) { btn.disabled = false; btn.textContent = '刷新全部订阅'; }
   }
 });
 const _autoRefreshSave = document.getElementById('proxyAutoRefreshSaveBtn')!;

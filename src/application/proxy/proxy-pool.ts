@@ -45,6 +45,22 @@ export interface ProxyThresholds {
   subscriptionFailRemove: number;
 }
 
+export interface ProxyRefreshProgress {
+  active: boolean;
+  total: number;
+  completed: number;
+  currentUrl: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export interface ProxySubscriptionRefreshResult {
+  url: string;
+  error: string | null;
+  failCount: number;
+  removed: boolean;
+}
+
 export interface ProxyPool {
   enabled: boolean;
   maxParallel: number;
@@ -57,6 +73,8 @@ export interface ProxyPool {
   endpoints: ProxyEndpoint[];
   subscriptions: ProxySubscription[];
   refreshInProgress: boolean;
+  readonly refreshProgress: ProxyRefreshProgress;
+  subscriptionRefreshResult(url: string): ProxySubscriptionRefreshResult | undefined;
   removedSubscriptions: string[];
   removedEndpoints: string[];
   importFromClashYaml(yamlText: string, upstreamSubscription?: string | null): number;
@@ -103,6 +121,8 @@ export function createProxyPool(
   let pingIntervalMs = options?.pingIntervalMs ?? 600000;
   let maxProxyRetries = options?.maxProxyRetries ?? 3;
   let refreshInProgress = false;
+  let refreshProgress: ProxyRefreshProgress = { active: false, total: 0, completed: 0, currentUrl: null, startedAt: 0, finishedAt: null };
+  const subscriptionRefreshResults = new Map<string, ProxySubscriptionRefreshResult>();
   const removedSubscriptions: string[] = [];
   const removedEndpoints: string[] = [];
 
@@ -155,6 +175,7 @@ export function createProxyPool(
     let added = 0;
     for (const p of proxies) {
       if (!p?.server || !p?.port) continue;
+      if (p.type && p.type !== 'http' && p.type !== 'socks5') continue;
       const proto = p.type === 'socks5' ? 'socks5' : 'http';
       const host = String(p.server);
       const port = Number(p.port);
@@ -357,13 +378,16 @@ export function createProxyPool(
       } else {
         addSubscriptionFn(realUrl);
       }
+      subscriptionRefreshResults.delete(url);
+      subscriptionRefreshResults.delete(realUrl);
       // count endpoints
       return imported;
     } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
       if (sub) {
         sub.failCount++;
         sub.lastRefreshAt = Date.now();
-        sub.lastError = e instanceof Error ? e.message : String(e);
+        sub.lastError = error;
         sub.status = sub.failCount >= thresholds.subscriptionFailRemove ? 'failing' : 'failing';
         if (sub.failCount >= thresholds.subscriptionFailRemove) {
           // auto remove
@@ -373,6 +397,14 @@ export function createProxyPool(
           removedSubscriptions.push(realUrl);
         }
       }
+      const result: ProxySubscriptionRefreshResult = {
+        url: realUrl,
+        error,
+        failCount: sub?.failCount ?? 0,
+        removed: sub ? sub.status === 'removed' : false,
+      };
+      subscriptionRefreshResults.set(url, result);
+      subscriptionRefreshResults.set(realUrl, result);
       return 0;
     }
   };
@@ -382,13 +414,24 @@ export function createProxyPool(
     refreshInProgress = true;
     let total = 0;
     removedSubscriptions.length = 0;
+    const urls = subscriptions.map(s => s.url);
+    refreshProgress = {
+      active: true,
+      total: urls.length,
+      completed: 0,
+      currentUrl: urls[0] ?? null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    };
     try {
-      const urls = subscriptions.map(s => s.url);
       for (const url of urls) {
+        refreshProgress.currentUrl = url;
         total += await refreshSubscriptionFn(url);
+        refreshProgress.completed++;
       }
       await healthCheckFn();
     } finally {
+      refreshProgress = { ...refreshProgress, active: false, currentUrl: null, finishedAt: Date.now() };
       refreshInProgress = false;
     }
     sortEps();
@@ -423,6 +466,11 @@ export function createProxyPool(
     set subscriptions(_v: unknown) { /* no-op */ },
     get refreshInProgress() { return refreshInProgress; },
     set refreshInProgress(v: boolean) { refreshInProgress = v; },
+    get refreshProgress(): ProxyRefreshProgress { return { ...refreshProgress }; },
+    subscriptionRefreshResult(url: string): ProxySubscriptionRefreshResult | undefined {
+      const r = subscriptionRefreshResults.get(url);
+      return r ? { ...r } : undefined;
+    },
     removedSubscriptions,
     removedEndpoints,
     importFromClashYaml(yamlText: string, upstreamSubscription: string | null = null): number {

@@ -92,7 +92,9 @@ type BingConfigParams = z.infer<typeof BingConfigParamsSchema>;
 export const ClashProxySchema = z.object({
   server: z.string(),
   port: z.number().or(z.string().transform(Number)),
-  type: z.enum(['http', 'socks5']).optional(),
+  // 订阅里常混有 vless/vmess/trojan/ss/hysteria2 等协议；保留原始字符串，
+  // 由导入器只接收 http/socks5，避免单个不支持条目导致整份订阅解析失败。
+  type: z.string().optional(),
   name: z.string().optional(),
   username: z.string().optional(),
   password: z.string().optional(),

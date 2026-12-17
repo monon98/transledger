@@ -8,7 +8,7 @@ import { appendLedger, getLedger } from '../../../src/infrastructure/storage/led
 import { enqueue, claimNext, deleteQueueEntry } from '../../../src/infrastructure/storage/queue.js';
 import { saveCheckpoint, loadCheckpoint } from '../../../src/infrastructure/storage/checkpoint.js';
 import { listTasks, getTask, TASK_COLUMNS } from '../../../src/infrastructure/storage/repositories/tasks.js';
-import { listNodes } from '../../../src/infrastructure/storage/repositories/nodes.js';
+import { listEnabledNodeIds, listNodes } from '../../../src/infrastructure/storage/repositories/nodes.js';
 
 describe('storage', () => {
   it('ledger append + get', () => {
@@ -93,6 +93,16 @@ describe('storage', () => {
     expect(byId['google-free']?.enabled).toBe(1);
     expect(byId['bing']?.priority).toBeGreaterThan(byId['google-internal']?.priority);
     expect(byId['google-internal']?.priority).toBeGreaterThan(byId['google-free']?.priority);
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('enabled node ids are ordered by priority descending', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-'));
+    const dbPath = join(dir, 't.sqlite');
+    const s = createStorage(dbPath);
+    const ids = listEnabledNodeIds(s.db);
+    expect(ids).toEqual(['bing', 'google-internal', 'google-free']);
     s.close();
     rmSync(dir, { recursive: true, force: true });
   });

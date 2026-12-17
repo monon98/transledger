@@ -1,4 +1,4 @@
-﻿# 32 · 代理池
+# 32 · 代理池
 
 > 本文是代理池域的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§6 详细）按代码事实逐层展开。
 > 旧文档中与代理池有关的段落已被本文取代，判据与默认值以本文与代码为准（多处旧默认值已过期，见 §3、§5）。
@@ -81,14 +81,14 @@ flowchart TD
 | `POST /proxy/import-url` `{url}` | 路由层 `fetchSubscription` 拉取（30s 超时）→ `addSubscription(url)` → 解析 YAML 导入；失败返回 `{error}` |
 | `POST /proxy/import` `{yaml, subscriptionUrl?}` | 本地 YAML 文本导入；带 `subscriptionUrl` 时先登记订阅，端点上游指向其 id |
 
-导入解析（`importYaml`）：按 `(host, port, protocol)` 去重——已存在端点**保留全部状态**（healthy/latency/pingFailCount/priority/active 等不重置），仅当其 `upstreamSubscription` 为空时回填本次上游；新端点初始 `healthy=true, latency=-1, priority=100, active=false, pingFailCount=0`（即导入即进全池、不自动进备选，备选由 §3 健康检查补齐）。无 `server`/`port` 的条目跳过；不需要 Clash 客户端，程序直接解析订阅返回的 YAML 并直连代理服务器。
+导入解析（`importYaml`）：按 `(host, port, protocol)` 去重——已存在端点**保留全部状态**（healthy/latency/pingFailCount/priority/active 等不重置），仅当其 `upstreamSubscription` 为空时回填本次上游；新端点初始 `healthy=true, latency=-1, priority=100, active=false, pingFailCount=0`（即导入即进全池、不自动进备选，备选由 §3 健康检查补齐）。无 `server`/`port` 的条目及不支持的协议（`type` 非 `http`/`socks5`，如 vless/vmess/trojan/ss/hysteria2）逐条跳过而不使整份订阅失败；不需要 Clash 客户端，程序直接解析订阅返回的 YAML 并直连代理服务器。
 
 ### 2.2 刷新语义（双查找）
 
 - 单订阅：前端传 `{id, url}`（`web/src/pages/proxy.ts` 刷新按钮带 `data-id`/`data-url`）；后端取 `url` 字段调 `refreshSubscription(url)`，池内先按 url 查找、找不到再按 id 查找（`findSub ?? findSubById`），以查到的订阅真实 URL 拉取（前端传 id 也能命中）。查不到订阅时按传入值直接拉取并登记为新订阅。
-- 成功：导入端点（去重保留状态同 §2.1），订阅 `failCount=0、lastError=null、status='active'`、`lastRefreshAt` 更新。
-- 失败：`failCount++`、`lastError` 记真实错误、`status='failing'`、`lastRefreshAt` 更新；`refresh-subscription` 成功后若订阅仍带 `lastError`，接口返回 `{error: lastError}` 给前端提示（如「HTTP 404」）。
-- 全部刷新：`POST /proxy/refresh` 无 `url` 时 `refreshAll` 逐个刷新并在末尾跑一次健康检查；`refreshInProgress` 守卫防重叠（重叠直接返回 0）。刷新后统一 `saveProxy()` 并对自动移除的订阅写审计（`subscription_auto_removed`）与日志。
+- 成功：导入端点（去重保留状态同 §2.1），订阅 `failCount=0、lastError=null、status='active'`、`lastRefreshAt` 更新，并清除该 URL 的最近刷新失败记录。
+- 失败：`failCount++`、`lastError` 记真实错误、`status='failing'`、`lastRefreshAt` 更新；`refresh-subscription` 无论是否达阈值都返回失败（`{error, lastError, failCount, removed, removedSubscriptions}`，失败也已 `saveProxy()` 落盘）。达 `subscriptionFailRemove` 自动移除时 `removed:true`，`error` 为「已达失败阈值自动移除订阅：<真实错误>」，前端提示失败原因并重载列表，不再提示成功；单订阅刷新触发的自动移除同样写审计 `subscription_auto_removed` 与日志。
+- 全部刷新：`POST /proxy/refresh` 无 `url` 时 `refreshAll` 逐个刷新并在末尾跑一次健康检查；`refreshInProgress` 守卫防重叠（重叠请求返回 `{error,busy:true,refreshProgress}`）。`refreshProgress` 记录 `{active,total,completed,currentUrl,startedAt,finishedAt}` 并经 `GET /proxy` 暴露，前端刷新全部按钮防重入、禁用并轮询展示进度；返回 `failures:[{url,error,failCount,removed}]`，部分或全部订阅失败时前端错误 toast 展示失败 URL/原因/自动移除数。刷新后统一 `saveProxy()` 并对自动移除的订阅写审计与日志。
 
 ### 2.3 删除与自动移除
 
@@ -164,7 +164,7 @@ flowchart TD
 页面 `web/src/pages/proxy.ts`（`loadProxy` 渲染，模板骨架在 web 壳文件），数据来自 `GET /proxy`（`enabled/maxParallel/maxActive/refreshIntervalMs/autoRefresh/pingIntervalMs/thresholds/endpoints/subscriptions/subscriptionUrls`，端点已按 §3.3 排序、订阅已派生计数）。
 
 - **状态汇总**：一行状态文本「全池 N · 备选(激活) M（· 已启用）· 订阅 S」；代理启用开关（`proxyToggle`）独立常驻可操作。
-- **订阅表**（分页）：URL、端点计数、激活计数（前端派生）、失败次数、上次刷新时间、状态；行操作「刷新」（发 `{id, url}` 到 `refresh-subscription`，失败 toast 显示后端真实错误）、「删除」（确认文案明示「代理将保留，仅置为无上游」，发 `remove-subscription` 并提示受影响端点数）。
+- **订阅表**（分页）：URL、端点计数、激活计数（前端派生）、失败次数、上次刷新时间、状态；行操作「刷新」（发 `{id, url}` 到 `refresh-subscription`，请求中禁用并显示「刷新中…」，失败 toast 显示后端真实错误含自动移除原因，无论成功失败均重载列表）、「删除」（确认文案明示「代理将保留，仅置为无上游」，发 `remove-subscription` 并提示受影响端点数）。「刷新全部订阅」按钮请求中禁用并显示进度 `completed/total`，完成后按 `failures`/`removedSubscriptions` 汇总提示。
 - **备选池表**（`active=true` 过滤）与**全池表**（全部端点）两张同构表（各自分页）：列 ID、host、port、协议、状态（`epStatus` 文案 + ✓/✗）、延迟（-1 显示 `-`）、优先级、Ping 失败次数、上游订阅；操作「激活/停用」（`set-active`，备选满时后端返回错误并 toast）、「删除」（`delete-endpoint`）。
 - **编辑保存模型**：设置区默认只读，点击编辑进入编辑态（`state.proxyEditing` 控制 `proxyMaxActive/proxyMaxProxyRetries/proxyPingIntervalMs` 与四阈值输入框禁用与否），「保存」统一提交 `POST /proxy/settings`（写入待应用快照，见 §5——页面保存成功不代表池已切换，下次 run 才生效）；取消恢复原值。例外：`proxyToggle`、`proxyAutoRefresh`、刷新间隔（分钟）三个控件独立常驻、单独保存（自动刷新有单独保存路径），不随编辑态禁用。
 

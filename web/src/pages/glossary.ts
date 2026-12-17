@@ -252,9 +252,20 @@ export async function loadGlossary(ctx: AppContext) {
           showToast('无可用翻译节点', 'error');
           return;
         }
+        const attempted = Array.isArray(first.attempted) ? first.attempted.map(String) : [];
+        const nodeErrors = Array.isArray(first.errors) ? first.errors.map(String) : [];
+        const sampled = Number(first.sampled ?? cands.reduce((n: number, c: Record<string, unknown>) => n + Number(c.votes ?? 1), 0));
+        const failureText = nodeErrors.length
+          ? '；失败节点：' + nodeErrors.slice(0, 4).map((s: string) => s.length > 140 ? s.slice(0, 140) + '…' : s).join(' | ')
+          : '';
+        const candidateSummary = cands.length === 1
+          ? (nodeErrors.length
+            ? `仅 ${sampled} 个节点返回有效译文（尝试 ${attempted.length || '?'} 个）${failureText}`
+            : `${sampled} 个节点译文一致（无失败节点）`)
+          : `${sampled} 个有效节点，${cands.length} 个候选${failureText}`;
         const list = cands.map((c: Record<string, unknown>, i: number) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated + (c.votes != null ? '（' + c.votes + ' 票）' : '')).join('\n');
         progress.setPhase('等待选择翻译节点');
-        const pick = prompt('选择翻译节点（输入序号）：\n' + list, '1');
+        const pick = prompt('选择翻译节点（输入序号）：\n' + candidateSummary + '\n' + list, '1');
         if (pick === null) {
           progress.finish('已取消术语「' + term + '」翻译');
           return;
@@ -272,7 +283,8 @@ export async function loadGlossary(ctx: AppContext) {
         if (res && res.ok) {
           const usedNode = String(res.resolvedNodeId || chosen.nodeId);
           progress.finish('术语「' + term + '」翻译完成（' + usedNode + '）');
-          showToast('术语已翻译（' + usedNode + (res.fallback ? '，原节点不可用已回退' : '') + '）：' + (res.translated || chosen.translated || ''), 'ok');
+          const diagnostic = cands.length === 1 && nodeErrors.length ? `（${sampled} 个节点成功；${nodeErrors.slice(0, 2).join('；')}）` : '';
+          showToast('术语已翻译（' + usedNode + (res.fallback ? '，原节点不可用已回退' : '') + '）：' + (res.translated || chosen.translated || '') + diagnostic, nodeErrors.length ? 'error' : 'ok');
         } else {
           const busy = !!res?.busy;
           progress.finish('术语「' + term + '」' + (busy ? '正在其他位置翻译中' : '翻译失败'));

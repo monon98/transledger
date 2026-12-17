@@ -151,6 +151,30 @@ describe('术语批量补译队列、空 fixed 自动补译与多节点优选', 
       h.cleanup();
     }
   });
+
+  it('translate-single 返回尝试节点与失败明细，单候选时能区分节点失败与一致共识', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const adapters = buildFakeAdapters((node, term) => {
+        if (term === 'Partial') {
+          if (node === 'bing') return { ok: true, text: '部分' };
+          return { ok: false, error: 'HTTP 429' };
+        }
+        return { ok: true, text: '译-' + term };
+      });
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const res = await handlers.get('POST /glossary/:term/translate-single')!({ params: { term: 'Partial' }, body: {} }, fakeReply());
+      expect(res.ok).toBe(true);
+      expect(res.candidates).toEqual([{ nodeId: 'bing', translated: '部分', votes: 1 }]);
+      expect(res.sampled).toBe(1);
+      expect(res.attempted).toHaveLength(3);
+      expect(res.attempted).toContain('bing');
+      expect(res.errors).toHaveLength(2);
+      expect(res.errors.join(' | ')).toContain('HTTP 429');
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe('术语待补译筛选与冲突检测路由', () => {

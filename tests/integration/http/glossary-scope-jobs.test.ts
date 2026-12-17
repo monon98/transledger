@@ -156,6 +156,38 @@ describe('术语翻译作用域收口、超时重试与补译任务持久化', (
     }
   });
 
+  it('节点失败时默认最多尝试 5 次（含首次）', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const calls: Record<string, number> = {};
+      const adapters = new Map<string, TranslationNode>();
+      for (const id of ['google-free', 'bing', 'google-internal']) {
+        adapters.set(id, makeAdapter(id, async (req) => {
+          const key = `${req.text}:${id}`;
+          calls[key] = (calls[key] ?? 0) + 1;
+          if (id === 'google-free') {
+            return calls[key]! >= 5
+              ? { ok: true, text: '第五次译' }
+              : { ok: false, error: 'flaky' };
+          }
+          return { ok: false, error: 'down' };
+        }));
+      }
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const postTerm = handlers.get('POST /glossary/:term')!;
+      const res = await postTerm(
+        { params: { term: 'FiveAttemptTerm' }, body: { kind: 'fixed', target: null, source: 'manual', confirmLowFrequency: true } },
+        fakeReply(),
+      );
+      expect(res).toMatchObject({ ok: true, translated: '第五次译', autoTranslated: true });
+      expect(calls['FiveAttemptTerm:google-free']).toBe(5);
+      expect(calls['FiveAttemptTerm:bing']).toBe(5);
+      expect(calls['FiveAttemptTerm:google-internal']).toBe(5);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('补译任务持久化、重启中断标记与取消', async () => {
     const h = createFakeTaskImportHarness();
     try {

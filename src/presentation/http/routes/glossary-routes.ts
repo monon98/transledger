@@ -42,7 +42,7 @@ export interface GlossaryRouteDeps {
   buildAdapters?: () => Map<string, TranslationNode>;
   /** 单节点术语翻译超时（毫秒），默认 15000；测试可注入短超时。 */
   termTranslateTimeoutMs?: number;
-  /** 单节点术语翻译最大尝试次数（含首次），默认 2，仅对失败/超时重试。 */
+  /** 单节点术语翻译最大尝试次数（含首次），默认 5，上限 5，仅对失败/超时重试。 */
   termTranslateMaxAttempts?: number;
 }
 
@@ -76,7 +76,10 @@ const TERM_CONSENSUS_SAMPLE = 3;
 export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop, buildAdapters: buildAdaptersOverride, termTranslateTimeoutMs, termTranslateMaxAttempts }: GlossaryRouteDeps): void {
   const getAdapterMap = (): Map<string, TranslationNode> => (buildAdaptersOverride ? buildAdaptersOverride() : buildNodeAdapterMap());
   const TERM_TRANSLATE_TIMEOUT_MS = Math.max(1, Math.floor(termTranslateTimeoutMs ?? 15000));
-  const TERM_TRANSLATE_MAX_ATTEMPTS = Math.max(1, Math.min(3, Math.floor(termTranslateMaxAttempts ?? 2)));
+  const attemptsInput = Number(termTranslateMaxAttempts ?? 5);
+  const TERM_TRANSLATE_MAX_ATTEMPTS = Number.isFinite(attemptsInput)
+    ? Math.max(1, Math.min(5, Math.floor(attemptsInput)))
+    : 5;
   const auditGlossary = (action: string, term: string, taskId: string, meta: Record<string, unknown>, actor = 'user', result = 'ok'): void => {
     try {
       insertAudit(storage.db, {
@@ -167,7 +170,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
    * 最高票获胜；平票按节点顺序取最先出现者。仅保留通过 validTermTranslation 的结果。
    */
   const translateTermConsensus = async (term: string, adapterMap?: Map<string, TranslationNode>, nodeIds?: string[]): Promise<
-    | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[]; errors: string[] }
+    | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[]; attempted: string[]; errors: string[] }
     | { ok: false; error: string }
   > => {
     const map = adapterMap ?? getAdapterMap();
@@ -188,7 +191,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     if (consensus.sampled > 1 && !consensus.unanimous) {
       log.info({ term, candidates: consensus.candidates, sampled: consensus.sampled }, 'term translation disagreement; picked highest votes by node order');
     }
-    return { ok: true, ...consensus, errors };
+    if (errors.length) log.warn({ term, attempted: ids, sampled: consensus.sampled, errors }, 'term translation partial failure');
+    return { ok: true, ...consensus, attempted: ids, errors };
   };
 
   /** 服务端术语自动补译：并行采样最多 3 个已启用节点并取最高票译文。 */
@@ -371,7 +375,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         // 未指定节点：并行采样最多 3 个已启用节点，返回带票数的候选与推荐译文（不落库）
         const res = await translateTermConsensus(term);
         if (!res.ok) return { ok: false, error: res.error };
-        return { ok: true, needsSelection: true, candidates: res.candidates, recommended: res.translated, votes: res.votes, sampled: res.sampled, unanimous: res.unanimous, tie: res.sampled > 1 && !res.unanimous };
+        return { ok: true, needsSelection: true, candidates: res.candidates, recommended: res.translated, votes: res.votes, sampled: res.sampled, unanimous: res.unanimous, tie: res.sampled > 1 && !res.unanimous, attempted: res.attempted, errors: res.errors };
       }
       const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
       if (!adapter) return { ok: false, error: 'no adapter' };

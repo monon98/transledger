@@ -260,6 +260,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     endpoints: sortEndpoints(),
     subscriptions: sortSubs(proxyPool.subscriptions),
     subscriptionUrls: proxyPool.subscriptionUrls,
+    refreshProgress: proxyPool.refreshProgress,
   }));
   app.post('/proxy/enabled', { schema: { body: { type: 'object', required: ['enabled'], properties: { enabled: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as { enabled?: unknown } | null;
@@ -338,13 +339,15 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     const url = typeof body?.url === 'string' ? body.url : null;
     try {
       let imported = 0;
+      const targetUrls = url ? [url] : proxyPool.subscriptions.map((s) => s.url);
+      if (!url && targetUrls.length === 0) return { error: 'no subscription url saved' };
+      if (!url && proxyPool.refreshInProgress) return { error: '订阅刷新正在进行中', busy: true, refreshProgress: proxyPool.refreshProgress };
       const beforeUrls = new Set(proxyPool.subscriptionUrls);
       // capture subscription metadata before refresh/auto-remove (F5)
       const beforeMeta = new Map(proxyPool.subscriptions.map((s) => [s.url, { failCount: s.failCount, lastError: s.lastError, lastRefreshAt: s.lastRefreshAt, status: s.status }]));
       if (url) {
         imported = await proxyPool.refreshSubscription(url);
       } else {
-        if (proxyPool.subscriptions.length === 0) return { error: 'no subscription url saved' };
         imported = await proxyPool.refreshAll();
       }
       const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
@@ -358,9 +361,14 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
       const updated = url
         ? Math.max(0, proxyPool.endpoints.filter((e) => e.upstreamSubscription === __sid).length - imported)
         : Math.max(0, proxyPool.endpoints.filter((e) => e.upstreamSubscription !== null).length - imported);
+      const failures: Array<{ url: string; error: string; failCount: number; removed: boolean }> = [];
+      for (const u of targetUrls) {
+        const rec = proxyPool.subscriptionRefreshResult(u);
+        if (rec?.error) failures.push({ url: rec.url, error: rec.error, failCount: rec.failCount, removed: rec.removed });
+      }
       saveProxy();
       proxyLog(`refreshed ${url ?? 'all'}: imported ${imported} (total ${proxyPool.endpoints.length})`);
-      return { imported, updated, removedSubscriptions: removed, total: proxyPool.endpoints.length };
+      return { imported, updated, removedSubscriptions: removed, failures, total: proxyPool.endpoints.length };
     } catch (e) {
       const em = e instanceof Error ? e.message : String(e);
       proxyLog(`refresh failed: ${em}`);
@@ -373,14 +381,32 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     if (!url) return { error: 'url required' };
     try {
       const beforeUrls = new Set(proxyPool.subscriptionUrls);
+      const beforeMeta = new Map(proxyPool.subscriptions.map((s) => [s.url, { failCount: s.failCount, lastError: s.lastError, lastRefreshAt: s.lastRefreshAt, status: s.status }]));
       const beforeSub = proxyPool.subscriptions.find((s) => s.url === url || s.id === url);
       const n = await proxyPool.refreshSubscription(url);
       const afterSub = proxyPool.subscriptions.find((s) => s.url === url || s.id === url);
-      if (afterSub?.lastError) return { error: afterSub.lastError };
-      if (!beforeSub && !afterSub) return { error: 'subscription not found or refresh failed' };
       const removed = [...beforeUrls].filter(u => !proxyPool.subscriptionUrls.includes(u));
+      const rec = proxyPool.subscriptionRefreshResult(url);
+      const removedNow = removed.length > 0 || !!rec?.removed;
       saveProxy();
-      return { url, imported: n, removed: removed.length > 0, removedSubscriptions: removed, total: proxyPool.endpoints.length };
+      for (const u of removed) {
+        proxyLog(`subscription auto-removed (refresh failures): ${u}`);
+        const meta = beforeMeta.get(u) ?? { failCount: null, lastError: null, lastRefreshAt: null, status: null };
+        try { insertAudit(storage.db, { id: `sub-auto-${Date.now()}-${Math.random().toString(36).slice(2)}`, taskId: null, actor: 'system', action: 'subscription_auto_removed', target: u, result: 'removed', ts: Date.now(), meta: JSON.stringify({ failCount: meta.failCount ?? null, lastError: meta.lastError ?? null, lastRefreshAt: meta.lastRefreshAt ?? null, status: meta.status ?? null }) }); } catch (e) { logSwallowed('proxy-routes.ts', e); }
+      }
+      if (rec?.error) {
+        return {
+          error: removedNow ? `已达失败阈值自动移除订阅：${rec.error}` : rec.error,
+          lastError: rec.error,
+          removed: removedNow,
+          removedSubscriptions: removed,
+          failCount: rec.failCount,
+          imported: n,
+          total: proxyPool.endpoints.length,
+        };
+      }
+      if (!beforeSub && !afterSub) return { error: 'subscription not found or refresh failed' };
+      return { url, imported: n, removed: removedNow, removedSubscriptions: removed, failures: [], total: proxyPool.endpoints.length };
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
     }

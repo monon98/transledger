@@ -14,6 +14,30 @@ describe('proxy pool (WP2.7)', () => {
     expect(pool.endpoints[1].protocol).toBe('socks5');
   });
 
+  it('imports supported proxies while skipping unsupported clash protocols', () => {
+    const pool = createProxyPool(true);
+    const mixed = `proxies:
+  - name: ok-http
+    type: http
+    server: 1.2.3.4
+    port: 8080
+  - name: ok-socks
+    type: socks5
+    server: 5.6.7.8
+    port: 1080
+  - name: vmess-node
+    type: vmess
+    server: 9.9.9.9
+    port: 443
+  - name: hy2-node
+    type: hysteria2
+    server: 8.8.8.8
+    port: 443
+`;
+    expect(pool.importFromClashYaml(mixed)).toBe(2);
+    expect(pool.endpoints.map(e => e.protocol).sort()).toEqual(['http', 'socks5']);
+  });
+
   it('pick rotates', () => {
     const pool = createProxyPool(true);
     pool.importFromClashYaml(YAML);
@@ -185,6 +209,7 @@ describe('proxy pool (WP2.7)', () => {
     expect(sub.failCount).toBe(0);
     expect(sub.lastError).toBeNull();
     expect(sub.status).toBe('active');
+    expect(pool.subscriptionRefreshResult(url)).toBeUndefined();
   });
 
   it('refreshSubscription failure increments and auto-removes at threshold', async () => {
@@ -197,6 +222,29 @@ describe('proxy pool (WP2.7)', () => {
     vi.unstubAllGlobals();
     expect(pool.subscriptions.find(s => s.url === url)).toBeUndefined();
     expect(pool.removedSubscriptions).toContain(url);
+    expect(pool.subscriptionRefreshResult(url)).toMatchObject({ url, error: 'HTTP 404', failCount: 2, removed: true });
+  });
+
+  it('refreshAll exposes progress while running and clears it on finish', async () => {
+    const pool = createProxyPool(true);
+    const url = 'http://example.com/sub.yaml';
+    pool.addSubscription(url);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+      if (String(input).endsWith('.yaml')) {
+        await gate;
+        return { ok: true, text: async () => YAML };
+      }
+      return { ok: true };
+    }));
+    const running = pool.refreshAll();
+    expect(pool.refreshProgress).toMatchObject({ active: true, total: 1, completed: 0, currentUrl: url, finishedAt: null });
+    release();
+    await running;
+    vi.unstubAllGlobals();
+    expect(pool.refreshProgress).toMatchObject({ active: false, total: 1, completed: 1, currentUrl: null });
+    expect(pool.refreshProgress.finishedAt).toBeGreaterThan(0);
   });
 
   it('refreshAll dedups and preserves state', async () => {

@@ -28,7 +28,7 @@ export function listNodes(db: DatabaseSync): NodeRow[] {
 }
 
 export function listEnabledNodeIds(db: DatabaseSync): string[] {
-  return (cachedAll<{ id: unknown }>(db, 'SELECT id FROM nodes WHERE enabled=1')).map((x) => String(x.id));
+  return (cachedAll<{ id: unknown }>(db, 'SELECT id FROM nodes WHERE enabled=1 ORDER BY priority DESC, id ASC')).map((x) => String(x.id));
 }
 
 export interface NodeSchedulerRow {

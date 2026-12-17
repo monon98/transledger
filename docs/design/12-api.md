@@ -37,7 +37,7 @@
 - `POST /glossary/:term`：更新术语
 - `DELETE /glossary/:term`：删除术语（无 body 或可选 JSON body；`taskId`/`retranslateAffected` 支持 query 与 body）
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）
-- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时多节点共识返回带票候选；指定节点时只写 fixed；同作用域+术语在途并发返回 `{ok:false,busy:true}`）
+- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时按节点优先级取前 3 个已启用节点共识，返回带票候选及 `attempted/errors/sampled/unanimous` 供前端区分一致共识与部分节点失败；指定节点时只写 fixed，单节点失败默认最多尝试 5 次且仍只调用该节点；同作用域+术语在途并发返回 `{ok:false,busy:true}`）
 - `POST /glossary/translate-all`：异步一键翻译当前作用域全部 fixed 术语（多节点共识，只写 fixed；返回 `jobId/total/job`，同作用域运行中复用）
 - `POST /glossary/translate-pending`：异步批量补译空 fixed 术语（同作用域运行中复用任务）
 - `GET /glossary/translate-jobs/:jobId`：查询一键翻译 / 批量补译任务进度与结果
@@ -46,15 +46,15 @@
 - `POST /glossary/:term/retranslate-affected`：重译受影响词条（query/body `taskId` 限定范围；默认跳过 `no_translation`，显式 `includeNoTranslation=1/true` 时一并强制重置）
 
 ## 代理池
-- `GET /proxy`：状态与端点（含 thresholds、subscriptions 元数据、subscriptionUrls 兼容字段）
+- `GET /proxy`：状态与端点（含 thresholds、subscriptions 元数据、subscriptionUrls 兼容字段、`refreshProgress`：`{active,total,completed,currentUrl,startedAt,finishedAt}`）
 - `POST /proxy/enabled` {enabled}
 - `POST /proxy/max-parallel` {maxParallel}
 - `POST /proxy/max-active` {maxActive}
 - `POST /proxy/import` {yaml, subscriptionUrl?}
 - `POST /proxy/import-url` {url} → `{imported, updated, total, subscription}`
 - `POST /proxy/remove-subscription` {url} → `{removedSubscription, affectedEndpoints, subscriptions}`（默认不删端点）
-- `POST /proxy/refresh`：`{url?}` 刷新全部或单个 → `{imported, updated, removedSubscriptions, total}`
-- `POST /proxy/refresh-subscription` {url} → 单订阅刷新结果
+- `POST /proxy/refresh`：`{url?}` 刷新全部或单个 → `{imported, updated, removedSubscriptions, failures:[{url,error,failCount,removed}], total}`；刷新全部进行中再次请求返回 `{error,busy:true,refreshProgress}`
+- `POST /proxy/refresh-subscription` {url} → 成功 `{url, imported, removed:false, removedSubscriptions:[], failures:[], total}`；失败必返 `error/lastError/failCount`，达失败阈值自动移除时 `removed:true` 且 `error` 明示自动移除原因，不再返回成功
 - `POST /proxy/settings` {refreshIntervalMs?, pingIntervalMs?, maxProxyRetries?, thresholds?, maxParallel?, maxActive?} → `{ok, settings}`
 - `GET /proxy/settings` → 当前设置
 - `POST /proxy/health`：健康检查（ping 降级/补齐/兜底） → `{endpoints}`

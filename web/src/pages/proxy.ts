@@ -43,12 +43,19 @@ export async function loadProxy(ctx: AppContext) {
   pager('subsPager', subs.length, subPg, (pp: number) => { state.pageState.subs = pp; ctx.loadProxy(); });
   subsBody.querySelectorAll('.sub-refresh').forEach((b) => b.addEventListener('click', async () => {
     const key = b.dataset.id || b.dataset.url;
+    const oldText = b.textContent;
+    b.disabled = true;
+    b.textContent = '刷新中…';
     try {
       const r = await api('/proxy/refresh-subscription', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id, url: b.dataset.url }) });
       if (r.error) throw new Error(r.error);
       showToast('订阅已刷新', 'ok');
+    } catch (e) {
+      showToast('刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
+    } finally {
+      if (b.isConnected) { b.disabled = false; b.textContent = oldText; }
       await ctx.loadProxy();
-    } catch (e) { showToast('刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error'); }
+    }
   }));
   subsBody.querySelectorAll('.sub-del').forEach((b) => b.addEventListener('click', async () => {
     const key = b.dataset.id || b.dataset.url;
@@ -128,5 +135,8 @@ export async function loadProxy(ctx: AppContext) {
   const toggleEl = document.getElementById('proxyToggle')!;
   if (toggleEl) toggleEl.disabled = false;
   const candCount = endpoints.filter((e: Record<string, unknown>) => e.active).length;
-  document.getElementById('proxyStatus')!.textContent = `全池 ${endpoints.length} · 备选(激活) ${candCount}` + (p.enabled ? ' · 已启用' : '') + ` · 订阅 ${subs.length}`;
+  let proxyStatusText = `全池 ${endpoints.length} · 备选(激活) ${candCount}` + (p.enabled ? ' · 已启用' : '') + ` · 订阅 ${subs.length}`;
+  const rp = p.refreshProgress;
+  if (rp?.active) proxyStatusText += ` · 刷新全部中 ${rp.completed ?? 0}/${rp.total ?? 0}`;
+  document.getElementById('proxyStatus')!.textContent = proxyStatusText;
 }

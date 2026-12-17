@@ -101,17 +101,36 @@ function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxP
 
 // 每个 IP 的占用状态
 const busy = new Set<string>();
+// 自动代理请求的轮转游标：每次选取后递增，重试/连续请求优先换下一个空闲健康端点。
+let rrCursor = 0;
+
+/**
+ * 从健康且空闲的端点中按 id 排序后轮转选取。
+ * 纯函数便于单测；busy.size 达到 maxParallel 时不选取，游标保持不变。
+ */
+export function pickRotatingEndpoint<T extends { id: string; healthy: boolean }>(
+  endpoints: T[],
+  busyIds: ReadonlySet<string>,
+  maxParallel: number,
+  cursor: number,
+): { endpoint: T | undefined; nextCursor: number } {
+  const healthy = endpoints.filter(e => e.healthy);
+  if (healthy.length === 0 || busyIds.size >= maxParallel) return { endpoint: undefined, nextCursor: cursor };
+  const free = healthy
+    .filter(e => !busyIds.has(e.id))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  if (free.length === 0) return { endpoint: undefined, nextCursor: cursor };
+  return {
+    endpoint: free[cursor % free.length]!,
+    nextCursor: (cursor + 1) % 1_000_000,
+  };
+}
 
 function pickAvailable(endpoints: ProxyEndpoint[], maxParallel: number): ProxyEndpoint | undefined {
-  const healthy = endpoints.filter(e => e.healthy);
-  if (healthy.length === 0) return undefined;
-  // 可用 = 健康且未被占用，且当前占用数 < maxParallel
-  if (busy.size >= maxParallel) return undefined;
-  const free = healthy.filter(e => !busy.has(e.id));
-  if (free.length === 0) return undefined;
-  // 选择占用最少/延迟最低的：简单轮转，按 id 排序取第一个空闲
-  free.sort((a, b) => a.id.localeCompare(b.id));
-  return free[0];
+  // 可用 = 健康且未被占用，且当前占用数 < maxParallel；轮转避免连续重试反复落到同一端点。
+  const { endpoint, nextCursor } = pickRotatingEndpoint(endpoints, busy, maxParallel, rrCursor);
+  if (endpoint) rrCursor = nextCursor;
+  return endpoint;
 }
 
 async function acquireProxy(cfg: { endpoints: ProxyEndpoint[]; maxParallel: number }): Promise<ProxyEndpoint | undefined> {
