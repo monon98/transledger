@@ -64,13 +64,13 @@ flowchart TD
 | 13 | `pascal-command` | command | 大驼峰指令名：无空白、长度 ≥4、≥2 大写 + ≥1 小写（如 `ShowMessage`） |
 | 14 | `camel-command` | command | 小驼峰单 token 指令名：小写开头、含小写→大写跳变、无空白、长 ≥4（如 `onClickSound`、`isPause`；iPhone 类品牌单字为已知误判面） |
 | 15 | `command-sequence` | command | 含驼峰化合物 token 的短命令串 |
-| 16 | `single-capital-word` | command | 单个大写开头词整行（总长 ≥4，如 `Frame`、`Patch`）；常见应答/感叹词（Hello、Thanks、Wait 等）除外 |
-| 17 | `notetag-line` | command | 单个 `<...>` 整行（参数为数字/短词、无句末标点、词 ≤6），或多标签以 `\#` 串联的复合链（段内词 ≤4） |
+| 16 | `notetag-line` | command | 单个 `<...>` 整行（参数为数字/短词、无句末标点、词 ≤6），或多标签以 `\#` 串联的复合链（段内词 ≤4） |
 
 打标（不跳过）：`in-game-name` —— IN-GAME 前缀词条打标，格式内语义保留译文前缀。
 
 设计要点：
-- 谓词只看原文文本（+ txt 的 inGame 上下文），不查术语表；正文提及 `$` 变量、带空格的短语刻意不命中；单大写词仅整行单列时命中（应答感叹词除外），避免误伤真文本。
+- 谓词只看原文文本（+ txt 的 inGame 上下文），不查术语表；正文提及 `$` 变量、带空格的短语刻意不命中。
+- 2026-12-17 移除 `single-capital-word` 规则（原规则把 `Frame`、`Patch`、`Oakshire`、`Leave`、`Complete` 等自然词/专名/标签整行判成指令 skip）：单个首字母大写词交给正常翻译；全量校验规则版本升至 `rv2`，存量 `no_translation` 重判后不再命中跳过规则的条目转为待译入队。
 - 这些规则的历史背景与逐类正反例见 `tests/unit/text/special.test.ts`、`rules.test.ts`。
 - 2026-12-15 增补（源于 ManualTransFile 任务未译残片复盘）：色值、纯符号、文件名、协议相对 URL、小驼峰指令、引号碎片、脚本比较运算符、全大写标签+数字参数、蛇形放宽至单下划线——均只拦"整条即残片"形态，不扩到含正文词的句子；单引号奇数（撇号）、无 CJK 短条、数字重条、≤3 字短条经抽样确认误伤面大，明确不设规则。
 

@@ -228,9 +228,9 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
       return listLedgerRecent(storage.db, 500);
     } catch { return []; }
   });
-  app.post('/ledger/:taskId/:idx/retranslate', { schema: { body: { type: 'object', properties: { keepOriginal: { type: 'boolean' }, retranslate: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/ledger/:taskId/:idx/retranslate', { schema: { body: { type: 'object', properties: { keepOriginal: { type: 'boolean' }, retranslate: { type: 'boolean' }, includeNoTranslation: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
-    const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown } | null;
+    const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown; includeNoTranslation?: unknown } | null;
     try {
       if (body?.keepOriginal) {
         // 保持原文：旧译文先写入 entry_backups，再落 target=原文/kept_original/manual_keep，清队列与候选版本，审计留痕
@@ -242,7 +242,8 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
       }
       if (body?.retranslate) {
         // 置为需重译：清空 candidate 版本行，保留 current target 与独立旧译文备份（entry_backups）
-        markLedgerRetranslate(storage.db, taskId, Number(idx));
+        const changed = markLedgerRetranslate(storage.db, taskId, Number(idx), 'manual', { includeNoTranslation: body?.includeNoTranslation === true });
+        return { ok: true, changed };
       } else {
         clearLedgerRetranslate(storage.db, taskId, Number(idx));
       }

@@ -82,7 +82,7 @@ flowchart TD
 | 按失败检查项 | `english-residue`（译文残留英文 ≥2 词） | 1240 | 与上一行重叠；结构检查项**零失败** |
 | 按译文与原文关系 | 译文与原文相同 | 1794 | 全部落在需重译内 |
 | 按译文与原文关系 | 译文不同、仅英文残留失败 | 10 | 真正可能的译文问题，样本见下 |
-| 按文本分流分类（R1） | 命中 `command` / `code` / `id` / `numeric` | 315 / 102 / 6 / 4（合计 427） | 单大写词、命令形、纯代码、标识符、纯数字等无需翻译形态 |
+| 按文本分流分类（R1） | 命中 `command` / `code` / `id` / `numeric` | 315 / 102 / 6 / 4（合计 427） | 命令形、纯代码、标识符、纯数字等无需翻译形态（2026-12-17 前的历史抽样含已移除的单大写词规则） |
 | 按文本分流分类（R1） | 未命中 | 1377 | 含大量正常英文词 / 短语被原样带入的条目 |
 | 按无可译形态判定（R2） | 命中 | 711 | 与上两维重叠；命中者按翻译运行结算口径应是保留原文而非需重译 |
 
@@ -92,7 +92,7 @@ flowchart TD
 
 | # | 规则组 | 定义位置 | 内容 | 调用点（现行） |
 |---|---|---|---|---|
-| R1 | 文本分流规则注册表 `classifyEntryText` | `src/domain/text/rules.ts:40-54` | skip 12 项按序命中首个：纯数字→`numeric`；纯代码 / 调用式 / 控制序列 / 美元引用 / 冒号数字→`code`；标识符令牌 / 资源路径→`id`；帕斯卡命令 / 命令序列（多 token 类名+方法名行，如 `TransitionHistory saveMapPos`）/ 单大写词 / 注释标签行→`command`；另有 rvpacker 专属打标规则（只打标） | 导入写账本（仅无译文行）；全量校验（`validate-all.ts` 前置分流 `settleByTextRules`，`:94-95`，对有译文行同样生效） |
+| R1 | 文本分流规则注册表 `classifyEntryText` | `src/domain/text/rules.ts:40-54` | skip 11 项按序命中首个：纯数字→`numeric`；纯代码 / 调用式 / 控制序列 / 美元引用 / 冒号数字→`code`；标识符令牌 / 资源路径→`id`；帕斯卡命令 / 命令序列（多 token 类名+方法名行，如 `TransitionHistory saveMapPos`）/ 注释标签行→`command`；另有 rvpacker 专属打标规则（只打标）；单个首字母大写词不跳过（原 `single-capital-word` 规则 2026-12-17 移除） | 导入写账本（仅无译文行）；全量校验（`validate-all.ts` 前置分流 `settleByTextRules`，`:94-95`，对有译文行同样生效） |
 | R2 | 无可译形态判定 `isUntranslatableShape` | `src/domain/text/special.ts:283-303` | 译文与原文完全相同且源文无可译形态（纯符号串、小写占比过低、词元重复 ≥3 次、词元全为标识符形态等）→ 正确保留原文 | 翻译运行结算（落 `kept_original/keep_original`）；全量校验同口径分流（见 §6） |
 | R3 | 术语门禁 `checkTermGate` | `src/application/term/term-service.ts` | 保留术语原文须保留、固定术语译文须命中；仅保留 / 固定类参与，候选不参与 | 翻译运行；全量校验 |
 | R4 | 结构检查 `structureChecks` | `src/application/quality/qa-gate.ts:81-117` | 6 项：空译文、占位符数、长度比、特殊字符串、标签序列、含下划线词 |

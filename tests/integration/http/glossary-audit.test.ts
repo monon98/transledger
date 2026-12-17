@@ -67,4 +67,19 @@ describe('glossary mutation audit', () => {
     const unsatisfied = db.prepare("SELECT state, state_reason FROM ledger WHERE task_id='RT' AND idx=489").get() as { state: string; state_reason: string };
     expect(unsatisfied).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual' });
   });
+
+  it('retranslate-affected skips no_translation by default and supports explicit includeNoTranslation', async () => {
+    const db = h.storage.db;
+    const postRetranslate = h.handlers.get('POST /glossary/:term/retranslate-affected');
+    db.prepare("INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES ('RT2', 1, 'h1', 'Patch is here', 'Patch is here', 'free', 'no_translation', 'command', ?)").run(Date.now());
+
+    const skipped = await postRetranslate({ params: { term: 'Patch' }, query: { taskId: 'RT2' }, body: {} }, fakeReply());
+    expect(skipped).toMatchObject({ ok: true, affected: 0 });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='RT2' AND idx=1").get()).toEqual({ state: 'no_translation' });
+
+    const forced = await postRetranslate({ params: { term: 'Patch' }, query: { taskId: 'RT2', includeNoTranslation: '1' }, body: {} }, fakeReply());
+    expect(forced).toMatchObject({ ok: true, affected: 1 });
+    expect(db.prepare("SELECT state, state_reason, target FROM ledger WHERE task_id='RT2' AND idx=1").get()).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual', target: 'Patch is here' });
+    expect(db.prepare("SELECT status FROM queue WHERE task_id='RT2' AND idx=1").get()).toEqual({ status: 'pending' });
+  });
 });

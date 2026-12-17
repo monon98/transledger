@@ -118,14 +118,17 @@ export async function loadGlossary(ctx: AppContext) {
   tbody.querySelectorAll('button[data-action=force-retranslate]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
-      if (!confirm('将引用术语「' + term + '」的词条标记为需重译，确定？')) return;
+      if (!confirm('将把引用术语「' + term + '」的相关词条标记为需重译（包括「无需翻译」条目）。被强制重译的条目如果仍命中代码/数字等跳过规则，全量校验时可能再次判回无需翻译，确定？')) return;
       const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : '';
       const params = new URLSearchParams();
       if (scope) params.set('taskId', scope);
+      params.set('includeNoTranslation', '1');
       try {
-        await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' });
+        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' }) as { ok?: boolean; affected?: number; error?: string } | null;
+        if (res && res.ok === false) throw new Error(res.error || '标记失败');
+        const n = Number(res?.affected ?? 0);
+        showToast(n > 0 ? `已标记 ${n} 条相关词条需重译` : '没有需要重译的相关词条', 'ok');
       } catch (e) { showToast('标记失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); return; }
-      showToast('已标记相关词条需重译', 'ok');
     });
   });
   // 自动保存：类型下拉变更

@@ -11,7 +11,7 @@
  *
  * 单项谓词实现见 special.ts，本文件只做组合与顺序（顺序即优先级：numeric > code > dollar-ref > id > command）。
  */
-import { isCallExpressionCodeText, isCamelCaseCommand, isColonNumberCodeText, isCommandSequenceText, isControlSequenceLineText, isFilenameText, isHexColorText, isIdTokenText, isNoTranslationText, isNotetagLineText, isPascalCaseCommand, isPureCodeText, isPureSymbolText, isQuoteFragmentText, isResourcePathText, isSingleCapitalWordText, isVariableRefText } from './special.js';
+import { isCallExpressionCodeText, isCamelCaseCommand, isColonNumberCodeText, isCommandSequenceText, isControlSequenceLineText, isFilenameText, isHexColorText, isIdTokenText, isNoTranslationText, isNotetagLineText, isPascalCaseCommand, isPureCodeText, isPureSymbolText, isQuoteFragmentText, isResourcePathText, isVariableRefText } from './special.js';
 
 /** 规则作用域：generic 通用 / rvpacker 格式专属。 */
 export type RuleScope = 'generic' | 'rvpacker';
@@ -53,7 +53,6 @@ export const TEXT_RULES: readonly TextRule[] = [
   { id: 'pascal-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isPascalCaseCommand(t) },
   { id: 'camel-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isCamelCaseCommand(t) },
   { id: 'command-sequence', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isCommandSequenceText(t) },
-  { id: 'single-capital-word', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isSingleCapitalWordText(t) },
   { id: 'notetag-line', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isNotetagLineText(t) },
   { id: 'in-game-name', scope: 'rvpacker', disposition: 'tag', matches: (_t, ctx) => ctx.inGame === true },
 ];

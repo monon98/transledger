@@ -269,9 +269,11 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
       return;
     }
     case 'mark-no-translation': {
+      if (!confirm('该条目当前为「无需翻译」。强制重译会将其置为需重译并入队；若仍命中代码/数字等跳过规则，全量校验可能再次判回无需翻译，确定？')) return;
       try {
-        await postJson(ledgerEntryPath(tid, idx, 'retranslate'), { retranslate: true });
-        showToast('已置为需重译', 'ok');
+        const r = await postJson(ledgerEntryPath(tid, idx, 'retranslate'), { retranslate: true, includeNoTranslation: true }) as { changed?: number } | null;
+        const changed = Number(r?.changed ?? 0);
+        showToast(changed > 0 ? '已置为需重译' : '条目状态已变化，未重置', changed > 0 ? 'ok' : 'error');
       } catch {
         showToast('操作失败，请稍后重试', 'error');
       }

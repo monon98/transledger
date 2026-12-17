@@ -42,7 +42,7 @@
 - `GET /glossary/translate-jobs/:jobId`：查询一键翻译 / 批量补译任务进度与结果
 - `POST /glossary/translate-jobs/:jobId/cancel`：取消运行中的一键翻译 / 补译任务
 - `GET /glossary/conflicts`：术语冲突检测（kind/target 冲突 + 仅大小写不同提醒）
-- `POST /glossary/:term/retranslate-affected`：重译受影响词条
+- `POST /glossary/:term/retranslate-affected`：重译受影响词条（query/body `taskId` 限定范围；默认跳过 `no_translation`，显式 `includeNoTranslation=1/true` 时一并强制重置）
 
 ## 代理池
 - `GET /proxy`：状态与端点（含 thresholds、subscriptions 元数据、subscriptionUrls 兼容字段）
@@ -80,7 +80,7 @@
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询
-- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则手动保留原文（旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）；`no_translation` 条目幂等跳过，返回 `skipped:true` 且不产生备份/审计
+- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则手动保留原文（旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）；传 `{retranslate:true, includeNoTranslation:true}` 可显式强制把 `no_translation` 条目改为 `needs_retranslate` 并入队（默认 `no_translation` 幂等跳过，返回 `changed:0` 且不产生备份/审计；`keepOriginal` 仍跳过 `no_translation`）
 - `POST /ledger/:taskId/:idx/restore-backup`：找回手动保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`）
 - `POST /ledger/batch-keep-original`：批量手动保留原文（逐条备份旧译文、清候选版本、写审计 `ledger.keep-original`）
 - `GET /audit`：审计日志（最近 100 条）
@@ -92,7 +92,7 @@
 - `POST /glossary/:term`：新增/编辑术语（taskId 缺省为全局，任务级术语不自动提升到全局）；写审计 `glossary.upsert`
 - `DELETE /glossary/:term`：删除术语/异步标记受影响词条；写审计 `glossary.delete`
 - `POST /glossary/batch-delete`：批量删除低频存量 candidate；写审计 `glossary.batch-delete`（target=`batch-delete`）
-- `POST /glossary/:term/retranslate-affected`：同步标记受影响词条；写审计 `glossary.retranslate-affected`
+- `POST /glossary/:term/retranslate-affected`：同步标记受影响词条（`includeNoTranslation` 时含 `no_translation`，仅显式人工入口使用）；写审计 `glossary.retranslate-affected`
 - `POST /glossary/:term/translate`、`/translate-single`、`/translate-all`、`/translate-pending`：术语翻译/补译/异步补译队列；写审计 `glossary.translate` / `glossary.translate-single` / `glossary.translate-all` / `glossary.translate-pending`（补译任务完成时由 `system` 写审计）
 
 ## WebSocket

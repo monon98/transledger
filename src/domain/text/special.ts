@@ -375,17 +375,6 @@ export function isQuoteFragmentText(text: string): boolean {
   return false;
 }
 
-const SINGLE_WORD_UTTERANCES = new Set(['Hello', 'Thanks', 'Please', 'Sorry', 'Wait', 'Stop', 'Look', 'Come']);
-
-/**
- * 判断是否为单个大写开头词（Frame、Patch 类标签/专名整行，长度 ≥4）；常见应答/感叹词除外。
- */
-export function isSingleCapitalWordText(text: string): boolean {
-  const t = text.trim();
-  if (!/^[A-Z][a-z]{3,}$/.test(t)) return false;
-  return !SINGLE_WORD_UTTERANCES.has(t);
-}
-
 /**
  * 判断是否为「无可译形态」文本（译文等于原文时可豁免 translated 拒收、结算保留原文）：
  * 剥离标签/宏/控制码后——字母为空（纯符号/数字串）、小写字母占比 <0.45（全大写拟声、驼峰专名）、
@@ -422,7 +411,7 @@ export function processSpecialText(text: string): SpecialTextResult {
   if (isCallExpressionCodeText(normalized) || isControlSequenceLineText(normalized) || isColonNumberCodeText(normalized) || isQuoteFragmentText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isNoTranslationText(normalized) || isHexColorText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
   if (isIdTokenText(normalized) || isResourcePathText(normalized) || isFilenameText(normalized)) return { normalized, skipped: true, reason: 'id' };
-  if (isPascalCaseCommand(normalized) || isCamelCaseCommand(normalized) || isSingleCapitalWordText(normalized)) return { normalized, skipped: true, reason: 'command' };
+  if (isPascalCaseCommand(normalized) || isCamelCaseCommand(normalized)) return { normalized, skipped: true, reason: 'command' };
   if (isNotetagLineText(normalized)) return { normalized, skipped: true, reason: 'command' };
   return { normalized, skipped: false };
 }

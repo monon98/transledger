@@ -157,7 +157,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | `POST /glossary/translate-jobs/:jobId/cancel`（取消一键翻译 / 补译） | 对运行中任务写入取消标记并持久化 `cancel_requested`，返回 `{ok:true, job}`；任务在下一个词处理前/当前词完成后检测取消，最终状态为 `cancelled`，已成功回填的条目不回滚。非运行中或不存在于内存但已结束的任务返回 `{ok:true, job, alreadyFinished:true}`；内存缺失且库中仍为 `running` 的遗留任务直接收口为 `cancelled`。 |
 | `GET /glossary/conflicts`（术语冲突检测） | 只读接口，口径见 §1 “待补译与冲突查看”。 |
 | `POST /glossary/:term/translate`（按术语标记重译） | 不翻译术语文本本身——扫描源文按统一匹配器命中该术语的词条（跳过 `no_translation`），置需重译并入队（可指定优先节点），任务状态回 `pending`，广播 `glossary-translated` 并返回受影响计数 |
-| `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文按统一匹配器命中该术语、且译文未命中该术语的词条置需重译并入队（跳过 `no_translation`）；`retranslated`（待选择）的 `target` 是回退源文，不能据此判定已命中术语，仍按需重译处理并清版本行；与删术语的异步标记（§下）相互独立 |
+| `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文按统一匹配器命中该术语、且译文未命中该术语的词条置需重译并入队（默认跳过 `no_translation`；query/body 显式 `includeNoTranslation=1/true` 时一并强制处理，`no_translation` 的 `target` 为原文，不使用 target 判定已命中术语）；`retranslated`（待选择）的 `target` 是回退源文，不能据此判定已命中术语，仍按需重译处理并清版本行；与删术语的异步标记（§下）相互独立 |
 | `POST /glossary/batch-delete` | 批量删低频存量 candidate：仅 `kind=candidate`、`count<=maxCount`、`source<>'manual'`，按 `scope`（global/任务 id/all）限定；须在带参路由前注册 |
 
 审计：术语新增/修改、删除、批量删除、翻译、单条翻译、一键翻译、补译任务完成与重译影响标记均写 `audit_log`，动作前缀 `glossary.`（`upsert` / `delete` / `batch-delete` / `translate` / `translate-single` / `translate-all` / `translate-pending` / `retranslate-affected`）；`taskId` 记录作用域任务 id（全局/全部为 `NULL`），`target` 为术语名（批量删除为 `batch-delete`），补译任务结束由 `system` 记录，`result` 按状态为 `ok`/`cancelled`/`failed`。翻译类元数据含作用域、译文摘要、节点、重置数量；单条翻译记录实际解析节点 `resolvedNodeId` 与是否 `fallback`。
@@ -165,7 +165,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 变更联动重置（`resetEntriesForGlossaryChange`）口径：
 
 - 命中原词条的源文判定统一走 `containsTerm`（大小写敏感 + 词边界）；全局变更同时扫描全局与任务级；任务级变更仅扫该任务。
-- 命中且已结算（translated/retranslated 等，`no_translation` 跳过）、非手动保持（`manual_keep` 豁免）的条目重置为 `needs_retranslate`（`state_reason=glossary`，保留旧译文待回退）并入队；新译文已符合术语约束的条目不重置。
+- 命中且已结算（translated/retranslated/failed/kept_original 等，`no_translation` 自动联动跳过）、非手动保持（`manual_keep` 豁免）的条目重置为 `needs_retranslate`（`state_reason=glossary`，保留旧译文待回退）并入队；新译文已符合术语约束的条目不重置。`no_translation` 不参与自动术语联动，仅人工经显式强制重译入口重置（见接口 `includeNoTranslation`）。
 - 新增术语、切换 keep/fixed、修改 fixed 译文、删除术语均走同一规则；完全未变不重置；全局变更跳过仍有同名任务级术语行的任务。接口返回 `reset`/`resetTotal` 计数。
 
 删除 `DELETE /glossary/:term`：
@@ -175,7 +175,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 直连与节点边界：单条/一键/空 fixed 自动补译走已配置翻译节点适配器（非导入期谷歌直连抓取）；每个节点调用统一包一层超时（默认 15000ms，`GlossaryRouteDeps.termTranslateTimeoutMs` 可注入）与有限重试（默认最多 2 次尝试，`termTranslateMaxAttempts` 可注入，上限 3），仅对抛错/超时/`ok:false` 重试，译文有效性校验失败不重试；共识投票中失败节点跳过，全部无有效译文才计失败。仍无跨请求配额/限流控制。
 
-术语页交互（`web/src/pages/glossary.ts`、`web/src/main.ts`、`web/index.html`）：列表支持“仅待补译”筛选（传 `pending=1`）与关键词搜索（`#termSearchInput` 传 `q=`，输入 300ms 防抖自动刷新、回车或「搜索」立即检索、「清除」清空恢复全部，筛选变化回到第 1 页）；单条翻译按当前选择的作用域传 `taskId`（全局/全部不传），回退节点时提示实际节点；“一键翻译”与“补译待补译”均按当前作用域启动异步任务，前端按 1 秒轮询 `GET /glossary/translate-jobs/:jobId`，工具栏 `<progress id="termJobProgress">` 与 `#termJobStatus` 展示 processed/total、成功/失败/联动重置与当前词，运行中禁用两个启动按钮并显示“取消一键翻译”/“取消补译”按钮（取消后展示已处理进度与成功数）；术语页下方展示 `GET /glossary/conflicts` 返回的冲突提醒（最多前 10 条 + 其余计数），仅提醒不自动修改词条；单条翻译弹窗候选附带票数。「手动加入」前先调 `GET /glossary/:term/frequency`（返回 `count`/`lowFrequency` 及 `exists`/`existing`）：当前范围已存在同名术语时前端直接提示并拒绝添加（提示去列表编辑已有行），请求进行中禁用按钮防连点，并发歧义由后端 `createOnly` 兜底返回 `error:'exists'`；确认不存在且频次 <5 时仍走二次确认。
+术语页交互（`web/src/pages/glossary.ts`、`web/src/main.ts`、`web/index.html`）：列表支持“仅待补译”筛选（传 `pending=1`）与关键词搜索（`#termSearchInput` 传 `q=`，输入 300ms 防抖自动刷新、回车或「搜索」立即检索、「清除」清空恢复全部，筛选变化回到第 1 页）；单条翻译按当前选择的作用域传 `taskId`（全局/全部不传），回退节点时提示实际节点；“一键翻译”与“补译待补译”均按当前作用域启动异步任务，前端按 1 秒轮询 `GET /glossary/translate-jobs/:jobId`，工具栏 `<progress id="termJobProgress">` 与 `#termJobStatus` 展示 processed/total、成功/失败/联动重置与当前词，运行中禁用两个启动按钮并显示“取消一键翻译”/“取消补译”按钮（取消后展示已处理进度与成功数）；「强制重译相关词条」调用同步接口时带 `includeNoTranslation=1`，确认框说明会连同“无需翻译”条目强制标记，并提示仍命中代码/数字等跳过规则的条目全量校验时可能再次判回无需翻译；术语页下方展示 `GET /glossary/conflicts` 返回的冲突提醒（最多前 10 条 + 其余计数），仅提醒不自动修改词条；单条翻译弹窗候选附带票数。「手动加入」前先调 `GET /glossary/:term/frequency`（返回 `count`/`lowFrequency` 及 `exists`/`existing`）：当前范围已存在同名术语时前端直接提示并拒绝添加（提示去列表编辑已有行），请求进行中禁用按钮防连点，并发歧义由后端 `createOnly` 兜底返回 `error:'exists'`；确认不存在且频次 <5 时仍走二次确认。
 
 ## 附录：与旧文档的关系
 

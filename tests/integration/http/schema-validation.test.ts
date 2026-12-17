@@ -157,5 +157,7 @@ describe('route body schemas (Fastify validation)', () => {
     expect(scoped.statusCode).toBe(200);
     const body = await app.inject({ method: 'POST', url: '/glossary/Probe/retranslate-affected', headers, payload: { taskId: 'T' } });
     expect(body.statusCode).toBe(200);
+    const forced = await app.inject({ method: 'POST', url: '/glossary/Probe/retranslate-affected?includeNoTranslation=1', headers });
+    expect(forced.statusCode).toBe(200);
   });
 });

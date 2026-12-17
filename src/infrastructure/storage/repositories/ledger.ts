@@ -341,11 +341,15 @@ function ensureQueuePendingFromLedger(db: DatabaseSync, taskId: string, idx: num
   cachedPrepare(db, "INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) SELECT task_id, idx, source_hash, 'pending', NULL, 1, NULL FROM ledger WHERE task_id=? AND idx=?").run(taskId, idx);
 }
 
-export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason = 'manual'): number {
+export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason = 'manual', options?: { includeNoTranslation?: boolean }): number {
   // 设计§3：translated/retranslated/failed/kept_original 可置重译；
-  // no_translation 为确定性无需翻译，拒绝置重译（避免绕过 no_translation 边界）。
+  // no_translation 默认拒绝置重译（避免自动联动绕过 no_translation 边界），
+  // 仅显式强制入口传 includeNoTranslation 时允许改为需重译并入队。
   // untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）。
-  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ('translated','retranslated','failed','kept_original')").run(stateReason, taskId, idx);
+  const stateFilter = options?.includeNoTranslation
+    ? "('translated','retranslated','failed','kept_original','no_translation')"
+    : "('translated','retranslated','failed','kept_original')";
+  const info = cachedPrepare(db, `UPDATE ledger SET state=CASE WHEN target IS NULL OR TRIM(target)='' THEN 'untranslated' ELSE 'needs_retranslate' END, state_reason=CASE WHEN target IS NULL OR TRIM(target)='' THEN NULL ELSE ? END WHERE task_id=? AND idx=? AND state IN ${stateFilter}`).run(stateReason, taskId, idx);
   const n = Number(info?.changes ?? 0);
   if (n > 0) {
     deleteEntryVersions(db, taskId, idx);

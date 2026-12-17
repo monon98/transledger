@@ -48,7 +48,7 @@ describe('classifyEntryText generic skips', () => {
 
   it('does not skip normal text', () => {
     expect(classifyEntryText('Hello world, this is a sentence.')).toEqual({ skipReason: null, tags: [] });
-    expect(classifyEntryText('Oakshire')).toEqual({ skipReason: 'command', tags: [] });
+    expect(classifyEntryText('Oakshire')).toEqual({ skipReason: null, tags: [] });
     expect(classifyEntryText('Add')).toEqual({ skipReason: null, tags: [] });
     expect(classifyEntryText('MOUSE NAME Father')).toEqual({ skipReason: null, tags: [] });
     expect(classifyEntryText('LEVEL 5')).toEqual({ skipReason: null, tags: [] });
@@ -98,8 +98,8 @@ describe('isSkippableText', () => {
 
 describe('TEXT_RULES registry', () => {
   it('has generic skips and one rvpacker tag in priority order', () => {
-    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'hex-color', 'pure-code', 'pure-symbol', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'quote-fragment', 'id-token', 'resource-path', 'filename', 'pascal-command', 'camel-command', 'command-sequence', 'single-capital-word', 'notetag-line', 'in-game-name']);
-    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(17);
+    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'hex-color', 'pure-code', 'pure-symbol', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'quote-fragment', 'id-token', 'resource-path', 'filename', 'pascal-command', 'camel-command', 'command-sequence', 'notetag-line', 'in-game-name']);
+    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(16);
     expect(TEXT_RULES.filter((r) => r.scope === 'rvpacker')).toHaveLength(1);
   });
 });

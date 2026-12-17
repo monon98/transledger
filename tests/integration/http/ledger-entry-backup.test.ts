@@ -100,6 +100,22 @@ describe('manual keep-original backup and restore', () => {
     expect(backup(3)).toBeUndefined();
   });
 
+  it('no_translation 默认拒绝重译标记，显式 includeNoTranslation 才强制重置并入队', async () => {
+    const rejected = await app.inject({ method: 'POST', url: '/ledger/T/3/retranslate', payload: { retranslate: true } });
+    expect(rejected.statusCode).toBe(200);
+    expect(JSON.parse(rejected.payload)).toMatchObject({ ok: true, changed: 0 });
+    expect(row(3).state).toBe('no_translation');
+    const queueBefore = Number((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T' AND idx=3").get() as { c: number }).c);
+    expect(queueBefore).toBe(0);
+
+    const forced = await app.inject({ method: 'POST', url: '/ledger/T/3/retranslate', payload: { retranslate: true, includeNoTranslation: true } });
+    expect(forced.statusCode).toBe(200);
+    expect(JSON.parse(forced.payload)).toMatchObject({ ok: true, changed: 1 });
+    expect(row(3)).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual', target: 'No translation' });
+    const queueAfter = Number((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T' AND idx=3 AND status='pending'").get() as { c: number }).c);
+    expect(queueAfter).toBe(1);
+  });
+
   it('managed versions API exposes backupTarget for restore UI', async () => {
     const res = await app.inject({ method: 'GET', url: '/tasks/T/versions?managed=1' });
     expect(res.statusCode).toBe(200);

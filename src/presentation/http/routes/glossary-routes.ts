@@ -749,24 +749,24 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
   // 不声明 body schema：前端以无 body 的 POST 调用，且有调用方把 taskId 放在 query/body 两种位置。
-  app.post('/glossary/:term/retranslate-affected', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string }; Body: { taskId?: unknown; task_id?: unknown } | null }>) => {
+  app.post('/glossary/:term/retranslate-affected', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, includeNoTranslation: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; includeNoTranslation?: string }; Body: { taskId?: unknown; task_id?: unknown; includeNoTranslation?: unknown } | null }>) => {
     const { term } = req.params;
     const taskId = String(req.query?.taskId ?? req.query?.task_id ?? req.body?.taskId ?? req.body?.task_id ?? '');
+    const includeNoTranslation = req.query?.includeNoTranslation === '1' || req.query?.includeNoTranslation === 'true' || req.body?.includeNoTranslation === true || req.body?.includeNoTranslation === '1';
     try {
       const rows = listLedgerForRetranslateAffected(storage.db, taskId);
       let n = 0;
       for (const r of rows) {
-        // 跳过 no_translation 状态（确定性无需翻译）
+        // 默认跳过 no_translation 状态（确定性无需翻译）；强制重译入口显式 includeNoTranslation 时一并处理
         const state = String(r.state ?? '');
-        if (state === 'no_translation') continue;
-        // retranslated（待选择）的 target 是回退源文，不是已采纳译文，不能据此判定已命中术语
-        if (state !== 'retranslated' && r.target && containsTerm(String(r.target), term)) continue;
+        if (state === 'no_translation' && !includeNoTranslation) continue;
+        // retranslated（待选择）与 no_translation 的 target 是回退/原文，不是已采纳译文，不能据此判定已命中术语
+        if (state !== 'retranslated' && state !== 'no_translation' && r.target && containsTerm(String(r.target), term)) continue;
         if (r.source && containsTerm(String(r.source), term)) {
-          markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx));
-          n++;
+          if (markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx), 'manual', { includeNoTranslation }) > 0) n++;
         }
       }
-      auditGlossary('glossary.retranslate-affected', term, taskId, { scope: taskId || 'global', affected: n });
+      auditGlossary('glossary.retranslate-affected', term, taskId, { scope: taskId || 'global', affected: n, includeNoTranslation });
       return { ok: true, affected: n };
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });

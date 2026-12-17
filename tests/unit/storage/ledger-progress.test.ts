@@ -120,4 +120,15 @@ describe('标记重译回置任务状态', () => {
     expect(markLedgerRetranslate(db, 'T', 2)).toBe(0);
     expect(taskStatus(db)).toBe('done');
   });
+
+  it('显式 includeNoTranslation 可强制重置 no_translation 并入队/回置 done', () => {
+    insertTask(db, 'T', 'done');
+    insertEntry(db, 2, 'no_translation', 'src2');
+    expect(markLedgerRetranslate(db, 'T', 2, 'manual', { includeNoTranslation: true })).toBe(1);
+    const row = db.prepare("SELECT state, state_reason, target FROM ledger WHERE task_id='T' AND idx=2").get() as { state: string; state_reason: string | null; target: string | null };
+    expect(row).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual', target: 'src2' });
+    expect(taskStatus(db)).toBe('pending');
+    const q = db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T' AND idx=2 AND status='pending'").get() as { c?: unknown };
+    expect(Number(q?.c ?? 0)).toBe(1);
+  });
 });

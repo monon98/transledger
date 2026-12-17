@@ -149,6 +149,20 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(q).toBe(0);
   });
 
+  it('validate-all rechecks legacy single-capital-word no_translation rows after rule removal', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('T7', 1, '', 'Oakshire', 'Oakshire', 'free', 'no_translation', 'command', now);
+    const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T7' } });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload)).toMatchObject({ ok: true, total: 1, releasedNoTranslation: 1 });
+    const row = db.prepare("SELECT state, state_reason, target FROM ledger WHERE task_id='T7' AND idx=1").get() as { state: string; state_reason: string | null; target: string | null };
+    expect(row).toMatchObject({ state: 'untranslated', state_reason: null, target: null });
+    const q = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T7' AND idx=1 AND status='pending'").get() as { c: number }).c);
+    expect(q).toBe(1);
+  });
+
   it('validate-all rechecks needs_retranslate rows and exempts manual-final entries', async () => {
     const db = storage.db;
     const now = Date.now();
