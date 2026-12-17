@@ -15,6 +15,9 @@ export function registerStaticWeb(app: FastifyInstance): void {
     }
     reply.code(404).send({ error: 'web app not found' });
   };
+  app.get('/', async (_req: FastifyRequest, reply: FastifyReply) => {
+    reply.redirect('/ui', 302);
+  });
   app.get('/ui', serveWeb);
   app.get('/app', serveWeb);
   app.get('/web/*', { schema: { params: { type: 'object', properties: { '*': { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { '*': string } }>, reply: FastifyReply) => {

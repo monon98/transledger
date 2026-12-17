@@ -46,6 +46,14 @@ describe('frontend build smoke', () => {
     expect(res.payload.toLowerCase()).toContain('<!doctype html>');
   });
 
+  it('/ redirects to /ui without requiring auth', async () => {
+    const res = await app.inject({ method: 'GET', url: '/' });
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe('/ui');
+    const ui = await app.inject({ method: 'GET', url: '/ui' });
+    expect(ui.statusCode).toBe(200);
+  });
+
   it('/web/* serves asset with ETag/Cache-Control and 304', async () => {
     const jsName = readdirSync(join(repoRoot, 'dist-web', 'assets')).find((f) => f.endsWith('.js'));
     expect(jsName).toBeTruthy();

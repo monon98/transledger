@@ -352,6 +352,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     return { ok: true, term, kind, target, affected: count };
   });
 
+  // 同一作用域+术语的翻译请求单飞，防止连续点击/多标签页并发重复调用节点。
+  const singleTranslateInflight = new Set<string>();
   app.post('/glossary/:term/translate-single', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, scope: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as { nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown; scope?: unknown } | null;
@@ -359,17 +361,20 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const rawScope = body?.taskId ?? body?.task_id ?? body?.scope ?? null;
     const rawScopeStr = rawScope != null ? String(rawScope) : '';
     const scope = rawScopeStr === 'global' || rawScopeStr === 'all' ? '' : rawScopeStr;
-    const adapterMap = getAdapterMap();
-    const wanted = nodeId ? String(nodeId) : '';
-    if (!wanted) {
-      // 未指定节点：并行采样最多 3 个已启用节点，返回带票数的候选与推荐译文（不落库）
-      const res = await translateTermConsensus(term);
-      if (!res.ok) return { ok: false, error: res.error };
-      return { ok: true, needsSelection: true, candidates: res.candidates, recommended: res.translated, votes: res.votes, sampled: res.sampled, unanimous: res.unanimous, tie: res.sampled > 1 && !res.unanimous };
-    }
-    const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
-    if (!adapter) return { ok: false, error: 'no adapter' };
+    const inflightKey = `${scope || 'global'}:${term}`;
+    if (singleTranslateInflight.has(inflightKey)) return { ok: false, busy: true, error: '该术语正在翻译中，请稍后再试' };
+    singleTranslateInflight.add(inflightKey);
     try {
+      const adapterMap = getAdapterMap();
+      const wanted = nodeId ? String(nodeId) : '';
+      if (!wanted) {
+        // 未指定节点：并行采样最多 3 个已启用节点，返回带票数的候选与推荐译文（不落库）
+        const res = await translateTermConsensus(term);
+        if (!res.ok) return { ok: false, error: res.error };
+        return { ok: true, needsSelection: true, candidates: res.candidates, recommended: res.translated, votes: res.votes, sampled: res.sampled, unanimous: res.unanimous, tie: res.sampled > 1 && !res.unanimous };
+      }
+      const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
+      if (!adapter) return { ok: false, error: 'no adapter' };
       const allRows = listGlossaryRowsByTerm(storage.db, term);
       const rowsInScope = allRows.filter((row) => (scope ? String(row.task_id ?? '') === scope : !row.task_id));
       const fixedRows = rowsInScope.filter((row) => normKind(row.kind) === 'fixed');
@@ -403,6 +408,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       return { ok: true, translated, nodeId: wanted, resolvedNodeId, fallback: fallbackFinal, reset };
     } catch (e) {
       return { ok: false, error: errMsg(e) };
+    } finally {
+      singleTranslateInflight.delete(inflightKey);
     }
   });
 
@@ -700,10 +707,13 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     }
   });
 
-  app.delete('/glossary/:term', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, retranslateAffected: { type: 'string' } } }, body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, retranslateAffected: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; retranslateAffected?: string }; Body: { taskId?: unknown; task_id?: unknown; retranslateAffected?: unknown } | null }>) => {
+  // 不声明 body schema：前端 DELETE 默认不带 body，声明对象型 body 会被 Fastify 400 拒绝（body must be object）。
+  // taskId / retranslateAffected 仍兼容 query 与可选 JSON body 两种传法。
+  app.delete('/glossary/:term', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, retranslateAffected: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; retranslateAffected?: string }; Body: { taskId?: unknown; task_id?: unknown; retranslateAffected?: unknown } | null }>) => {
     const { term } = req.params;
-    const taskId = String(req.query?.taskId ?? req.query?.task_id ?? req.body?.taskId ?? req.body?.task_id ?? '');
-    const retranslateAffected = req.query?.retranslateAffected === '1' || req.body?.retranslateAffected === true;
+    const body = (req.body ?? null) as { taskId?: unknown; task_id?: unknown; retranslateAffected?: unknown } | null;
+    const taskId = String(req.query?.taskId ?? req.query?.task_id ?? body?.taskId ?? body?.task_id ?? '');
+    const retranslateAffected = req.query?.retranslateAffected === '1' || body?.retranslateAffected === true;
     try {
       const existingKind = getGlossaryKindTarget(storage.db, term, taskId)?.kind;
       if (taskId) deleteGlossaryByTermTask(storage.db, term, taskId);

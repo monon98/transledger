@@ -106,6 +106,51 @@ describe('术语批量补译队列、空 fixed 自动补译与多节点优选', 
       h.cleanup();
     }
   });
+
+  it('translate-single 同一作用域+术语并发请求单飞，完成后释放', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertGlossaryRow(db, { term: 'GateTerm', kind: 'fixed', target: '旧译', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let calls = 0;
+      const adapters = new Map<string, TranslationNode>();
+      adapters.set('node-a', {
+        id: 'node-a',
+        type: 'free',
+        enabled: true,
+        maxChars: 1000,
+        adult: true,
+        translate: async () => {
+          calls++;
+          await gate;
+          return { ok: true, text: '闸门译' };
+        },
+      });
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const single = handlers.get('POST /glossary/:term/translate-single')!;
+      const req = () => ({ params: { term: 'GateTerm' }, body: { nodeId: 'node-a' } });
+
+      const firstPromise = single(req(), fakeReply());
+      for (let i = 0; i < 100 && calls === 0; i++) await new Promise((r) => setTimeout(r, 2));
+      expect(calls).toBe(1);
+
+      const second = await single(req(), fakeReply());
+      expect(second).toMatchObject({ ok: false, busy: true, error: '该术语正在翻译中，请稍后再试' });
+      expect(calls).toBe(1);
+
+      release();
+      const first = await firstPromise;
+      expect(first).toMatchObject({ ok: true, translated: '闸门译', nodeId: 'node-a' });
+
+      const third = await single(req(), fakeReply());
+      expect(third).toMatchObject({ ok: true, translated: '闸门译' });
+      expect(calls).toBe(2);
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe('术语待补译筛选与冲突检测路由', () => {

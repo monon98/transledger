@@ -160,4 +160,13 @@ describe('route body schemas (Fastify validation)', () => {
     const forced = await app.inject({ method: 'POST', url: '/glossary/Probe/retranslate-affected?includeNoTranslation=1', headers });
     expect(forced.statusCode).toBe(200);
   });
+
+  it('accepts glossary DELETE without body and with optional body taskId', async () => {
+    const noBody = await app.inject({ method: 'DELETE', url: '/glossary/SchemaDeleteProbe?taskId=T', headers });
+    expect(noBody.statusCode).toBe(200);
+    expect(JSON.parse(noBody.payload)).toMatchObject({ ok: true });
+    const withBody = await app.inject({ method: 'DELETE', url: '/glossary/SchemaDeleteProbe', headers, payload: { taskId: 'T' } });
+    expect(withBody.statusCode).toBe(200);
+    expect(JSON.parse(withBody.payload)).toMatchObject({ ok: true });
+  });
 });

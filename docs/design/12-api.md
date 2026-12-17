@@ -5,6 +5,7 @@
 ## 通用
 - `GET /health` → `{ ok: true }`
 - `GET /ui` / `GET /app`：Web UI 入口
+- `GET /`：302 重定向到 `/ui`（认证白名单，无需登录）
 - `GET /web/*`：静态资源
 - `POST /auth/login` {username,password} → `{token}`（认证开启时）
 
@@ -34,9 +35,9 @@
 ## 术语
 - `GET /glossary`：术语分页列表（query：`scope`、`kind`、`pending`、`q` 关键词按术语/译文过滤、`page`、`pageSize`）
 - `POST /glossary/:term`：更新术语
-- `DELETE /glossary/:term`：删除术语
+- `DELETE /glossary/:term`：删除术语（无 body 或可选 JSON body；`taskId`/`retranslateAffected` 支持 query 与 body）
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）
-- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时多节点共识返回带票候选；指定节点时只写 fixed）
+- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时多节点共识返回带票候选；指定节点时只写 fixed；同作用域+术语在途并发返回 `{ok:false,busy:true}`）
 - `POST /glossary/translate-all`：异步一键翻译当前作用域全部 fixed 术语（多节点共识，只写 fixed；返回 `jobId/total/job`，同作用域运行中复用）
 - `POST /glossary/translate-pending`：异步批量补译空 fixed 术语（同作用域运行中复用任务）
 - `GET /glossary/translate-jobs/:jobId`：查询一键翻译 / 批量补译任务进度与结果

@@ -5,6 +5,52 @@ import { showToast, pager } from '../ui';
 
 type TermSaveResponse = { reset?: number; translated?: string; pendingTranslation?: boolean; translationError?: string } | null;
 
+let activeSingleTerm: string | null = null;
+
+function syncSingleTermButtons(): void {
+  document.querySelectorAll<HTMLButtonElement>('button[data-action="translate-term"]').forEach((btn) => {
+    btn.disabled = activeSingleTerm !== null;
+    btn.textContent = activeSingleTerm !== null && btn.dataset.term === activeSingleTerm ? '翻译中…' : '翻译';
+  });
+  const allBtn = document.getElementById('translateAllTermsBtn') as HTMLButtonElement | null;
+  const pendingBtn = document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null;
+  if (allBtn) allBtn.disabled = activeSingleTerm !== null;
+  if (pendingBtn) pendingBtn.disabled = activeSingleTerm !== null;
+}
+
+type SingleTermProgress = { setPhase: (phase: string) => void; finish: (text: string) => void; release: () => void };
+
+function beginSingleTermProgress(term: string): SingleTermProgress {
+  const progressEl = document.getElementById('termJobProgress') as HTMLProgressElement | null;
+  const statusEl = document.getElementById('termJobStatus');
+  const startedAt = Date.now();
+  let phase = '正在请求多节点候选';
+  let finalText: string | null = null;
+  const render = () => {
+    if (!statusEl) return;
+    if (finalText) { statusEl.textContent = finalText; return; }
+    const waited = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    statusEl.textContent = `术语「${term}」${phase}（已等待 ${waited} 秒）`;
+  };
+  if (progressEl) {
+    progressEl.removeAttribute('value');
+    progressEl.style.display = '';
+  }
+  render();
+  const timer = window.setInterval(render, 1000);
+  return {
+    setPhase(next: string) { phase = next; render(); },
+    finish(text: string) { finalText = text; render(); },
+    release() {
+      window.clearInterval(timer);
+      if (progressEl) {
+        progressEl.style.display = 'none';
+        progressEl.setAttribute('value', '0');
+      }
+    },
+  };
+}
+
 export async function loadGlossary(ctx: AppContext) {
   const sel = document.getElementById('termScopeSelect')!;
   const kindFilter = document.getElementById('termKindFilter')?.value || 'all';
@@ -73,8 +119,8 @@ export async function loadGlossary(ctx: AppContext) {
       <td>${x.source === 'manual' ? '手动' : '自动提取'}</td>
       <td>${esc(x.count ?? 1)}</td>
       <td>
-        <button data-action="edit-target" data-term="${esc(x.term)}">译文</button>
-        <button data-action="translate-term" data-term="${esc(x.term)}">翻译</button>
+        <button data-action="edit-target" data-term="${esc(x.term)}">手动输入译文</button>
+        <button data-action="translate-term" data-term="${esc(x.term)}"${activeSingleTerm !== null ? ' disabled' : ''}>${activeSingleTerm === String(x.term) ? '翻译中…' : '翻译'}</button>
         <button data-action="force-retranslate" data-term="${esc(x.term)}">强制重译相关词条</button>
         <button data-action="delete-term" data-term="${esc(x.term)}">删除</button>
       </td>`;
@@ -159,7 +205,7 @@ export async function loadGlossary(ctx: AppContext) {
       const row = btn.closest('tr')!;
       const targetCell = row.querySelector('td:nth-child(3)') as HTMLElement | null;
       const cur = targetCell?.dataset.target || '';
-      const val = prompt('输入译文（留空清除）', cur === '-' ? '' : cur);
+      const val = prompt('手动输入译文（留空清除）', cur === '-' ? '' : cur);
       if (val === null) return;
       const target = val.trim() || null;
       const kind = row.querySelector('select[data-field=kind]')!.value;
@@ -179,26 +225,68 @@ export async function loadGlossary(ctx: AppContext) {
   tbody.querySelectorAll('button[data-action=translate-term]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const term = btn.dataset.term;
+      if (!term || activeSingleTerm) return;
+      const batchAll = document.getElementById('translateAllTermsBtn') as HTMLButtonElement | null;
+      const batchPending = document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null;
+      if (batchAll?.disabled || batchPending?.disabled) {
+        showToast('批量翻译任务进行中，请稍后再试', 'error');
+        return;
+      }
+      activeSingleTerm = term;
+      syncSingleTermButtons();
+      const progress = beginSingleTermProgress(term);
       const scopeTaskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
       const scopePayload = scopeTaskId ? { taskId: scopeTaskId } : {};
-      const first = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopePayload) }).catch(()=>null);
-      if (!first || !first.ok) { showToast('翻译失败：' + (first?.error || 'unknown'), 'error'); return; }
-      const cands = Array.isArray(first.candidates) ? first.candidates : [];
-      if (!cands.length) { showToast('无可用翻译节点', 'error'); return; }
-      const list = cands.map((c: Record<string, unknown>, i: number) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated + (c.votes != null ? '（' + c.votes + ' 票）' : '')).join('\n');
-      const pick = prompt('选择翻译节点（输入序号）：\n' + list, '1');
-      if (pick === null) return;
-      const idx = parseInt(pick, 10) - 1;
-      if (!Number.isFinite(idx) || idx < 0 || idx >= cands.length) { showToast('序号无效，已取消', 'error'); return; }
-      const chosen = cands[idx];
-      const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: chosen.nodeId, ...scopePayload }) }).catch(()=>null);
-      if (res && res.ok) {
-        const usedNode = String(res.resolvedNodeId || chosen.nodeId);
-        showToast('术语已翻译（' + usedNode + (res.fallback ? '，原节点不可用已回退' : '') + '）：' + (res.translated || chosen.translated || ''), 'ok');
-      } else {
-        showToast('翻译失败：' + (res?.error || 'unknown'), 'error');
+      let resForLoad: Record<string, unknown> | null = null;
+      try {
+        const first = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopePayload) }).catch(() => null);
+        if (!first || !first.ok) {
+          const busy = !!first?.busy;
+          progress.finish('术语「' + term + '」' + (busy ? '正在其他位置翻译中' : '翻译失败'));
+          showToast(busy ? '该术语正在翻译中，请稍后再试' : '翻译失败：' + (first?.error || 'unknown'), 'error');
+          return;
+        }
+        const cands = Array.isArray(first.candidates) ? first.candidates : [];
+        if (!cands.length) {
+          progress.finish('术语「' + term + '」翻译失败');
+          showToast('无可用翻译节点', 'error');
+          return;
+        }
+        const list = cands.map((c: Record<string, unknown>, i: number) => (i + 1) + '. [' + c.nodeId + '] ' + c.translated + (c.votes != null ? '（' + c.votes + ' 票）' : '')).join('\n');
+        progress.setPhase('等待选择翻译节点');
+        const pick = prompt('选择翻译节点（输入序号）：\n' + list, '1');
+        if (pick === null) {
+          progress.finish('已取消术语「' + term + '」翻译');
+          return;
+        }
+        const idx = parseInt(pick, 10) - 1;
+        if (!Number.isFinite(idx) || idx < 0 || idx >= cands.length) {
+          progress.finish('术语「' + term + '」翻译已取消');
+          showToast('序号无效，已取消', 'error');
+          return;
+        }
+        const chosen = cands[idx];
+        progress.setPhase('正在通过节点 ' + String(chosen.nodeId) + ' 翻译');
+        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/translate-single', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: chosen.nodeId, ...scopePayload }) }).catch(() => null);
+        resForLoad = res;
+        if (res && res.ok) {
+          const usedNode = String(res.resolvedNodeId || chosen.nodeId);
+          progress.finish('术语「' + term + '」翻译完成（' + usedNode + '）');
+          showToast('术语已翻译（' + usedNode + (res.fallback ? '，原节点不可用已回退' : '') + '）：' + (res.translated || chosen.translated || ''), 'ok');
+        } else {
+          const busy = !!res?.busy;
+          progress.finish('术语「' + term + '」' + (busy ? '正在其他位置翻译中' : '翻译失败'));
+          showToast(busy ? '该术语正在翻译中，请稍后再试' : '翻译失败：' + (res?.error || 'unknown'), 'error');
+        }
+      } catch (e) {
+        progress.finish('术语「' + term + '」翻译失败');
+        showToast('翻译失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error');
+      } finally {
+        progress.release();
+        activeSingleTerm = null;
+        syncSingleTermButtons();
+        if (resForLoad) ctx.loadGlossary();
       }
-      ctx.loadGlossary();
     });
   });
 }
