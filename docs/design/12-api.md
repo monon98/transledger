@@ -37,9 +37,10 @@
 - `DELETE /glossary/:term`：删除术语
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）
 - `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时多节点共识返回带票候选；指定节点时只写 fixed）
-- `POST /glossary/translate-all`：批量术语翻译（多节点共识，只写 fixed）
+- `POST /glossary/translate-all`：异步一键翻译当前作用域全部 fixed 术语（多节点共识，只写 fixed；返回 `jobId/total/job`，同作用域运行中复用）
 - `POST /glossary/translate-pending`：异步批量补译空 fixed 术语（同作用域运行中复用任务）
-- `GET /glossary/translate-jobs/:jobId`：查询批量补译任务进度与结果
+- `GET /glossary/translate-jobs/:jobId`：查询一键翻译 / 批量补译任务进度与结果
+- `POST /glossary/translate-jobs/:jobId/cancel`：取消运行中的一键翻译 / 补译任务
 - `GET /glossary/conflicts`：术语冲突检测（kind/target 冲突 + 仅大小写不同提醒）
 - `POST /glossary/:term/retranslate-affected`：重译受影响词条
 

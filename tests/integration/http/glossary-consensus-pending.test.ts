@@ -182,3 +182,75 @@ describe('任务级术语不自动提升为全局', () => {
     }
   });
 });
+
+describe('术语一键翻译异步进度', () => {
+  it('POST /glossary/translate-all 异步执行、轮询进度并仅处理当前作用域 fixed', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertGlossaryRow(db, { term: 'GlobalGood', kind: 'fixed', target: '旧全局', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'GlobalBad', kind: 'fixed', target: '', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'GlobalKeep', kind: 'keep', target: '', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'TaskFixed', kind: 'fixed', target: '旧任务', taskId: 'task-a', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      const seen: string[] = [];
+      const adapters = buildFakeAdapters((_node, term) => {
+        seen.push(term);
+        if (term === 'GlobalGood') return { ok: true, text: '全局好译' };
+        if (term === 'GlobalBad') return { ok: false, error: 'down' };
+        return { ok: true, text: '任务新译' };
+      });
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const targetOf = (term: string, taskId: string) => {
+        const rows = db.prepare('SELECT term, task_id, target FROM glossary').all() as Array<{ term: string; task_id: string; target: string | null }>;
+        return rows.find((r) => r.term === term && r.task_id === taskId)?.target ?? null;
+      };
+
+      const start = await handlers.get('POST /glossary/translate-all')!({ body: { taskId: null } }, fakeReply());
+      expect(start.ok).toBe(true);
+      expect(start.jobId).toMatch(/^term-all-/);
+      expect(start.total).toBe(2);
+      expect(start.job.processed).toBe(0);
+      let job: any = null;
+      for (let i = 0; i < 100; i++) {
+        const res = await handlers.get('GET /glossary/translate-jobs/:jobId')!({ params: { jobId: start.jobId } }, fakeReply());
+        expect(res.ok).toBe(true);
+        job = res.job;
+        if (job.status !== 'running') break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(job.status).toBe('done');
+      expect(job.total).toBe(2);
+      expect(job.processed).toBe(2);
+      expect(job.okCount).toBe(1);
+      expect(job.failCount).toBe(1);
+      expect(job.failures[0]).toMatchObject({ term: 'GlobalBad', scope: 'global' });
+      expect(seen).not.toContain('GlobalKeep');
+      expect(seen).not.toContain('TaskFixed');
+      expect(targetOf('GlobalGood', '')).toBe('全局好译');
+      expect(targetOf('GlobalBad', '')).toBe('');
+      expect(targetOf('TaskFixed', 'task-a')).toBe('旧任务');
+
+      // 任务作用域：只处理该任务 fixed，不触碰全局行
+      seen.length = 0;
+      const taskStart = await handlers.get('POST /glossary/translate-all')!({ body: { taskId: 'task-a' } }, fakeReply());
+      expect(taskStart.ok).toBe(true);
+      expect(taskStart.jobId).toMatch(/^term-all-/);
+      expect(taskStart.total).toBe(1);
+      let tjob: any = null;
+      for (let i = 0; i < 100; i++) {
+        const res = await handlers.get('GET /glossary/translate-jobs/:jobId')!({ params: { jobId: taskStart.jobId } }, fakeReply());
+        tjob = res.job;
+        if (tjob.status !== 'running') break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(tjob.status).toBe('done');
+      expect(tjob.processed).toBe(1);
+      expect(targetOf('TaskFixed', 'task-a')).toBe('任务新译');
+      expect(targetOf('GlobalGood', '')).toBe('全局好译');
+      expect(seen).toContain('TaskFixed');
+      expect(seen).not.toContain('GlobalGood');
+    } finally {
+      h.cleanup();
+    }
+  });
+});

@@ -132,79 +132,160 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
     if (btn) btn.disabled = false;
   }
 });
-document.getElementById('translateAllTermsBtn')!.addEventListener('click', async () => {
-  const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-  const r = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: scope }) }).catch(()=>null);
-  if (r && r.ok) showToast('一键翻译完成：成功 ' + r.okCount + ' / 失败 ' + r.failCount, 'ok');
-  else showToast('一键翻译失败', 'error');
-  loadGlossary();
+type TranslateJobView = { status?: string; processed?: number; total?: number; okCount?: number; failCount?: number; reset?: number; currentTerm?: string | null; error?: string };
+const termJobStatusEl = () => document.getElementById('termJobStatus');
+const termJobProgressEl = () => document.getElementById('termJobProgress') as HTMLProgressElement | null;
+const termJobButtons = () => ({
+  all: document.getElementById('translateAllTermsBtn') as HTMLButtonElement | null,
+  pending: document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null,
+  cancel: document.getElementById('translateCancelJobBtn') as HTMLButtonElement | null,
 });
-document.getElementById('translatePendingTermsBtn')?.addEventListener('click', async () => {
-  const btn = document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null;
-  const cancelBtn = document.getElementById('translateCancelJobBtn') as HTMLButtonElement | null;
-  const statusEl = document.getElementById('termJobStatus');
-  const scope = state.termScopeFilter === 'global' ? 'global' : (state.termScopeFilter || 'global');
-  if (cancelBtn) { cancelBtn.style.display = 'none'; cancelBtn.disabled = false; cancelBtn.textContent = '取消补译'; }
-  const setBusy = (busy: boolean) => {
-    if (btn) btn.disabled = busy;
-    if (cancelBtn && !busy) { cancelBtn.style.display = 'none'; cancelBtn.disabled = false; cancelBtn.textContent = '取消补译'; }
-  };
-  setBusy(true);
-  try {
-    const start = await api('/glossary/translate-pending', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) }).catch(()=>null);
-    if (!start || !start.ok) {
-      showToast('补译启动失败：' + String(start?.error || 'unknown'), 'error');
-      setBusy(false);
-      return;
-    }
-    if (!start.jobId) {
-      const msg = String(start.message || '没有待补译术语');
-      if (statusEl) statusEl.textContent = msg;
-      showToast(msg, 'ok');
-      setBusy(false);
-      return;
-    }
-    const jobId = String(start.jobId);
-    if (cancelBtn) {
-      cancelBtn.style.display = '';
-      cancelBtn.onclick = async () => {
-        cancelBtn.disabled = true;
-        cancelBtn.textContent = '取消中…';
-        const r = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' }).catch(()=>null);
-        if (!r || !r.ok) {
-          showToast('取消失败：' + String(r?.error || 'unknown'), 'error');
-          cancelBtn.disabled = false;
-          cancelBtn.textContent = '取消补译';
-        }
-      };
-    }
+const hideTermJobProgress = () => {
+  const el = termJobProgressEl();
+  if (el) el.style.display = 'none';
+};
+const setTermJobBusy = (busy: boolean) => {
+  const { all, pending, cancel } = termJobButtons();
+  if (all) all.disabled = busy;
+  if (pending) pending.disabled = busy;
+  if (cancel && !busy) {
+    cancel.style.display = 'none';
+    cancel.disabled = false;
+    cancel.textContent = '取消补译';
+  }
+};
+const beginTermJobUi = (label: string) => {
+  setTermJobBusy(true);
+  const statusEl = termJobStatusEl();
+  if (statusEl) statusEl.textContent = label + '启动中…';
+  const progressEl = termJobProgressEl();
+  if (progressEl) {
+    progressEl.max = 1;
+    progressEl.value = 0;
+    progressEl.style.display = '';
+  }
+};
+const renderTermJobStatus = (label: string, job: TranslateJobView) => {
+  const total = Math.max(0, Number(job.total) || 0);
+  const processed = Math.max(0, Number(job.processed) || 0);
+  const statusLabel = job.status === 'running' ? '中' : (job.status === 'done' ? '完成' : (job.status === 'cancelled' ? '已取消' : '失败'));
+  const current = job.currentTerm ? `（当前：${job.currentTerm}）` : '';
+  const statusEl = termJobStatusEl();
+  if (statusEl) statusEl.textContent = `${label}${statusLabel}：${processed}/${total}（成功 ${Number(job.okCount) || 0}，失败 ${Number(job.failCount) || 0}，联动重置 ${Number(job.reset) || 0}）${current}`;
+  const progressEl = termJobProgressEl();
+  if (progressEl) {
+    progressEl.max = Math.max(1, total);
+    progressEl.value = Math.min(processed, total);
+    progressEl.style.display = '';
+  }
+};
+const watchTermJob = async (jobId: string, label: string): Promise<void> => {
+  const { cancel } = termJobButtons();
+  if (cancel) {
+    cancel.style.display = '';
+    cancel.disabled = false;
+    cancel.textContent = '取消' + label;
+    cancel.onclick = async () => {
+      cancel.disabled = true;
+      cancel.textContent = '取消中…';
+      const r = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' }).catch(() => null);
+      if (!r || !r.ok) {
+        showToast('取消失败：' + String(r?.error || 'unknown'), 'error');
+        cancel.disabled = false;
+        cancel.textContent = '取消' + label;
+      }
+    };
+  }
+  await new Promise<void>((resolve) => {
     const poll = async (): Promise<void> => {
-      const res = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId)).catch(()=>null);
-      const job = res?.job;
+      const res = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId)).catch(() => null);
+      const job = res?.job as TranslateJobView | undefined;
       if (!job) {
-        if (statusEl) statusEl.textContent = '补译状态查询失败';
-        setBusy(false);
+        const statusEl = termJobStatusEl();
+        if (statusEl) statusEl.textContent = label + '状态查询失败';
+        hideTermJobProgress();
+        setTermJobBusy(false);
+        showToast(label + '状态查询失败', 'error');
+        resolve();
         return;
       }
-      const statusLabel = job.status === 'running' ? '中' : (job.status === 'done' ? '完成' : (job.status === 'cancelled' ? '已取消' : '失败'));
-      if (statusEl) statusEl.textContent = `补译${statusLabel}：${job.processed}/${job.total}（成功 ${job.okCount}，失败 ${job.failCount}，联动重置 ${job.reset}）`;
+      renderTermJobStatus(label, job);
       if (job.status === 'running') {
         setTimeout(() => { void poll(); }, 1000);
         return;
       }
-      setBusy(false);
+      hideTermJobProgress();
+      setTermJobBusy(false);
+      const okCount = Number(job.okCount) || 0;
+      const failCount = Number(job.failCount) || 0;
       if (job.status === 'done') {
-        showToast(`补译完成：成功 ${job.okCount} / 失败 ${job.failCount}`, 'ok');
+        showToast(`${label}完成：成功 ${okCount} / 失败 ${failCount}`, 'ok');
       } else if (job.status === 'cancelled') {
-        showToast(`补译已取消：已处理 ${job.processed}/${job.total}（成功 ${job.okCount}）`, 'ok');
+        showToast(`${label}已取消：已处理 ${Number(job.processed) || 0}/${Number(job.total) || 0}（成功 ${okCount}）`, 'ok');
       } else {
-        showToast('补译失败：' + String(job.error || 'unknown'), 'error');
+        showToast(`${label}失败：` + String(job.error || 'unknown'), 'error');
       }
       loadGlossary();
+      resolve();
     };
-    await poll();
+    void poll();
+  });
+};
+document.getElementById('translateAllTermsBtn')!.addEventListener('click', async () => {
+  const btn = document.getElementById('translateAllTermsBtn') as HTMLButtonElement | null;
+  if (btn?.disabled) return;
+  const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
+  beginTermJobUi('一键翻译');
+  try {
+    const start = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope ? { taskId: scope } : {}) }).catch(() => null);
+    if (!start || !start.ok) {
+      showToast('一键翻译启动失败：' + String(start?.error || 'unknown'), 'error');
+      hideTermJobProgress();
+      setTermJobBusy(false);
+      return;
+    }
+    if (!start.jobId) {
+      const msg = String(start.message || '没有可一键翻译的 fixed 术语');
+      const statusEl = termJobStatusEl();
+      if (statusEl) statusEl.textContent = msg;
+      hideTermJobProgress();
+      showToast(msg, 'ok');
+      setTermJobBusy(false);
+      return;
+    }
+    await watchTermJob(String(start.jobId), '一键翻译');
   } catch {
-    setBusy(false);
+    hideTermJobProgress();
+    setTermJobBusy(false);
+    showToast('一键翻译失败', 'error');
+  }
+});
+document.getElementById('translatePendingTermsBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null;
+  if (btn?.disabled) return;
+  const scope = state.termScopeFilter === 'global' ? 'global' : (state.termScopeFilter || 'global');
+  beginTermJobUi('补译');
+  try {
+    const start = await api('/glossary/translate-pending', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) }).catch(() => null);
+    if (!start || !start.ok) {
+      showToast('补译启动失败：' + String(start?.error || 'unknown'), 'error');
+      hideTermJobProgress();
+      setTermJobBusy(false);
+      return;
+    }
+    if (!start.jobId) {
+      const msg = String(start.message || '没有待补译术语');
+      const statusEl = termJobStatusEl();
+      if (statusEl) statusEl.textContent = msg;
+      hideTermJobProgress();
+      showToast(msg, 'ok');
+      setTermJobBusy(false);
+      return;
+    }
+    await watchTermJob(String(start.jobId), '补译');
+  } catch {
+    hideTermJobProgress();
+    setTermJobBusy(false);
     showToast('补译失败', 'error');
   }
 });

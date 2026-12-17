@@ -150,6 +150,12 @@ export function listPendingFixedGlossary(db: DatabaseSync, scope: string): Array
   return cachedAll<{ term: string; task_id: string }>(db, `SELECT term, task_id FROM glossary${whereSql} ORDER BY task_id ASC, term ASC`, ...params);
 }
 
+/** 一键翻译候选：指定作用域内全部 fixed 行；scope 语义同 listWhere（global/任务id/all 或空）。 */
+export function listFixedGlossaryByScope(db: DatabaseSync, scope: string): Array<{ term: string; kind?: unknown }> {
+  const { whereSql, params } = listWhere(scope, 'fixed');
+  return cachedAll<{ term: string; kind?: unknown }>(db, `SELECT term, kind FROM glossary${whereSql} ORDER BY term ASC`, ...params);
+}
+
 export function listGlossaryDedupCandidates(db: DatabaseSync, kind: string): GlossaryRow[] {
   const orphanCond = "(task_id IS NULL OR task_id='' OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = glossary.task_id))";
   const where: string[] = [orphanCond];
