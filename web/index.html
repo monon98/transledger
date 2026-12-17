@@ -104,12 +104,15 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
     <section>
       <h2>术语管理</h2>
       <details class="help"><summary>术语管理说明</summary>
-      <p class="hint">本页管理术语（按任务范围或全局）：「保留原文」的词条译文须保留原文词，「固定译文」须使用指定译文；匹配区分大小写并按词边界命中完整术语。翻译时命中的术语会先替换为占位符送译、译后还原。新增术语、删除术语、切换类型或修改固定译文都会自动把引用该术语的已译词条重置为需重译（译文保留，可重新翻译）。固定译文为空时保存即异步自动补译（最多 3 个已启用节点并行按票数优选一致译文，平票取优先节点）。「仅待补译」可筛选空译文 fixed；「一键翻译」异步翻译当前范围全部 fixed 术语并显示进度、可取消；「补译待补译」按当前范围批量补译空 fixed 词条并显示进度；页面下方展示跨范围类型/译文冲突与仅大小写不同的术语提醒。</p>
+      <p class="hint">本页管理术语（按任务范围或全局）：「保留原文」的词条译文须保留原文词，「固定译文」须使用指定译文；匹配区分大小写并按词边界命中完整术语。翻译时命中的术语会先替换为占位符送译、译后还原。新增术语、删除术语、切换类型或修改固定译文都会自动把引用该术语的已译词条重置为需重译（译文保留，可重新翻译）。固定译文为空时保存即异步自动补译（最多 3 个已启用节点并行按票数优选一致译文，平票取优先节点）。「仅待补译」可筛选空译文 fixed；搜索框可按术语或译文关键词过滤（输入即刷新、回车立即检索、清除恢复全部）；「一键翻译」异步翻译当前范围全部 fixed 术语并显示进度、可取消；「补译待补译」按当前范围批量补译空 fixed 词条并显示进度；页面下方展示跨范围类型/译文冲突与仅大小写不同的术语提醒。</p>
       </details>
       <div class="row toolbar">
         <label>范围 <select id="termScopeSelect"><option value="global">全局</option></select></label>
         <label>类型 <select id="termKindFilter"><option value="all">全部</option><option value="keep">保留原文</option><option value="fixed">固定译文</option></select></label>
         <label><input type="checkbox" id="termPendingOnly"/> 仅待补译</label>
+        <input id="termSearchInput" type="text" class="w200" placeholder="搜术语或译文（回车立即检索）"/>
+        <button id="termSearchBtn" class="btn">搜索</button>
+        <button id="termSearchClearBtn" class="btn">清除</button>
          <button id="translateAllTermsBtn" class="btn">一键翻译</button>
          <button id="translatePendingTermsBtn" class="btn">补译待补译</button>
          <button id="translateCancelJobBtn" class="btn" style="display:none">取消补译</button>

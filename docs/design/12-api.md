@@ -32,7 +32,7 @@
 > 无 `/nodes/:id/health-check`、`/nodes/:id/stats` 端点；健康/熔断由调度器冷却期维护。
 
 ## 术语
-- `GET /glossary`：术语列表（`glossary` 表）
+- `GET /glossary`：术语分页列表（query：`scope`、`kind`、`pending`、`q` 关键词按术语/译文过滤、`page`、`pageSize`）
 - `POST /glossary/:term`：更新术语
 - `DELETE /glossary/:term`：删除术语
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）
@@ -88,7 +88,7 @@
 - `GET /logs`：日志
 
 ## 术语表（glossary）
-- `GET /glossary`、`GET /glossary/conflicts`：分页/去重列表、冲突检测（只读）
+- `GET /glossary`、`GET /glossary/conflicts`：分页/去重列表（支持 `q` 关键词搜索）、冲突检测（只读）
 - `POST /glossary/:term`：新增/编辑术语（taskId 缺省为全局，任务级术语不自动提升到全局）；写审计 `glossary.upsert`
 - `DELETE /glossary/:term`：删除术语/异步标记受影响词条；写审计 `glossary.delete`
 - `POST /glossary/batch-delete`：批量删除低频存量 candidate；写审计 `glossary.batch-delete`（target=`batch-delete`）

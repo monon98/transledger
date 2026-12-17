@@ -137,6 +137,58 @@ describe('术语待补译筛选与冲突检测路由', () => {
   });
 });
 
+describe('术语管理关键词搜索过滤', () => {
+  it('GET /glossary?q= 按术语或译文过滤（大小写不敏感、LIKE 元字符按字面量），可与范围/类型/待补译/分页组合', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertGlossaryRow(db, { term: 'Alpha', kind: 'fixed', target: '阿尔法', taskId: '', retranslate: 0, count: 3, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'alphabet', kind: 'keep', target: '', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'extracted' });
+      insertGlossaryRow(db, { term: 'Beta', kind: 'fixed', target: '', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: '100%_done', kind: 'fixed', target: '百分百', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'Scoped', kind: 'fixed', target: '范围译文', taskId: 'task-a', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      const handler = h.handlers.get('GET /glossary');
+
+      const byTerm = await handler({ query: { scope: 'global', kind: 'all', q: 'ALP', page: '1', pageSize: '50' } }, fakeReply());
+      expect(byTerm.total).toBe(2);
+      expect(byTerm.rows.map((r: any) => r.term).sort()).toEqual(['Alpha', 'alphabet']);
+
+      const byTarget = await handler({ query: { scope: 'global', kind: 'all', q: '阿尔', page: '1', pageSize: '50' } }, fakeReply());
+      expect(byTarget.total).toBe(1);
+      expect(byTarget.rows[0].term).toBe('Alpha');
+
+      // % 与 _ 按字面量匹配，不能退化成通配符
+      const literalPercent = await handler({ query: { scope: 'global', kind: 'all', q: '%', page: '1', pageSize: '50' } }, fakeReply());
+      expect(literalPercent.total).toBe(1);
+      expect(literalPercent.rows[0].term).toBe('100%_done');
+      const literalUnderscore = await handler({ query: { scope: 'global', kind: 'all', q: '_', page: '1', pageSize: '50' } }, fakeReply());
+      expect(literalUnderscore.total).toBe(1);
+      expect(literalUnderscore.rows[0].term).toBe('100%_done');
+
+      const pendingWithKeyword = await handler({ query: { scope: 'global', kind: 'all', pending: '1', q: 'Beta', page: '1', pageSize: '50' } }, fakeReply());
+      expect(pendingWithKeyword.total).toBe(1);
+      expect(pendingWithKeyword.rows[0].term).toBe('Beta');
+      const filledFixedNotPending = await handler({ query: { scope: 'global', kind: 'all', pending: '1', q: 'Alpha', page: '1', pageSize: '50' } }, fakeReply());
+      expect(filledFixedNotPending.total).toBe(0);
+
+      const taskScoped = await handler({ query: { scope: 'task-a', kind: 'all', q: '范围', page: '1', pageSize: '50' } }, fakeReply());
+      expect(taskScoped.total).toBe(1);
+      expect(taskScoped.rows[0].term).toBe('Scoped');
+      const isolated = await handler({ query: { scope: 'global', kind: 'all', q: 'Scoped', page: '1', pageSize: '50' } }, fakeReply());
+      expect(isolated.total).toBe(0);
+
+      const blankKeyword = await handler({ query: { scope: 'global', kind: 'all', q: '   ', page: '1', pageSize: '50' } }, fakeReply());
+      expect(blankKeyword.total).toBe(4);
+
+      const dedupScope = await handler({ query: { scope: 'all', kind: 'all', q: '阿尔', page: '1', pageSize: '50' } }, fakeReply());
+      expect(dedupScope.total).toBe(1);
+      expect(dedupScope.rows[0].term).toBe('Alpha');
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
 describe('任务级术语不自动提升为全局', () => {
   it('任务级新增、空 fixed 自动补译与批量补译均不创建全局行', async () => {
     const h = createFakeTaskImportHarness();

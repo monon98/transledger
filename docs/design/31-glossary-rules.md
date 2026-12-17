@@ -7,6 +7,7 @@
 > 2026-12-16 更新（第一批）：统一大小写敏感术语匹配器、抽取大小写精确聚合与周几/月份噪声过滤、空 fixed 服务端自动补译与待补译返回、translate-single/translate-all 只写 fixed 不污染 keep。
 > 2026-12-16 更新（第二批）：术语翻译多节点共识投票（单条/一键/空 fixed 自动补译/批量补译，最多 3 节点、多数票胜出，票数对称即并列时选首选节点）、空 fixed 批量补译队列（`POST /glossary/translate-pending` + 轮询 `GET /glossary/translate-jobs/:jobId`）、待补译筛选（`GET /glossary?pending=1`）、术语冲突检测（`GET /glossary/conflicts`：同词 kind/target 冲突 + 仅大小写不同提醒）。
 > 2026-12-17 更新：`POST /glossary/translate-all` 改为一键翻译异步任务（`term-all-*`），复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消及 `glossary-translate-job` 广播；只处理当前作用域 `fixed`，`keep` 与其他作用域不动；术语页「一键翻译」显示进度与当前词并支持取消。
+> 2026-12-17 更新（搜索过滤）：`GET /glossary?q=` 支持按术语或译文关键词过滤（英文大小写不敏感，`%`/`_` 按字面量），可与 `scope`/`kind`/`pending`/分页组合；术语页新增搜索框（输入防抖、回车/按钮立即检索、清除恢复全部）。
 
 ## 0. 概览：术语全链路
 
@@ -67,7 +68,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | `fixed` | 固定译文：源文按统一匹配器命中词时译文必须包含 `target`；`target` 为空时不参与门禁（待补译） | 自动抽取默认分类（`classifyKind` 一律返回 `fixed`）；用户手动新增/改类为 fixed；单条翻译无既存行时新建全局 fixed |
 | `candidate`（存量） | 门禁不参与；接口层 `normKind` 把非 `fixed` 一律映射为 `keep` | 历史数据；`POST /glossary/batch-delete` 仍可按低频清理存量 candidate |
 
-范围优先级：同一条术语在门禁、占位符替换、运行期加载时按“任务级行优先于全局行”生效；同层同名词条只取首条（精确同文再说，见 §4）。列表口径（`GET /glossary`）：`scope=all/''` 时按术语去重展示一行（全局行优先、其次频次最高任务行、`count` 求和、空 `target` 时取他行译文），并过滤孤儿行（`task_id` 指向不存在任务）；指定 scope 时按 `count DESC, term ASC` 分页（pageSize 默认 10、上限 200）。
+范围优先级：同一条术语在门禁、占位符替换、运行期加载时按“任务级行优先于全局行”生效；同层同名词条只取首条（精确同文再说，见 §4）。列表口径（`GET /glossary`）：`scope=all/''` 时按术语去重展示一行（全局行优先、其次频次最高任务行、`count` 求和、空 `target` 时取他行译文），并过滤孤儿行（`task_id` 指向不存在任务）；指定 scope 时按 `count DESC, term ASC` 分页（pageSize 默认 10、上限 200）。可选 `q=` 关键词对术语 `term` 或译文 `target` 做包含匹配（英文大小写不敏感；`%`/`_` 通过 `LIKE ... ESCAPE '\'` 按字面量匹配），先去重/过滤孤儿后再过滤关键词，与其他筛选及分页组合，响应 `total` 为当前筛选口径行数。
 
 不做跨任务自动提升：任务级新增/编辑、抽取/导入、空 fixed 自动补译、单条/一键翻译、批量补译都不会创建或改写全局行。全局行只由显式全局操作产生（`POST /glossary/:term` 不带 taskId，或 translate-single 在无任何行时新建）。
 
@@ -75,7 +76,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 待补译与冲突查看：
 
-- `GET /glossary?pending=1`：只看空 `fixed`（`kind='fixed'` 且 `target` 为 NULL/空白）的待补译术语；`scope=all/''` 仍按术语去重展示，指定 scope 且 `pending=1` 时忽略 `kind` 参数只按空 `fixed` 过滤；响应 `total` 为当前筛选口径的行数（`all` 为去重后总数，指定 scope 为数据库计数）。
+- `GET /glossary?pending=1`：只看空 `fixed`（`kind='fixed'` 且 `target` 为 NULL/空白）的待补译术语；`scope=all/''` 仍按术语去重展示，指定 scope 且 `pending=1` 时忽略 `kind` 参数只按空 `fixed` 过滤；响应 `total` 为当前筛选口径的行数（`all` 为去重后总数，指定 scope 为数据库计数）。可与 `q=` 关键词叠加过滤。
 - `GET /glossary/conflicts?scope=`：`scope` 缺省/`all` 扫描全部（先按术语去重候选），`global` 仅全局行，其他仅该任务行加全局行；返回 `{ok:true,total,conflicts}`，`conflicts` 为按 `kind → target → case` 排序的冲突数组：
   - `kind`：同一精确术语在不同作用域存在多种 `kind`（如任务级 `fixed` 与全局 `keep` 并存）；
   - `target`：同一精确术语存在多个不同的非空 `fixed` 译文（空译文不参与）；
@@ -156,7 +157,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 | `POST /glossary/translate-jobs/:jobId/cancel`（取消一键翻译 / 补译） | 对运行中任务写入取消标记并持久化 `cancel_requested`，返回 `{ok:true, job}`；任务在下一个词处理前/当前词完成后检测取消，最终状态为 `cancelled`，已成功回填的条目不回滚。非运行中或不存在于内存但已结束的任务返回 `{ok:true, job, alreadyFinished:true}`；内存缺失且库中仍为 `running` 的遗留任务直接收口为 `cancelled`。 |
 | `GET /glossary/conflicts`（术语冲突检测） | 只读接口，口径见 §1 “待补译与冲突查看”。 |
 | `POST /glossary/:term/translate`（按术语标记重译） | 不翻译术语文本本身——扫描源文按统一匹配器命中该术语的词条（跳过 `no_translation`），置需重译并入队（可指定优先节点），任务状态回 `pending`，广播 `glossary-translated` 并返回受影响计数 |
-| `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文按统一匹配器命中该术语、且译文未命中该术语的词条置需重译（跳过 `no_translation`），只标记不入队；与删术语的异步标记（§下）相互独立 |
+| `POST /glossary/:term/retranslate-affected` | 同步版定向标记：源文按统一匹配器命中该术语、且译文未命中该术语的词条置需重译并入队（跳过 `no_translation`）；`retranslated`（待选择）的 `target` 是回退源文，不能据此判定已命中术语，仍按需重译处理并清版本行；与删术语的异步标记（§下）相互独立 |
 | `POST /glossary/batch-delete` | 批量删低频存量 candidate：仅 `kind=candidate`、`count<=maxCount`、`source<>'manual'`，按 `scope`（global/任务 id/all）限定；须在带参路由前注册 |
 
 审计：术语新增/修改、删除、批量删除、翻译、单条翻译、一键翻译、补译任务完成与重译影响标记均写 `audit_log`，动作前缀 `glossary.`（`upsert` / `delete` / `batch-delete` / `translate` / `translate-single` / `translate-all` / `translate-pending` / `retranslate-affected`）；`taskId` 记录作用域任务 id（全局/全部为 `NULL`），`target` 为术语名（批量删除为 `batch-delete`），补译任务结束由 `system` 记录，`result` 按状态为 `ok`/`cancelled`/`failed`。翻译类元数据含作用域、译文摘要、节点、重置数量；单条翻译记录实际解析节点 `resolvedNodeId` 与是否 `fallback`。
@@ -174,7 +175,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 直连与节点边界：单条/一键/空 fixed 自动补译走已配置翻译节点适配器（非导入期谷歌直连抓取）；每个节点调用统一包一层超时（默认 15000ms，`GlossaryRouteDeps.termTranslateTimeoutMs` 可注入）与有限重试（默认最多 2 次尝试，`termTranslateMaxAttempts` 可注入，上限 3），仅对抛错/超时/`ok:false` 重试，译文有效性校验失败不重试；共识投票中失败节点跳过，全部无有效译文才计失败。仍无跨请求配额/限流控制。
 
-术语页交互（`web/src/pages/glossary.ts`、`web/src/main.ts`、`web/index.html`）：列表支持“仅待补译”筛选（传 `pending=1`）；单条翻译按当前选择的作用域传 `taskId`（全局/全部不传），回退节点时提示实际节点；“一键翻译”与“补译待补译”均按当前作用域启动异步任务，前端按 1 秒轮询 `GET /glossary/translate-jobs/:jobId`，工具栏 `<progress id="termJobProgress">` 与 `#termJobStatus` 展示 processed/total、成功/失败/联动重置与当前词，运行中禁用两个启动按钮并显示“取消一键翻译”/“取消补译”按钮（取消后展示已处理进度与成功数）；术语页下方展示 `GET /glossary/conflicts` 返回的冲突提醒（最多前 10 条 + 其余计数），仅提醒不自动修改词条；单条翻译弹窗候选附带票数。「手动加入」前先调 `GET /glossary/:term/frequency`（返回 `count`/`lowFrequency` 及 `exists`/`existing`）：当前范围已存在同名术语时前端直接提示并拒绝添加（提示去列表编辑已有行），请求进行中禁用按钮防连点，并发歧义由后端 `createOnly` 兜底返回 `error:'exists'`；确认不存在且频次 <5 时仍走二次确认。
+术语页交互（`web/src/pages/glossary.ts`、`web/src/main.ts`、`web/index.html`）：列表支持“仅待补译”筛选（传 `pending=1`）与关键词搜索（`#termSearchInput` 传 `q=`，输入 300ms 防抖自动刷新、回车或「搜索」立即检索、「清除」清空恢复全部，筛选变化回到第 1 页）；单条翻译按当前选择的作用域传 `taskId`（全局/全部不传），回退节点时提示实际节点；“一键翻译”与“补译待补译”均按当前作用域启动异步任务，前端按 1 秒轮询 `GET /glossary/translate-jobs/:jobId`，工具栏 `<progress id="termJobProgress">` 与 `#termJobStatus` 展示 processed/total、成功/失败/联动重置与当前词，运行中禁用两个启动按钮并显示“取消一键翻译”/“取消补译”按钮（取消后展示已处理进度与成功数）；术语页下方展示 `GET /glossary/conflicts` 返回的冲突提醒（最多前 10 条 + 其余计数），仅提醒不自动修改词条；单条翻译弹窗候选附带票数。「手动加入」前先调 `GET /glossary/:term/frequency`（返回 `count`/`lowFrequency` 及 `exists`/`existing`）：当前范围已存在同名术语时前端直接提示并拒绝添加（提示去列表编辑已有行），请求进行中禁用按钮防连点，并发歧义由后端 `createOnly` 兜底返回 `error:'exists'`；确认不存在且频次 <5 时仍走二次确认。
 
 ## 附录：与旧文档的关系
 

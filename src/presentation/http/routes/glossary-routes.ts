@@ -757,8 +757,10 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       let n = 0;
       for (const r of rows) {
         // 跳过 no_translation 状态（确定性无需翻译）
-        if (r.state === 'no_translation') continue;
-        if (r.target && containsTerm(String(r.target), term)) continue;
+        const state = String(r.state ?? '');
+        if (state === 'no_translation') continue;
+        // retranslated（待选择）的 target 是回退源文，不是已采纳译文，不能据此判定已命中术语
+        if (state !== 'retranslated' && r.target && containsTerm(String(r.target), term)) continue;
         if (r.source && containsTerm(String(r.source), term)) {
           markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx));
           n++;
@@ -769,12 +771,13 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
 
-  app.get('/glossary', { schema: { querystring: { type: 'object', properties: { scope: { type: 'string' }, kind: { type: 'string' }, pending: { type: 'string' }, pageSize: { type: 'string' }, page: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
+  app.get('/glossary', { schema: { querystring: { type: 'object', properties: { scope: { type: 'string' }, kind: { type: 'string' }, pending: { type: 'string' }, q: { type: 'string' }, pageSize: { type: 'string' }, page: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
     try {
       const q = (req?.query ?? {}) as Record<string, unknown>;
       const scope = q.scope === undefined ? 'all' : String(q.scope);
       const kind = q.kind === undefined ? 'all' : String(q.kind);
       const pendingOnly = q.pending === '1' || q.pending === 'true';
+      const keyword = (q.q == null ? '' : String(q.q)).trim();
       const pageSize = Math.min(200, Math.max(1, Number.parseInt(String(q.pageSize ?? '10'), 10) || 10));
       const page = Math.max(1, Number.parseInt(String(q.page), 10) || 1);
 
@@ -796,11 +799,15 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           cur.count = sumCount;
         }
         const deduped = [...byTerm.values()].sort((a, b) => ((b.count ?? 1) - (a.count ?? 1)) || String(a.term).localeCompare(String(b.term)));
-        const total = deduped.length;
-        return { rows: deduped.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+        const needle = keyword.toLowerCase();
+        const matched = keyword
+          ? deduped.filter((r) => String(r.term ?? '').toLowerCase().includes(needle) || String(r.target ?? '').toLowerCase().includes(needle))
+          : deduped;
+        const total = matched.length;
+        return { rows: matched.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
       }
-      const total = countGlossaryFiltered(storage.db, { scope, kind, pendingOnly });
-      const rows = listGlossaryPage(storage.db, { scope, kind, limit: pageSize, offset: (page - 1) * pageSize, pendingOnly });
+      const total = countGlossaryFiltered(storage.db, { scope, kind, pendingOnly, keyword });
+      const rows = listGlossaryPage(storage.db, { scope, kind, limit: pageSize, offset: (page - 1) * pageSize, pendingOnly, keyword });
       return { rows, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
     } catch { return { rows: [], total: 0, page: 1, pageSize: 10, totalPages: 1 }; }
   });

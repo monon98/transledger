@@ -42,4 +42,29 @@ describe('glossary mutation audit', () => {
     expect(markAudit.task_id).toBe('T');
     expect(JSON.parse(markAudit.meta)).toMatchObject({ scope: 'T', affected: 0 });
   });
+
+  it('retranslate-affected re-queues retranslated rows whose fallback target contains the term', async () => {
+    const db = h.storage.db;
+    const postRetranslate = h.handlers.get('POST /glossary/:term/retranslate-affected');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
+    ins.run('RT', 487, 'h487', 'Where’s Patch?', 'Where’s Patch?', 'reused', 'retranslated', 'gate', Date.now());
+    ins.run('RT', 488, 'h488', 'Patch is here', 'Patch 在这里', 'free', 'translated', null, Date.now());
+    ins.run('RT', 489, 'h489', 'Patch is here', '帕奇在这里', 'free', 'translated', null, Date.now());
+    db.prepare("INSERT INTO entry_versions (task_id, idx, node_id, target, selected, created_at) VALUES ('RT', 487, 'bing', '补丁在哪儿？', 0, ?)").run(Date.now());
+
+    const marked = await postRetranslate({ params: { term: 'Patch' }, query: { taskId: 'RT' }, body: {} }, fakeReply());
+    expect(marked).toMatchObject({ ok: true, affected: 2 });
+
+    const pending = db.prepare("SELECT state, state_reason, target FROM ledger WHERE task_id='RT' AND idx=487").get() as { state: string; state_reason: string; target: string };
+    expect(pending).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual', target: 'Where’s Patch?' });
+    expect(db.prepare("SELECT status FROM queue WHERE task_id='RT' AND idx=487").get()).toMatchObject({ status: 'pending' });
+    expect(db.prepare("SELECT COUNT(*) AS c FROM entry_versions WHERE task_id='RT' AND idx=487").get()).toMatchObject({ c: 0 });
+
+    const satisfied = db.prepare("SELECT state FROM ledger WHERE task_id='RT' AND idx=488").get() as { state: string };
+    expect(satisfied.state).toBe('translated');
+    expect(db.prepare("SELECT COUNT(*) AS c FROM queue WHERE task_id='RT' AND idx=488").get()).toMatchObject({ c: 0 });
+
+    const unsatisfied = db.prepare("SELECT state, state_reason FROM ledger WHERE task_id='RT' AND idx=489").get() as { state: string; state_reason: string };
+    expect(unsatisfied).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual' });
+  });
 });

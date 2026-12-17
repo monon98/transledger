@@ -12,6 +12,8 @@ export async function loadGlossary(ctx: AppContext) {
   const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(state.pageState.terms || 1), pageSize: String(pageSizeFor('terms')) });
   const pendingOnly = !!(document.getElementById('termPendingOnly') as HTMLInputElement | null)?.checked;
   if (pendingOnly) params.set('pending', '1');
+  const keyword = ((document.getElementById('termSearchInput') as HTMLInputElement | null)?.value || '').trim();
+  if (keyword) params.set('q', keyword);
   // 范围选项与术语页并发加载；仅服务端分页返回当前页数据，翻页不再全量拉取 glossary
   const [tasks, gRes, conflictsRes] = await Promise.all([
     api('/tasks').catch(() => []),

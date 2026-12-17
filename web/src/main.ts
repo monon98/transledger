@@ -84,6 +84,29 @@ function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
 document.getElementById('termScopeSelect')!.addEventListener('change', (e) => { state.termScopeFilter = (e.target as HTMLSelectElement).value; state.pageState.terms = 1; loadGlossary(); });
 document.getElementById('termKindFilter')!.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
 document.getElementById('termPendingOnly')?.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
+// 术语搜索：输入防抖自动过滤，回车/按钮立即检索，清除后恢复完整列表
+let termSearchTimer: ReturnType<typeof setTimeout> | null = null;
+const runTermSearch = () => { state.pageState.terms = 1; loadGlossary(); };
+const termSearchInput = document.getElementById('termSearchInput') as HTMLInputElement | null;
+termSearchInput?.addEventListener('input', () => {
+  if (termSearchTimer) clearTimeout(termSearchTimer);
+  termSearchTimer = setTimeout(() => { termSearchTimer = null; runTermSearch(); }, 300);
+});
+termSearchInput?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  if (termSearchTimer) { clearTimeout(termSearchTimer); termSearchTimer = null; }
+  e.preventDefault();
+  runTermSearch();
+});
+document.getElementById('termSearchBtn')?.addEventListener('click', () => {
+  if (termSearchTimer) { clearTimeout(termSearchTimer); termSearchTimer = null; }
+  runTermSearch();
+});
+document.getElementById('termSearchClearBtn')?.addEventListener('click', () => {
+  if (termSearchInput) { termSearchInput.value = ''; termSearchInput.focus(); }
+  if (termSearchTimer) { clearTimeout(termSearchTimer); termSearchTimer = null; }
+  runTermSearch();
+});
 // 手动加入术语（写入当前范围）：复用 POST /glossary/:term 的 upsert，术语不存在时即新建
 // 译文输入框仅 fixed 类型出现；fixed 未填译文时加入后自动翻译补齐
 const syncNewTermTargetVisibility = () => {
