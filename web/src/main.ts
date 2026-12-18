@@ -1,5 +1,5 @@
 import { pageSizeFor } from './state';
-import { esc, formatBytes, importStageZh } from './utils';
+import { esc, formatBytes, importStageZh, formatCheckCounts } from './utils';
 import { state } from './state';
 import { ensureAuth, api } from './api';
 import { setToken } from './auth';
@@ -1142,10 +1142,11 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
                 : (terms != null ? ('术语分析完成（候选 ' + terms + ' 条）') : '术语分析完成');
               const v = (msg as { validation?: { checked?: number; passed?: number; needsRetranslate?: number; byCheck?: Record<string, number>; byDisposition?: { toNoTranslation?: number; toKeptOriginal?: number } } }).validation;
               const vErr = (msg as { validationError?: unknown }).validationError;
+              const checkText = formatCheckCounts(v?.byCheck);
               const validationMsg = v
-                ? '；自动质量校验完成：通过 ' + (v.passed ?? 0) + '/' + (v.checked ?? 0) + '，需重译 ' + (v.needsRetranslate ?? 0)
-                  + ((v.byCheck && Object.keys(v.byCheck).length) ? '（失败检查项：' + Object.entries(v.byCheck).map(([k, n]) => esc(k) + ' ' + n).join('、') + '）' : '')
-                  + (((v.byDisposition?.toNoTranslation ?? 0) + (v.byDisposition?.toKeptOriginal ?? 0)) > 0 ? '；转无需翻译 ' + (v.byDisposition?.toNoTranslation ?? 0) + ' 条、转保留原文 ' + (v.byDisposition?.toKeptOriginal ?? 0) + ' 条' : '')
+                ? '；自动质量校验完成：通过 ' + (v.passed ?? 0) + '/' + (v.checked ?? 0) + ' 条，新置为需重译 ' + (v.needsRetranslate ?? 0) + ' 条'
+                  + (checkText ? '；未过检查项（同一条可能多项失败）：' + esc(checkText) : '')
+                  + (((v.byDisposition?.toNoTranslation ?? 0) + (v.byDisposition?.toKeptOriginal ?? 0)) > 0 ? '；翻译完成条目改判：无需翻译 ' + (v.byDisposition?.toNoTranslation ?? 0) + ' 条、保留原文 ' + (v.byDisposition?.toKeptOriginal ?? 0) + ' 条' : '')
                 : (vErr ? '；自动质量校验失败（' + esc(String(vErr)) + '），任务数据已导入，请手动全量校验' : '');
               setImportProgress({
                 stage: '导入完成',

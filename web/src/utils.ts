@@ -68,6 +68,46 @@ function failureTypeZh(err: unknown) {
   return s.length > 40 ? s.slice(0, 40) + '…' : s;
 }
 
+const CHECK_NAME_ZH: Record<string, string> = {
+  'term-gate': '术语门禁未过',
+  'term-placeholder': '术语占位符缺失',
+  'translated': '译文未完成',
+  'english-residue': '残留英文过多',
+  'non-empty-target': '译文为空',
+  'placeholder-count': '占位符数量不一致',
+  'length-ratio': '译文长度异常',
+  'special-char-runs': '特殊字符不一致',
+  'tag-sequence': '标签序列不一致',
+  '&/underscore-words': '& 或下划线开头单词数量不一致',
+};
+
+function checkNameZh(name: unknown): string {
+  const key = String(name ?? '').trim();
+  if (!key) return '';
+  if (CHECK_NAME_ZH[key]) return CHECK_NAME_ZH[key];
+  if (key.startsWith('contains-fixed-')) return '固定术语「' + key.slice('contains-fixed-'.length) + '」未保留';
+  if (key.startsWith('no-untranslated-')) return '残留未翻译标记「' + key.slice('no-untranslated-'.length) + '」';
+  return '其他校验项';
+}
+
+function formatCheckCounts(byCheck: unknown): string {
+  if (!byCheck || typeof byCheck !== 'object') return '';
+  return Object.entries(byCheck as Record<string, unknown>)
+    .filter(([, n]) => Number(n) > 0)
+    .map(([key, n]) => checkNameZh(key) + ' ' + Number(n) + ' 次')
+    .filter((part) => !part.startsWith(' '))
+    .join('、');
+}
+
+function formatCheckErrorList(raw: unknown): string {
+  const counts = new Map<string, number>();
+  for (const part of String(raw ?? '').split(',')) {
+    const label = checkNameZh(part);
+    if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts.entries()].map(([label, n]) => n > 1 ? label + ' ' + n + ' 次' : label).join('、');
+}
+
 /**
  * 审校页显示状态直读 ledger.state（后端唯一状态来源，前端不再推导）。
  * state 枚举: untranslated | translated | needs_retranslate | retranslated | no_translation | kept_original | failed
@@ -129,4 +169,4 @@ function diffTokens(aText: string, bText: string): DiffPart[] {
   return parts;
 }
 
-export { esc, formatBytes, epStatus, todayStr, statusZh, importStageZh, failureTypeZh, reviewStatusOf, reviewStatusZh, statusBadge, diffTokens };
+export { esc, formatBytes, epStatus, todayStr, statusZh, importStageZh, failureTypeZh, checkNameZh, formatCheckCounts, formatCheckErrorList, reviewStatusOf, reviewStatusZh, statusBadge, diffTokens };

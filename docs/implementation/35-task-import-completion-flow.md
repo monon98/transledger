@@ -134,7 +134,7 @@ flowchart TD
 - **`src/presentation/http/routes/ledger-routes.ts`**：`POST /ledger/validate-all` handler 收缩为「解析 taskId → 调服务 → 原样返回」；响应新增 `byCheck`、`byDisposition` 为纯增量字段，旧前端忽略未知字段。
 - **`src/infrastructure/storage/repositories/ledger.ts`**：`markLedgerNeedsRetranslate`（`:163`）增可选 `error` 参数；新增结算函数 `settleKeptOriginalEntry`（`:225`，置保留原文 + 删队列行；不复用写 `manual_keep` 的旧函数，语义相反）、`updateLedgerNeedsRetranslateReason`（`:231`，复检失败时刷新原因与检查项名）；`settleNoTranslationEntry`（`:219`）与 `restoreLedgerTranslated`（`:180`，现追加清 `error`）。
 - **`src/application/task/task-import-service.ts`（导入挂接，`:415-455`）**：写账本与模板落盘完成之后、状态结算之前同步调用全量校验（术语提取先于写账本落库，校验读到的术语集完整）；导入进度增 `validate` 阶段。**独立错误隔离**：校验抛错只记日志 + 审计 `task.import-validate/failed` + 记录 `validationError`，绝不冒泡到导入主兜底（会把已落库任务误标失败）；用户中止导入（`IMPORT_ABORTED`）例外上抛。结算计数按校验后台账现状重算：待办数 = 状态为未译 / 需重译条数，无需翻译数 = 无需翻译状态条数，任务状态据此定 `done`/`pending`；断点记录、审计 meta 与 `task-imported` 广播携带 `validation` 汇总（失败时为 `validationError`）。
-- **前端（最小承接）**：`web/src/utils.ts` 导入阶段文案增「质量校验」；`web/src/main.ts` 导入完成提示拼接自动校验摘要（通过数 / 需重译数 / 按检查项明细 / 分流转数，失败时提示手动全量校验）；`web/src/pages/review.ts` 手动校验提示追加失败检查项与分流转数明细。
+- **前端（最小承接）**：`web/src/utils.ts` 导入阶段文案增「质量校验」，并提供校验项中文文案映射（`checkNameZh` / `formatCheckCounts` / `formatCheckErrorList`）；`web/src/main.ts` 导入完成提示拼接自动校验摘要（通过数 / 需重译数 / 未过检查项中文名称 / 分流转数，失败时提示手动全量校验）；`web/src/pages/review.ts` 手动校验提示追加复核调整、未过检查项中文名称与改判条数明细；`web/src/pages/retranslate.ts` 待重译条目失败原因同样显示中文检查项名称，不向用户暴露内部检查项键名。
 
 测试覆盖：`tests/integration/http/ledger-validate.test.ts` 的 T5 用例（R1 转无需翻译、R2 转保留原文、真实残留判需重译且 `error` 含检查项名、通过行不变）；`tests/integration/http/task-import.test.ts` 的导入自动校验用例（五形态夹具端到端落态、断点记录含校验汇总、任务状态与校验后待办一致）。注：既有「继承术语」用例的人工注入需重译夹具已改为真实术语违例（保留术语在源文而译文缺失），因导入自动校验会按现行语义复检人工注入行——该用例断言的继承语义不变。
 

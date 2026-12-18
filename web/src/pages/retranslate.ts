@@ -1,6 +1,6 @@
 import { state, pageSizeFor } from '../state';
 import { api } from '../api';
-import { esc, reviewStatusOf, reviewStatusZh, diffTokens } from '../utils';
+import { esc, reviewStatusOf, reviewStatusZh, diffTokens, formatCheckErrorList } from '../utils';
 import { showToast, pager } from '../ui';
 import { errorMessage, ledgerEntryPath, loadTaskSelect, postJson, retranslateReasonZh, runTask } from './ledger-shared';
 
@@ -66,7 +66,10 @@ function buildTargetCells(entry: Record<string, unknown>, group: string, tid: st
     const reasonParts: string[] = [];
     const reasonLabel = retranslateReasonZh(entry.stateReason);
     if (reasonLabel) reasonParts.push('标记原因：' + reasonLabel);
-    if (entry.error) reasonParts.push('失败检查：' + String(entry.error));
+    if (entry.error) {
+      const checkList = formatCheckErrorList(entry.error);
+      if (checkList) reasonParts.push('失败检查：' + checkList);
+    }
     const targetCell = `${esc(entry.currentTarget || '-')} <span class="note-faint">(旧译文参照${reasonParts.length ? ' · ' + esc(reasonParts.join(' · ')) : ''})</span>`;
     const actionsCell = `<button class="small-btn" data-action="run-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">开始重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保持原文</button>${backupBtn}`;
     return { targetCell, actionsCell };

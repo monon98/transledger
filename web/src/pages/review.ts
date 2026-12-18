@@ -1,6 +1,6 @@
 import { state, pageSizeFor } from '../state';
 import { api } from '../api';
-import { esc, reviewStatusOf, reviewStatusZh, statusBadge, failureTypeZh } from '../utils';
+import { esc, reviewStatusOf, reviewStatusZh, statusBadge, failureTypeZh, formatCheckCounts } from '../utils';
 import { showToast, pager } from '../ui';
 import { errorMessage, ledgerEntryPath, loadTaskSelect, postJson, retranslateReasonZh, runTask } from './ledger-shared';
 
@@ -72,16 +72,19 @@ function formatValidateProgress(job: ValidateJob | null): string {
 
 function buildValidateDetail(res: ValidateSummary): string {
   const br = res.byReason || {};
-  let detail = '校验完成：共 ' + (res.checked ?? 0) + ' 条，通过 ' + (res.passed ?? 0) + '，置为需重译 ' + (res.needsRetranslate ?? 0) + '（术语 ' + (br.term || 0) + ' / 质量 ' + (br.qa || 0) + ' / 两者 ' + (br.term_qa || 0) + '）；复核释放保留原文 ' + (res.releasedKept ?? 0) + ' 条、无需翻译 ' + (res.releasedNoTranslation ?? 0) + ' 条';
-  if (res.releasedToNoTranslation) detail += '、转无需翻译 ' + res.releasedToNoTranslation + ' 条';
-  if (res.restoredNeeds) detail += '、恢复已译 ' + res.restoredNeeds + ' 条';
-  if (res.resetUntranslated) detail += '、空译文降待译 ' + res.resetUntranslated + ' 条';
-  if (res.byCheck && Object.keys(res.byCheck).length) {
-    detail += '；失败检查项：' + Object.entries(res.byCheck).map(([k, n]) => k + ' ' + n).join('、');
-  }
+  let detail = '校验完成：共校验 ' + (res.checked ?? 0) + ' 条，其中通过 ' + (res.passed ?? 0) + ' 条、新置为需重译 ' + (res.needsRetranslate ?? 0) + ' 条（术语原因 ' + (br.term || 0) + ' 条、质量原因 ' + (br.qa || 0) + ' 条、两者都有 ' + (br.term_qa || 0) + ' 条）';
+  const adjusted: string[] = [];
+  if (res.releasedKept) adjusted.push('原保留原文转需重译 ' + res.releasedKept + ' 条');
+  if (res.releasedNoTranslation) adjusted.push('原无需翻译转待译 ' + res.releasedNoTranslation + ' 条');
+  if (res.releasedToNoTranslation) adjusted.push('复核改判无需翻译 ' + res.releasedToNoTranslation + ' 条');
+  if (res.restoredNeeds) adjusted.push('复核恢复已译 ' + res.restoredNeeds + ' 条');
+  if (res.resetUntranslated) adjusted.push('空译文降为未翻译 ' + res.resetUntranslated + ' 条');
+  if (adjusted.length) detail += '；复核调整：' + adjusted.join('、');
+  const checkText = formatCheckCounts(res.byCheck);
+  if (checkText) detail += '；未过检查项（同一条可能多项失败）：' + checkText;
   const byDisposition = res.byDisposition;
   if (byDisposition && ((byDisposition.toNoTranslation || 0) + (byDisposition.toKeptOriginal || 0)) > 0) {
-    detail += '；转无需翻译 ' + (byDisposition.toNoTranslation || 0) + ' 条、转保留原文 ' + (byDisposition.toKeptOriginal || 0) + ' 条';
+    detail += '；翻译完成条目改判：无需翻译 ' + (byDisposition.toNoTranslation || 0) + ' 条、保留原文 ' + (byDisposition.toKeptOriginal || 0) + ' 条';
   }
   return detail;
 }
