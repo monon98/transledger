@@ -84,6 +84,7 @@ function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
 document.getElementById('termScopeSelect')!.addEventListener('change', (e) => { state.termScopeFilter = (e.target as HTMLSelectElement).value; state.pageState.terms = 1; loadGlossary(); });
 document.getElementById('termKindFilter')!.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
 document.getElementById('termPendingOnly')?.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
+document.getElementById('termTargetSource')?.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
 // 术语搜索：输入防抖自动过滤，回车/按钮立即检索，清除后恢复完整列表
 let termSearchTimer: ReturnType<typeof setTimeout> | null = null;
 const runTermSearch = () => { state.pageState.terms = 1; loadGlossary(); };
@@ -137,7 +138,7 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
       const count = Number(freq?.count ?? 0);
       if (freq?.lowFrequency && !confirm(`术语「${term}」在当前范围仅出现 ${count} 次（少于 5 次），仍要加入术语表吗？`)) return;
     } catch { /* 预览失败不阻断 */ }
-    const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual', confirmLowFrequency: true, createOnly: true }) }).catch(()=>null) as { ok?: boolean; error?: string; message?: string; reset?: number; pendingTranslation?: boolean; translationError?: string; translated?: string } | null;
+    const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual', confirmLowFrequency: true, createOnly: true }) }).catch(()=>null) as { ok?: boolean; error?: string; message?: string; reset?: number; skippedManual?: number; pendingTranslation?: boolean; translationError?: string; translated?: string } | null;
     if (r && r.ok) {
       let autoNote = '';
       if (r.pendingTranslation) {
@@ -145,7 +146,7 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
       } else if (kind === 'fixed' && !targetVal && r.translated) {
         autoNote = '，已自动翻译：' + String(r.translated);
       }
-      showToast('已加入术语：' + term + (r.reset && r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + autoNote, r.pendingTranslation ? 'error' : 'ok'); if (input) input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
+      showToast('已加入术语：' + term + (r.reset && r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + (r.skippedManual && r.skippedManual > 0 ? '，人工词条跳过 ' + r.skippedManual + ' 条' : '') + autoNote, r.pendingTranslation ? 'error' : 'ok'); if (input) input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
     } else if (r && r.error === 'exists') {
       showToast(String(r.message || ('术语「' + term + '」已存在，无需重复添加')), 'error');
     } else {
@@ -155,7 +156,7 @@ document.getElementById('addTermBtn')?.addEventListener('click', async () => {
     if (btn) btn.disabled = false;
   }
 });
-type TranslateJobView = { status?: string; processed?: number; total?: number; okCount?: number; failCount?: number; reset?: number; currentTerm?: string | null; error?: string };
+type TranslateJobView = { status?: string; processed?: number; total?: number; okCount?: number; failCount?: number; reset?: number; skippedManual?: number; currentTerm?: string | null; error?: string };
 const termJobStatusEl = () => document.getElementById('termJobStatus');
 const termJobProgressEl = () => document.getElementById('termJobProgress') as HTMLProgressElement | null;
 const termJobButtons = () => ({
@@ -194,7 +195,7 @@ const renderTermJobStatus = (label: string, job: TranslateJobView) => {
   const statusLabel = job.status === 'running' ? '中' : (job.status === 'done' ? '完成' : (job.status === 'cancelled' ? '已取消' : '失败'));
   const current = job.currentTerm ? `（当前：${job.currentTerm}）` : '';
   const statusEl = termJobStatusEl();
-  if (statusEl) statusEl.textContent = `${label}${statusLabel}：${processed}/${total}（成功 ${Number(job.okCount) || 0}，失败 ${Number(job.failCount) || 0}，联动重置 ${Number(job.reset) || 0}）${current}`;
+  if (statusEl) statusEl.textContent = `${label}${statusLabel}：${processed}/${total}（成功 ${Number(job.okCount) || 0}，失败 ${Number(job.failCount) || 0}，联动重置 ${Number(job.reset) || 0}，人工词条跳过 ${Number(job.skippedManual) || 0}）${current}`;
   const progressEl = termJobProgressEl();
   if (progressEl) {
     progressEl.max = Math.max(1, total);
@@ -241,10 +242,11 @@ const watchTermJob = async (jobId: string, label: string): Promise<void> => {
       setTermJobBusy(false);
       const okCount = Number(job.okCount) || 0;
       const failCount = Number(job.failCount) || 0;
+      const skippedNote = Number(job.skippedManual) > 0 ? `，人工词条跳过 ${Number(job.skippedManual)} 条` : '';
       if (job.status === 'done') {
-        showToast(`${label}完成：成功 ${okCount} / 失败 ${failCount}`, 'ok');
+        showToast(`${label}完成：成功 ${okCount} / 失败 ${failCount}${skippedNote}`, 'ok');
       } else if (job.status === 'cancelled') {
-        showToast(`${label}已取消：已处理 ${Number(job.processed) || 0}/${Number(job.total) || 0}（成功 ${okCount}）`, 'ok');
+        showToast(`${label}已取消：已处理 ${Number(job.processed) || 0}/${Number(job.total) || 0}（成功 ${okCount}${skippedNote}）`, 'ok');
       } else {
         showToast(`${label}失败：` + String(job.error || 'unknown'), 'error');
       }
@@ -281,6 +283,8 @@ document.getElementById('translateAllTermsBtn')!.addEventListener('click', async
       setTermJobBusy(false);
       return;
     }
+    const skippedTermRows = Number((start as { skippedManual?: unknown }).skippedManual ?? 0);
+    if (skippedTermRows > 0) showToast(`人工译文术语已跳过 ${skippedTermRows} 个；如需覆盖请勾选「覆盖人工译文」后重试`, 'ok');
     await watchTermJob(String(start.jobId), '一键翻译');
   } catch {
     hideTermJobProgress();
@@ -1183,7 +1187,8 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
             }
             scheduleLoadAll();
           } else if (msg.type === 'glossary-retranslate-done') {
-            showToast('已标记 ' + (msg.count ?? 0) + ' 条受影响词条需重译（术语：' + (msg.term || '') + '）', 'ok');
+            const skipped = Number(msg.skippedManual) || 0;
+            showToast('已标记 ' + (msg.count ?? 0) + ' 条受影响词条需重译（术语：' + (msg.term || '') + '）' + (skipped > 0 ? `；跳过 ${skipped} 条人工词条` : ''), 'ok');
           } else if (msg.type === 'task-term-done') {
             // t3 合同：task-term-done (含 terms=0; 纯中文源 candidates 为 0 系用户拍板不做CJK提取)
             if (state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId)) {

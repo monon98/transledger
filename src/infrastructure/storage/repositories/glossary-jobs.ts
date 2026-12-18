@@ -12,6 +12,7 @@ export interface GlossaryTranslateJobRow {
   ok_count: number;
   fail_count: number;
   reset_count: number;
+  skipped_manual: number;
   started_at: number;
   finished_at?: number | null;
   current_term?: string | null;
@@ -23,15 +24,16 @@ export interface GlossaryTranslateJobRow {
 
 export function upsertGlossaryTranslateJob(db: DatabaseSync, job: GlossaryTranslateJobRow): void {
   cachedPrepare(db, `INSERT INTO glossary_translate_jobs
-    (id, scope, status, total, processed, ok_count, fail_count, reset_count, started_at, finished_at, current_term, error, failures, cancel_requested, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    (id, scope, status, total, processed, ok_count, fail_count, reset_count, skipped_manual, started_at, finished_at, current_term, error, failures, cancel_requested, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET
       scope=excluded.scope, status=excluded.status, total=excluded.total, processed=excluded.processed,
       ok_count=excluded.ok_count, fail_count=excluded.fail_count, reset_count=excluded.reset_count,
+      skipped_manual=excluded.skipped_manual,
       started_at=excluded.started_at, finished_at=excluded.finished_at, current_term=excluded.current_term,
       error=excluded.error, failures=excluded.failures, cancel_requested=excluded.cancel_requested,
       updated_at=excluded.updated_at`)
-    .run(job.id, job.scope, job.status, job.total, job.processed, job.ok_count, job.fail_count, job.reset_count, job.started_at, job.finished_at ?? null, job.current_term ?? null, job.error ?? null, job.failures, job.cancel_requested, job.updated_at);
+    .run(job.id, job.scope, job.status, job.total, job.processed, job.ok_count, job.fail_count, job.reset_count, job.skipped_manual, job.started_at, job.finished_at ?? null, job.current_term ?? null, job.error ?? null, job.failures, job.cancel_requested, job.updated_at);
 }
 
 export function getGlossaryTranslateJob(db: DatabaseSync, id: string): GlossaryTranslateJobRow | undefined {

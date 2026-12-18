@@ -164,7 +164,7 @@ function escapeLike(input: string): string {
   return input.replace(/[\\%_]/g, '\\$&');
 }
 
-function listWhere(scope: string, kind: string, pendingOnly = false, keyword = ''): { whereSql: string; params: SqlVal[] } {
+function listWhere(scope: string, kind: string, pendingOnly = false, keyword = '', targetSource = 'all'): { whereSql: string; params: SqlVal[] } {
   const where: string[] = [];
   const params: SqlVal[] = [];
   if (scope === 'global') where.push("(task_id IS NULL OR task_id='')");
@@ -177,18 +177,23 @@ function listWhere(scope: string, kind: string, pendingOnly = false, keyword = '
     where.push("(term LIKE ? ESCAPE '\\' OR COALESCE(target,'') LIKE ? ESCAPE '\\')");
     params.push(pattern, pattern);
   }
+  if (targetSource === 'manual') {
+    where.push("target_source='manual'", "(target IS NOT NULL AND TRIM(target)<>'')");
+  } else if (targetSource === 'auto') {
+    where.push("COALESCE(target_source,'auto')<>'manual'", "(target IS NOT NULL AND TRIM(target)<>'')");
+  }
   return { whereSql: where.length ? ` WHERE ${where.join(' AND ')}` : '', params };
 }
 
-export function countGlossaryFiltered(db: DatabaseSync, opts: { scope: string; kind: string; pendingOnly?: boolean; keyword?: string }): number {
-  const { whereSql, params } = listWhere(opts.scope, opts.kind, !!opts.pendingOnly, opts.keyword ?? '');
+export function countGlossaryFiltered(db: DatabaseSync, opts: { scope: string; kind: string; pendingOnly?: boolean; keyword?: string; targetSource?: string }): number {
+  const { whereSql, params } = listWhere(opts.scope, opts.kind, !!opts.pendingOnly, opts.keyword ?? '', opts.targetSource ?? 'all');
   const row = cachedGet<{ c?: unknown }>(db, `SELECT COUNT(*) c FROM glossary${whereSql}`, ...params);
   const v = row?.c;
   return (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
 }
 
-export function listGlossaryPage(db: DatabaseSync, opts: { scope: string; kind: string; limit: number; offset: number; pendingOnly?: boolean; keyword?: string }): GlossaryRow[] {
-  const { whereSql, params } = listWhere(opts.scope, opts.kind, !!opts.pendingOnly, opts.keyword ?? '');
+export function listGlossaryPage(db: DatabaseSync, opts: { scope: string; kind: string; limit: number; offset: number; pendingOnly?: boolean; keyword?: string; targetSource?: string }): GlossaryRow[] {
+  const { whereSql, params } = listWhere(opts.scope, opts.kind, !!opts.pendingOnly, opts.keyword ?? '', opts.targetSource ?? 'all');
   return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary${whereSql} ORDER BY CASE WHEN source='manual' THEN 0 ELSE 1 END, COALESCE(count,1) DESC, term ASC, task_id ASC LIMIT ? OFFSET ?`, ...params, opts.limit, opts.offset);
 }
 

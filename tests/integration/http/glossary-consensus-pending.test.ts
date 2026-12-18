@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createFakeTaskImportHarness, fakeReply } from '../../helpers/test-app.js';
 import { insertGlossaryRow } from '../../../src/infrastructure/storage/repositories/glossary.js';
+import { insertImportingTask } from '../../../src/infrastructure/storage/repositories/tasks.js';
 import { registerGlossaryRoutes } from '../../../src/presentation/http/routes/glossary-routes.js';
 import type { Storage } from '../../../src/infrastructure/storage/storage.js';
 import type { TranslationNode } from '../../../src/domain/translation/node-port.js';
@@ -200,6 +201,39 @@ describe('术语待补译筛选与冲突检测路由', () => {
       const cres = await conflictHandler({ query: { scope: 'global' } }, fakeReply());
       expect(cres.ok).toBe(true);
       expect(cres.conflicts.some((c: any) => c.type === 'case' && c.terms.includes('Riley') && c.terms.includes('riley'))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('GET /glossary?targetSource= 筛选译文来源并排除空译文；全部/任务范围均生效', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertImportingTask(db, { id: 'task-a', profile: 'default', name: 'task-a', now: 1 });
+      insertGlossaryRow(db, { term: 'ManualFilled', kind: 'fixed', target: '人工译', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual', targetSource: 'manual', reviewedAt: 10 });
+      insertGlossaryRow(db, { term: 'AutoFilled', kind: 'fixed', target: '自动译', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'extracted', targetSource: 'auto' });
+      insertGlossaryRow(db, { term: 'DefaultAuto', kind: 'fixed', target: '默认自动', taskId: 'task-a', retranslate: 0, count: 1, createdAt: 1, source: 'manual' });
+      insertGlossaryRow(db, { term: 'ManualEmpty', kind: 'fixed', target: '', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'manual', targetSource: 'manual' });
+      insertGlossaryRow(db, { term: 'AutoEmpty', kind: 'fixed', target: '', taskId: '', retranslate: 0, count: 1, createdAt: 1, source: 'extracted', targetSource: 'auto' });
+      const handler = h.handlers.get('GET /glossary');
+
+      const manual = await handler({ query: { scope: 'global', kind: 'all', targetSource: 'manual', page: '1', pageSize: '50' } }, fakeReply());
+      expect(manual.total).toBe(1);
+      expect(manual.rows.map((r: any) => r.term)).toEqual(['ManualFilled']);
+
+      const auto = await handler({ query: { scope: 'all', kind: 'all', targetSource: 'auto', page: '1', pageSize: '50' } }, fakeReply());
+      expect(auto.total).toBe(2);
+      expect(auto.rows.map((r: any) => r.term).sort()).toEqual(['AutoFilled', 'DefaultAuto']);
+
+      const all = await handler({ query: { scope: 'all', kind: 'all', page: '1', pageSize: '50' } }, fakeReply());
+      expect(all.total).toBe(5);
+
+      const taskAuto = await handler({ query: { scope: 'task-a', kind: 'all', targetSource: 'auto', page: '1', pageSize: '50' } }, fakeReply());
+      expect(taskAuto.total).toBe(1);
+      expect(taskAuto.rows.map((r: any) => r.term)).toEqual(['DefaultAuto']);
+      const taskManual = await handler({ query: { scope: 'task-a', kind: 'all', targetSource: 'manual', page: '1', pageSize: '50' } }, fakeReply());
+      expect(taskManual.total).toBe(0);
     } finally {
       h.cleanup();
     }

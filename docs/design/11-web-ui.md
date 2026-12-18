@@ -46,6 +46,7 @@ WebSocket/SSE：任务进度、节点健康、日志流。
 - 日志页默认日期为当天，日期变更自动筛选，移除冗余“按日查询”，支持分页大小 20/50/100。
 - 产物大小显示 B/KB/MB，下载链接使用 download 属性。
 - 全局术语与任务术语按作用域独立存储，不自动派生/提升；任务级变更只影响该任务，全局变更影响未保有同名任务级术语的任务。
-- 术语新增/修改/删除/翻译等变更写 `glossary.*` 审计；`no_translation` 条目的自动联动与“不翻译”幂等跳过，人工强制重译需显式确认并传 `includeNoTranslation`。
-- 术语页译文下方展示 `target_source`/`target_node_id`（人工译文/自动译文 + 实际节点）；「一键翻译」默认跳过 `target_source='manual'`，仅勾选「覆盖人工译文」并确认后传 `overwriteManual=true`；批量补译只处理空 `fixed`，不覆盖已有译文。
+- 术语新增/修改/删除/翻译等变更写 `glossary.*` 审计，联动默认跳过人工台账条目并在响应 `skippedManual` 返回；`no_translation` 条目的自动联动与“不翻译”幂等跳过，人工强制重译（`retranslate-affected`）需显式确认并传 `includeNoTranslation`；需要纳入人工条目时二次确认后传 `includeManual`。
+- 术语页译文下方展示 `target_source`/`target_node_id`（人工译文/自动译文 + 实际节点）及人工确认时间 `reviewed_at`；列表支持 `targetSource=manual|auto` 来源筛选（仅看已有人工/自动译文）；「一键翻译」默认跳过 `target_source='manual'`，仅勾选「覆盖人工译文」并确认后传 `overwriteManual=true`；批量补译只处理空 `fixed`，不覆盖已有译文；修改/删除/翻译/重译联动跳过人工台账时，toast/确认提示和异步进度展示 `skippedManual` 跳过数量，`retranslate-affected` 可在二次确认后传 `includeManual=1` 强制纳入。
+- 审阅页批量「置需重译」默认跳过人工条目（`origin='manual'`/`state_reason='manual_keep'`），提示跳过数量；勾选「包含人工条目」并二次确认后传 `includeManual=true` 给 `POST /ledger/batch-retranslate`。
 - 任务列表按 id 去重，隐藏 Profile 列。

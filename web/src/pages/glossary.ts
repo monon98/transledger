@@ -3,7 +3,7 @@ import { api } from '../api';
 import { esc } from '../utils';
 import { showToast, pager } from '../ui';
 
-type TermSaveResponse = { reset?: number; translated?: string; pendingTranslation?: boolean; translationError?: string } | null;
+type TermSaveResponse = { reset?: number; skippedManual?: number; translated?: string; pendingTranslation?: boolean; translationError?: string } | null;
 
 let activeSingleTerm: string | null = null;
 
@@ -58,6 +58,8 @@ export async function loadGlossary(ctx: AppContext) {
   const params = new URLSearchParams({ scope: scopeParam, kind: kindFilter, page: String(state.pageState.terms || 1), pageSize: String(pageSizeFor('terms')) });
   const pendingOnly = !!(document.getElementById('termPendingOnly') as HTMLInputElement | null)?.checked;
   if (pendingOnly) params.set('pending', '1');
+  const targetSource = (document.getElementById('termTargetSource') as HTMLSelectElement | null)?.value || 'all';
+  if (targetSource && targetSource !== 'all') params.set('targetSource', targetSource);
   const keyword = ((document.getElementById('termSearchInput') as HTMLInputElement | null)?.value || '').trim();
   if (keyword) params.set('q', keyword);
   // 范围选项与术语页并发加载；仅服务端分页返回当前页数据，翻页不再全量拉取 glossary
@@ -107,8 +109,10 @@ export async function loadGlossary(ctx: AppContext) {
     const pendingFixed = x.kind === 'fixed' && !targetRaw;
     const targetSource = String(x.target_source ?? 'auto');
     const targetNode = x.target_node_id != null ? String(x.target_node_id) : '';
+    const reviewedAt = Number(x.reviewed_at);
+    const reviewedNote = Number.isFinite(reviewedAt) && reviewedAt > 0 ? ` · 人工确认 ${esc(new Date(reviewedAt).toLocaleString())}` : '';
     const provenance = targetRaw && (targetSource === 'manual' || targetSource === 'auto')
-      ? `<div class="hint">${targetSource === 'manual' ? '人工译文' : '自动译文'}${targetNode ? ' · ' + esc(targetNode) : ''}</div>`
+      ? `<div class="hint">${targetSource === 'manual' ? '人工译文' : '自动译文'}${targetNode ? ' · ' + esc(targetNode) : ''}${targetSource === 'manual' ? reviewedNote : ''}</div>`
       : '';
     const targetHtml = pendingFixed
       ? '<span style="color:#d97706">待补译</span>'
@@ -157,9 +161,10 @@ export async function loadGlossary(ctx: AppContext) {
       const params = new URLSearchParams();
       params.set('taskId', scope);
       try {
-        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' }) as { reset?: number; resetKept?: number } | null;
+        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '?' + params.toString(), { method: 'DELETE' }) as { reset?: number; resetKept?: number; skippedManual?: number } | null;
         const rk = Number(res?.reset ?? res?.resetKept ?? 0);
-        showToast('术语已删除' + (rk > 0 ? `，已重置 ${rk} 条相关词条为需重译（译文保留）` : ''), 'ok');
+        const skipped = Number(res?.skippedManual ?? 0);
+        showToast('术语已删除' + (rk > 0 ? `，已重置 ${rk} 条相关词条为需重译（译文保留）` : '') + (skipped > 0 ? `，跳过 ${skipped} 条人工词条` : ''), 'ok');
         row.remove();
         ctx.loadGlossary();
       } catch (e) { showToast('删除失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); ctx.loadGlossary(); }
@@ -175,10 +180,22 @@ export async function loadGlossary(ctx: AppContext) {
       if (scope) params.set('taskId', scope);
       params.set('includeNoTranslation', '1');
       try {
-        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' }) as { ok?: boolean; affected?: number; error?: string } | null;
+        type RetranslateRes = { ok?: boolean; affected?: number; skippedManual?: number; error?: string } | null;
+        const res = await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' }) as RetranslateRes;
         if (res && res.ok === false) throw new Error(res.error || '标记失败');
         const n = Number(res?.affected ?? 0);
-        showToast(n > 0 ? `已标记 ${n} 条相关词条需重译` : '没有需要重译的相关词条', 'ok');
+        const skipped = Number(res?.skippedManual ?? 0);
+        let msg = n > 0 ? `已标记 ${n} 条相关词条需重译` : '没有需要重译的相关词条';
+        if (skipped > 0) msg += `，跳过 ${skipped} 条人工词条`;
+        showToast(msg, 'ok');
+        if (skipped > 0 && confirm(`默认已跳过 ${skipped} 条人工词条；是否强制包含人工词条并置为需重译？`)) {
+          params.set('includeManual', '1');
+          const forced = await api('/glossary/' + encodeURIComponent(String(term)) + '/retranslate-affected?' + params.toString(), { method: 'POST' }) as RetranslateRes;
+          if (forced && forced.ok === false) throw new Error(forced.error || '强制标记失败');
+          const fn = Number(forced?.affected ?? 0);
+          const fs = Number(forced?.skippedManual ?? 0);
+          showToast(`已强制标记 ${fn} 条需重译` + (fs > 0 ? `，仍跳过 ${fs} 条` : ''), 'ok');
+        }
       } catch (e) { showToast('标记失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); return; }
     });
   });
@@ -198,7 +215,7 @@ export async function loadGlossary(ctx: AppContext) {
       if (resK?.pendingTranslation) {
         showToast('类型已更新，但自动翻译失败，待补译：' + String(resK.translationError || '无可用节点'), 'error');
       } else {
-        showToast('类型已更新' + (resK?.translated ? '，已自动翻译：' + resK.translated : '') + (Number(resK?.reset ?? 0) > 0 ? `，已重置 ${Number(resK?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
+        showToast('类型已更新' + (resK?.translated ? '，已自动翻译：' + resK.translated : '') + (Number(resK?.reset ?? 0) > 0 ? `，已重置 ${Number(resK?.reset ?? 0)} 条相关词条为需重译` : '') + (Number(resK?.skippedManual ?? 0) > 0 ? `，人工词条跳过 ${Number(resK?.skippedManual)} 条` : ''), 'ok');
       }
       ctx.loadGlossary();
     });
@@ -222,7 +239,7 @@ export async function loadGlossary(ctx: AppContext) {
       if (resT?.pendingTranslation) {
         showToast('空译文已保存，自动翻译失败，待补译：' + String(resT.translationError || '无可用节点'), 'error');
       } else {
-        showToast('译文已更新' + (resT?.translated ? '，已自动翻译：' + resT.translated : '') + (Number(resT?.reset ?? 0) > 0 ? `，已重置 ${Number(resT?.reset ?? 0)} 条相关词条为需重译` : ''), 'ok');
+        showToast('译文已更新' + (resT?.translated ? '，已自动翻译：' + resT.translated : '') + (Number(resT?.reset ?? 0) > 0 ? `，已重置 ${Number(resT?.reset ?? 0)} 条相关词条为需重译` : '') + (Number(resT?.skippedManual ?? 0) > 0 ? `，人工词条跳过 ${Number(resT?.skippedManual)} 条` : ''), 'ok');
       }
       ctx.loadGlossary();
     });
@@ -289,7 +306,9 @@ export async function loadGlossary(ctx: AppContext) {
           const usedNode = String(res.resolvedNodeId || chosen.nodeId);
           progress.finish('术语「' + term + '」翻译完成（' + usedNode + '）');
           const diagnostic = cands.length === 1 && nodeErrors.length ? `（${sampled} 个节点成功；${nodeErrors.slice(0, 2).join('；')}）` : '';
-          showToast('术语已翻译（' + usedNode + (res.fallback ? '，原节点不可用已回退' : '') + '）：' + (res.translated || chosen.translated || '') + diagnostic, nodeErrors.length ? 'error' : 'ok');
+          const skipped = Number(res.skippedManual ?? 0);
+          const skipNote = skipped > 0 ? `；联动人工词条跳过 ${skipped} 条` : '';
+          showToast('术语已翻译（' + usedNode + (res.fallback ? '，原节点不可用已回退' : '') + '）：' + (res.translated || chosen.translated || '') + diagnostic + skipNote, nodeErrors.length ? 'error' : 'ok');
         } else {
           const busy = !!res?.busy;
           progress.finish('术语「' + term + '」' + (busy ? '正在其他位置翻译中' : '翻译失败'));

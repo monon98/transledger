@@ -21,7 +21,9 @@
 | `target_node_id` | 术语译文节点 | 产生当前术语译文的节点 id（人工确认与自动翻译均保留真实来源节点）；无则 NULL |
 | `reviewed_at` | 术语人工确认时间 | 人工写入或确认术语译文的时间戳（毫秒）；未确认为 NULL |
 | `overwriteManual` | 一键翻译覆盖人工译文 | `POST /glossary/translate-all` 显式布尔选项；默认跳过 `target_source='manual'` 行，仅 `true` 时纳入 |
-| `includeManual` | 强制重译含人工条目 | `retranslate-affected` 与删除异步标记的显式选项；默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`） |
+| `includeManual` | 强制处理人工条目 | `retranslate-affected`、术语删除异步标记、按术语标记重译与 `POST /ledger/batch-retranslate` 的显式选项；默认跳过的台账人工条目指 `origin='manual'` 或 `state_reason='manual_keep'`；需覆盖 `target_source='manual'` 的术语译文仍由 `overwriteManual` 控制 |
+| `skippedManual` | 人工跳过计数 | 默认跳过的人工台账条目/人工术语数量；响应与异步任务进度中返回，显式 `includeManual=true` / `overwriteManual=true` 后不再跳过 |
+| `targetSource` | 术语译文来源筛选 | `GET /glossary` 查询参数 `targetSource=manual` 或 `auto`（别名 `target_source`）：只返回译文非空的人工/自动来源术语，省略或 `all` 不过滤 |
 | `pendingTranslation` | 待补译标记 | 新增/改为空 `fixed` 术语时服务端自动补译失败，行保留空译文并返回该标记，页面显示“待补译” |
 | `translate-pending` | 批量补译队列 | `POST /glossary/translate-pending` 异步补译范围内空 `fixed` 术语；`GET /glossary/translate-jobs/:jobId` 查询进度，同作用域运行中复用同一任务 |
 | `translate-all` | 一键翻译队列 | `POST /glossary/translate-all` 异步翻译当前作用域全部 `fixed` 术语；返回 `jobId`，复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消 |

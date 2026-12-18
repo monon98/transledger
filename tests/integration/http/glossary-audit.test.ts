@@ -104,4 +104,45 @@ describe('glossary mutation audit', () => {
     expect(db.prepare("SELECT state, state_reason FROM ledger WHERE task_id='RT3' AND idx=2").get()).toMatchObject({ state: 'needs_retranslate', state_reason: 'manual' });
     expect(db.prepare("SELECT status FROM queue WHERE task_id='RT3' AND idx=1").get()).toEqual({ status: 'pending' });
   });
+
+  it('术语修改与删除默认跳过人工台账条目并返回 skippedManual', async () => {
+    const db = h.storage.db;
+    const postTerm = h.handlers.get('POST /glossary/:term');
+    const delTerm = h.handlers.get('DELETE /glossary/:term');
+    const now = Date.now();
+    db.prepare("INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('SkipTerm','fixed','旧译','ST',0,10,?,'skipterm')").run(now);
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
+    ins.run('ST', 1, 'h1', 'SkipTerm here', '旧译', 'manual', 'translated', null, now);
+    ins.run('ST', 2, 'h2', 'SkipTerm here', '旧译自动', 'free', 'translated', null, now);
+
+    const updated = await postTerm({ params: { term: 'SkipTerm' }, body: { kind: 'fixed', target: '新译', taskId: 'ST', count: 10 } }, fakeReply());
+    expect(updated).toMatchObject({ ok: true, reset: 1, skippedManual: 1 });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='ST' AND idx=1").get()).toEqual({ state: 'translated' });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='ST' AND idx=2").get()).toEqual({ state: 'needs_retranslate' });
+    expect(db.prepare("SELECT COUNT(*) AS c FROM queue WHERE task_id='ST' AND idx=1").get()).toEqual({ c: 0 });
+
+    const deleted = await delTerm({ params: { term: 'SkipTerm' }, query: { taskId: 'ST' }, body: {} }, fakeReply());
+    expect(deleted).toMatchObject({ ok: true, reset: 0, skippedManual: 1 });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='ST' AND idx=1").get()).toEqual({ state: 'translated' });
+  });
+
+  it('batch-retranslate 默认跳过人工台账条目，显式 includeManual 才强制重置', async () => {
+    const db = h.storage.db;
+    const postBatch = h.handlers.get('POST /ledger/batch-retranslate');
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
+    const now = Date.now();
+    ins.run('BR', 1, 'h1', 'Hello', '人工译', 'manual', 'translated', null, now);
+    ins.run('BR', 2, 'h2', 'Hello', '保留人工译', 'manual', 'kept_original', 'manual_keep', now);
+    ins.run('BR', 3, 'h3', 'Hello', '自动译', 'free', 'translated', null, now);
+
+    const skipped = await postBatch({ body: { entries: [{ taskId: 'BR', idx: 1 }, { taskId: 'BR', idx: 2 }, { taskId: 'BR', idx: 3 }] } }, fakeReply());
+    expect(skipped).toMatchObject({ ok: true, affected: 1, skippedManual: 2, includeManual: false });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='BR' AND idx=1").get()).toEqual({ state: 'translated' });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='BR' AND idx=2").get()).toEqual({ state: 'kept_original' });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='BR' AND idx=3").get()).toEqual({ state: 'needs_retranslate' });
+
+    const forced = await postBatch({ body: { entries: [{ taskId: 'BR', idx: 1 }], includeManual: true } }, fakeReply());
+    expect(forced).toMatchObject({ ok: true, affected: 1, skippedManual: 0, includeManual: true });
+    expect(db.prepare("SELECT state FROM ledger WHERE task_id='BR' AND idx=1").get()).toEqual({ state: 'needs_retranslate' });
+  });
 });

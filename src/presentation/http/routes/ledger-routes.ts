@@ -17,6 +17,7 @@ import { validateAllEntries } from '../../../application/quality/validate-all.js
 import { childLogger } from '../../../infrastructure/logging/logger.js';
 import { randomUUID } from 'node:crypto';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
+import { isManualLedgerEntry } from '../../../domain/translation/manual-entry.js';
 
 const log = childLogger('daemon');
 
@@ -95,19 +96,23 @@ function backupManualChange(
 }
 
 export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDeps): void {
-  app.post('/ledger/batch-retranslate', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
-    const body = (req.body ?? null) as { entries?: unknown } | null;
+  app.post('/ledger/batch-retranslate', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } }, includeManual: { type: 'boolean' } } } } }, async (req) => {
+    const body = (req.body ?? null) as { entries?: unknown; includeManual?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
+    const includeManual = body?.includeManual === true;
     let affected = 0;
+    let skippedManual = 0;
     try {
       const db = storage.db;
       for (const e of entries) {
         const taskId = e?.taskId !== undefined ? String(e.taskId) : '';
         const idx = Number(e?.idx);
         if (!taskId || !Number.isFinite(idx)) continue;
+        const row = getLedgerState(db, taskId, idx);
+        if (!includeManual && isManualLedgerEntry(row)) { skippedManual++; continue; }
         affected += markLedgerRetranslate(db, taskId, idx);
       }
-      return { ok: true, affected };
+      return { ok: true, affected, skippedManual, includeManual };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 

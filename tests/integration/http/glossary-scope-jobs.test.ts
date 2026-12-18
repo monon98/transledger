@@ -219,7 +219,7 @@ describe('术语翻译作用域收口、超时重试与补译任务持久化', (
 
       // 遗留 running 任务在注册时标记为 failed
       upsertGlossaryTranslateJob(db, {
-        id: 'term-zombie', scope: 'global', status: 'running', total: 1, processed: 0, ok_count: 0, fail_count: 0, reset_count: 0,
+        id: 'term-zombie', scope: 'global', status: 'running', total: 1, processed: 0, ok_count: 0, fail_count: 0, reset_count: 0, skipped_manual: 0,
         started_at: Date.now(), finished_at: null, current_term: 'Z', error: null, failures: '[]', cancel_requested: 0, updated_at: Date.now(),
       });
       const restarted2 = captureGlossaryApp(h.storage, fastAdapters);
@@ -265,6 +265,42 @@ describe('术语翻译作用域收口、超时重试与补译任务持久化', (
       expect(targetOf(db, 'C2', '')).toBe('');
       const crow = db.prepare('SELECT status, cancel_requested FROM glossary_translate_jobs WHERE id=?').get(cstart.jobId) as Record<string, unknown>;
       expect(crow).toMatchObject({ status: 'cancelled', cancel_requested: 1 });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('translate-all 跳过人工译文术语，并把联动重置跳过的人工台账数累计到任务', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertGlossaryRow(db, { term: 'JobTermA', kind: 'fixed', target: '旧A', taskId: '', retranslate: 0, count: 10, createdAt: 1, source: 'extracted', targetSource: 'auto' });
+      insertGlossaryRow(db, { term: 'JobTermB', kind: 'fixed', target: '旧B', taskId: '', retranslate: 0, count: 10, createdAt: 1, source: 'extracted', targetSource: 'auto' });
+      insertGlossaryRow(db, { term: 'SkippedTerm', kind: 'fixed', target: '人工译', taskId: '', retranslate: 0, count: 10, createdAt: 1, source: 'manual', targetSource: 'manual' });
+      const now = Date.now();
+      const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
+      ins.run('JT', 1, 'h1', 'JobTermA here', '旧A人工', 'manual', 'translated', null, now);
+      ins.run('JT', 2, 'h2', 'JobTermA here', '旧A自动', 'free', 'translated', null, now);
+      ins.run('JT', 3, 'h3', 'JobTermB here', '旧B自动', 'free', 'translated', null, now);
+      const adapters = buildFakeAdapters(() => ({ ok: true, text: '新译' }));
+      const handlers = captureGlossaryApp(h.storage, adapters);
+
+      const start = await handlers.get('POST /glossary/translate-all')!({ body: { scope: 'global' } }, fakeReply());
+      expect(start).toMatchObject({ ok: true, total: 2, skippedManual: 1 });
+      expect(start.jobId).toBeTruthy();
+      let job: any = null;
+      for (let i = 0; i < 100; i++) {
+        const res = await handlers.get('GET /glossary/translate-jobs/:jobId')!({ params: { jobId: start.jobId } }, fakeReply());
+        job = res.job;
+        if (job.status !== 'running') break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(job).toMatchObject({ status: 'done', okCount: 2, reset: 2, skippedManual: 1 });
+      expect(targetOf(db, 'SkippedTerm', '')).toBe('人工译');
+      expect(targetOf(db, 'JobTermA', '')).toBe('新译');
+      expect(db.prepare("SELECT state FROM ledger WHERE task_id='JT' AND idx=1").get()).toEqual({ state: 'translated' });
+      expect(db.prepare("SELECT state FROM ledger WHERE task_id='JT' AND idx=2").get()).toEqual({ state: 'needs_retranslate' });
+      expect(db.prepare("SELECT state FROM ledger WHERE task_id='JT' AND idx=3").get()).toEqual({ state: 'needs_retranslate' });
     } finally {
       h.cleanup();
     }

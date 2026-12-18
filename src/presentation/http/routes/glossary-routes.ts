@@ -63,6 +63,7 @@ type TranslateJobSnapshot = {
   okCount: number;
   failCount: number;
   reset: number;
+  skippedManual: number;
   status: 'running' | 'done' | 'failed' | 'cancelled';
   startedAt: number;
   finishedAt?: number;
@@ -73,6 +74,7 @@ type TranslateJobSnapshot = {
 
 /** 术语翻译一致性优选时同时采样的节点数上限。 */
 const TERM_CONSENSUS_SAMPLE = 3;
+const RESETTABLE_LEDGER_STATES = new Set(['translated', 'retranslated', 'kept_original', 'failed']);
 
 export function registerGlossaryRoutes({ app, storage, broadcast, runInTransaction, yieldToLoop, buildAdapters: buildAdaptersOverride, termTranslateTimeoutMs, termTranslateMaxAttempts }: GlossaryRouteDeps): void {
   const getAdapterMap = (): Map<string, TranslationNode> => (buildAdaptersOverride ? buildAdaptersOverride() : buildNodeAdapterMap());
@@ -104,15 +106,17 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
    * 全局范围时仍保有同名任务级术语行的任务跳过（由任务级术语管辖）。
    * matchKinds：命中判定口径——keep 词边界、fixed 子串；类型切换时两口径都跑。
    */
-  const resetEntriesForGlossaryChange = (term: string, matchKinds: Array<'keep' | 'fixed'>, taskScope: string, opts?: { skipTasksWithTaskLevel?: boolean; newKind?: 'keep' | 'fixed'; newTarget?: string | null }): number => {
-    let total = 0;
+  const resetEntriesForGlossaryChange = (term: string, matchKinds: Array<'keep' | 'fixed'>, taskScope: string, opts?: { skipTasksWithTaskLevel?: boolean; newKind?: 'keep' | 'fixed'; newTarget?: string | null }): { reset: number; skippedManual: number } => {
+    let reset = 0;
+    let skippedManual = 0;
     try {
       const rows = findLedgerEntriesBySourceContains(storage.db, term, taskScope);
       for (const r of rows) {
         const tid = String(r.task_id ?? '');
         const idx = Number(r.idx);
         if (!tid || !Number.isFinite(idx)) continue;
-        if (isManualLedgerEntry(r as { origin?: unknown; state_reason?: unknown })) continue;
+        if (!RESETTABLE_LEDGER_STATES.has(String(r.state ?? ''))) continue;
+        if (isManualLedgerEntry(r as { origin?: unknown; state_reason?: unknown })) { skippedManual++; continue; }
         const src = String(r.source ?? '');
         // keep/fixed 与来源预筛统一走大小写敏感匹配器（ASCII 词边界，防 Roberts/Tiffany 之类子串误伤）
         const hit = matchKinds.some((k) => (k === 'keep' || k === 'fixed') && containsTerm(src, term));
@@ -121,10 +125,10 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         if (opts?.newKind === 'fixed' && opts.newTarget && containsTerm(String(r.target ?? ''), opts.newTarget)) continue;
         if (opts?.newKind === 'keep' && containsTerm(String(r.target ?? ''), term)) continue;
         if (!taskScope && opts?.skipTasksWithTaskLevel !== false && getGlossaryKindTarget(storage.db, term, tid)) continue;
-        if (markLedgerRetranslate(storage.db, tid, idx, 'glossary') > 0) total++;
+        if (markLedgerRetranslate(storage.db, tid, idx, 'glossary') > 0) reset++;
       }
     } catch (e) { log.warn({ term, error: errMsg(e) }, 'glossary change reset failed'); }
-    return total;
+    return { reset, skippedManual };
   };
 
   /** 源文命中术语的条目数（大小写敏感 + 统一词边界，供频次预览与新增术语计数共用）。 */
@@ -333,33 +337,37 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     }
     upsertGlossary(storage.db, { term, kind: String(kind), target: finalTarget != null ? String(finalTarget) : null, taskId: taskIdNorm, retranslate: body?.retranslate ? 1 : 0, count: countIn, createdAt: Date.now(), source: sourceIn, targetSource, targetNodeId, reviewedAt });
     let reset = 0;
+    let skippedManual = 0;
+    const applyReset = (result: { reset: number; skippedManual: number }): void => {
+      reset += result.reset;
+      skippedManual += result.skippedManual;
+    };
     const matchKinds = prevKind && prevKind !== kind ? [prevKind, kind] : [kind];
     // 空 fixed：允许保存但不触发译后重置，由服务端自动补译；补译成功后回填 fixed 行并联动重置。
     if (kind === 'fixed' && !finalTargetStr) {
       // 类型由 keep 切到 fixed 时 keep 规则已移除，先重置受 keep 约束的条目（即使补译失败也不沿用旧 keep）
       if (changed && prevKind && prevKind !== kind) {
-        reset += resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: null });
+        applyReset(resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: null }));
       }
       const auto = await autoTranslateTerm(term);
       if (!auto.ok) {
         log.warn({ term, kind, taskId: taskIdNorm || 'all', error: auto.error }, 'empty fixed term auto translation pending');
-        auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource, changed, reset, pendingTranslation: true, translationError: auto.error.slice(0, 200) });
-        return { ok: true, reset, pendingTranslation: true, translationError: auto.error };
+        auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource, changed, reset, skippedManual, pendingTranslation: true, translationError: auto.error.slice(0, 200) });
+        return { ok: true, reset, skippedManual, pendingTranslation: true, translationError: auto.error };
       }
       // 仅回填当前作用域的 fixed 行；keep 行不写译文
       updateFixedGlossaryTargetByTermTask(storage.db, term, taskIdNorm, auto.translated, { targetSource: 'auto', nodeId: auto.nodeId });
-      const autoReset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: 'fixed', newTarget: auto.translated });
-      reset += autoReset;
+      applyReset(resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: 'fixed', newTarget: auto.translated }));
       if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed (auto translated): reset affected entries to needs_retranslate');
-      auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: auto.translated.slice(0, 120), prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource: 'auto', changed, reset, autoTranslated: true, nodeId: auto.nodeId });
-      return { ok: true, reset, translated: auto.translated, nodeId: auto.nodeId, votes: auto.votes, sampled: auto.sampled, autoTranslated: true };
+      auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: auto.translated.slice(0, 120), prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource: 'auto', changed, reset, skippedManual, autoTranslated: true, nodeId: auto.nodeId });
+      return { ok: true, reset, skippedManual, translated: auto.translated, nodeId: auto.nodeId, votes: auto.votes, sampled: auto.sampled, autoTranslated: true };
     }
     if (changed) {
-      reset = resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: finalTargetStr });
+      applyReset(resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: finalTargetStr }));
       if (reset > 0) log.info({ term, kind, taskId: taskIdNorm || 'all', reset }, 'glossary changed: reset affected entries to needs_retranslate');
     }
-    auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: finalTargetStr ? finalTargetStr.slice(0, 120) : null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource, targetNodeId, changed, reset });
-    return { ok: true, reset };
+    auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: finalTargetStr ? finalTargetStr.slice(0, 120) : null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource, targetNodeId, changed, reset, skippedManual });
+    return { ok: true, reset, skippedManual };
   });
   app.post('/glossary/:term/translate', { schema: { body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' }, includeManual: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
@@ -443,22 +451,27 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       // 变更检测（快照须在回填前取）：新建 fixed 行或既有 fixed 行译文变化才联动重置
       const fixedChanged = fixedRows.length === 0 || fixedRows.some((r) => (r.target != null ? String(r.target) : null) !== translated);
       let reset = 0;
+      let skippedManual = 0;
+      const applyReset = (result: { reset: number; skippedManual: number }): void => {
+        reset += result.reset;
+        skippedManual += result.skippedManual;
+      };
       if (allRows.length === 0) {
         // 全库不存在任何行时，才允许在全局范围新建 fixed 行。
         insertGlossaryRow(storage.db, { term, kind: 'fixed', target: translated, taskId: '', retranslate: 0, count: 1, createdAt: Date.now(), source: 'extracted', targetSource: 'manual', targetNodeId: resolvedNodeId, reviewedAt: Date.now() });
-        reset = resetEntriesForGlossaryChange(term, ['fixed'], '', { newKind: 'fixed', newTarget: translated });
+        applyReset(resetEntriesForGlossaryChange(term, ['fixed'], '', { newKind: 'fixed', newTarget: translated }));
       } else {
         // 只回填当前作用域的 fixed 行，keep 行不写译文、不改类型。
         // 人工选择节点翻译属于显式覆盖，允许更新既有 manual 译文并记录真实节点。
         updateFixedGlossaryTargetByTermTask(storage.db, term, scope, translated, { targetSource: 'manual', nodeId: resolvedNodeId, reviewedAt: Date.now(), allowOverwriteManual: true });
         if (fixedChanged) {
-          reset = resetEntriesForGlossaryChange(term, ['fixed'], scope, { newKind: 'fixed', newTarget: translated });
+          applyReset(resetEntriesForGlossaryChange(term, ['fixed'], scope, { newKind: 'fixed', newTarget: translated }));
         }
       }
       if (reset > 0) log.info({ term, scope: scope || 'global', reset }, 'glossary translate-single: reset affected entries to needs_retranslate');
       const fallbackFinal = resolvedNodeId !== wanted;
-      auditGlossary('glossary.translate-single', term, scope, { scope: scope || 'global', nodeId: wanted, resolvedNodeId, fallback: fallbackFinal, translated: translated.slice(0, 120), targetSource: 'manual', fixedChanged, reset });
-      return { ok: true, translated, nodeId: wanted, resolvedNodeId, fallback: fallbackFinal, targetSource: 'manual', targetNodeId: resolvedNodeId, reset };
+      auditGlossary('glossary.translate-single', term, scope, { scope: scope || 'global', nodeId: wanted, resolvedNodeId, fallback: fallbackFinal, translated: translated.slice(0, 120), targetSource: 'manual', fixedChanged, reset, skippedManual });
+      return { ok: true, translated, nodeId: wanted, resolvedNodeId, fallback: fallbackFinal, targetSource: 'manual', targetNodeId: resolvedNodeId, reset, skippedManual };
     } catch (e) {
       return { ok: false, error: errMsg(e) };
     } finally {
@@ -481,7 +494,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const activeId = activeTranslateAllJobByScope.get(scopeNorm);
       const active = activeId ? translateJobs.get(activeId) : undefined;
       if (active && active.status === 'running') {
-        return { ok: true, jobId: active.id, total: active.total, reused: true, job: { ...active, failures: active.failures.slice(0, 20) } };
+        return { ok: true, jobId: active.id, total: active.total, reused: true, skippedManual, job: { ...active, failures: active.failures.slice(0, 20) } };
       }
       if (!rows.length) {
         return { ok: true, jobId: null, total: 0, okCount: 0, failCount: 0, reset: 0, results: [], skippedManual, message: skippedManual > 0 ? '人工译文术语已跳过（需 overwriteManual=true 才覆盖）' : '没有可一键翻译的 fixed 术语' };
@@ -495,7 +508,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         auditTerm: scopeNorm || 'all',
         auditTaskId: scopeNorm,
         auditActor: 'user',
-        auditExtra: { scope: scopeNorm || 'global', overwriteManual, skippedManual },
+        auditExtra: { scope: scopeNorm || 'global', overwriteManual, skippedManualTerms: skippedManual },
         jobLabel: 'translate-all',
         run: async (job) => {
           const adapterMap = getAdapterMap();
@@ -515,7 +528,9 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
                 const prevTargetStr = prevTargetAll != null ? String(prevTargetAll) : null;
                 updateFixedGlossaryTargetByTermTask(storage.db, r.term, scopeNorm, translated, { targetSource: 'auto', nodeId: tr.nodeId, allowOverwriteManual: overwriteManual });
                 if (prevTargetStr !== translated) {
-                  job.reset += resetEntriesForGlossaryChange(r.term, ['fixed'], scopeNorm, { newKind: 'fixed', newTarget: translated });
+                  const resetResult = resetEntriesForGlossaryChange(r.term, ['fixed'], scopeNorm, { newKind: 'fixed', newTarget: translated });
+                  job.reset += resetResult.reset;
+                  job.skippedManual += resetResult.skippedManual;
                 }
                 job.okCount++;
               } else {
@@ -560,6 +575,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const job: TranslateJobSnapshot = {
       id: String(row.id), scope: String(row.scope), total: Number(row.total ?? 0), processed: Number(row.processed ?? 0),
       okCount: Number(row.ok_count ?? 0), failCount: Number(row.fail_count ?? 0), reset: Number(row.reset_count ?? 0),
+      skippedManual: Number(row.skipped_manual ?? 0),
       status, startedAt: Number(row.started_at ?? 0),
       failures: parseFailures(row.failures),
     };
@@ -574,6 +590,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       upsertGlossaryTranslateJob(storage.db, {
         id: job.id, scope: job.scope, status: job.status, total: job.total, processed: job.processed,
         ok_count: job.okCount, fail_count: job.failCount, reset_count: job.reset,
+        skipped_manual: job.skippedManual,
         started_at: job.startedAt, finished_at: job.finishedAt ?? null, current_term: job.currentTerm ?? null,
         error: job.error ?? null, failures: JSON.stringify(job.failures), cancel_requested: (job.status === 'cancelled' || cancelRequestedJobs.has(job.id)) ? 1 : 0, updated_at: Date.now(),
       });
@@ -614,6 +631,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       okCount: 0,
       failCount: 0,
       reset: 0,
+      skippedManual: 0,
       status: 'running',
       startedAt: Date.now(),
       failures: [],
@@ -638,9 +656,9 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         persistJob(job);
         pruneTranslateJobs();
         broadcastJob(job);
-        log.info({ jobId: job.id, scope: opts.scope, total: job.total, ok: job.okCount, fail: job.failCount, reset: job.reset, status: job.status }, `glossary ${opts.jobLabel} finished`);
+        log.info({ jobId: job.id, scope: opts.scope, total: job.total, ok: job.okCount, fail: job.failCount, reset: job.reset, skippedManual: job.skippedManual, status: job.status }, `glossary ${opts.jobLabel} finished`);
         auditGlossary(opts.auditAction, opts.auditTerm, opts.auditTaskId, {
-          jobId: job.id, total: job.total, okCount: job.okCount, failCount: job.failCount, reset: job.reset, status: job.status,
+          jobId: job.id, total: job.total, okCount: job.okCount, failCount: job.failCount, reset: job.reset, skippedManual: job.skippedManual, status: job.status,
           ...(opts.auditExtra ?? {}),
         }, opts.auditActor, job.status === 'done' ? 'ok' : job.status === 'cancelled' ? 'cancelled' : 'failed');
       }
@@ -657,10 +675,10 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const activeId = activeTranslateJobByScope.get(scope);
       const active = activeId ? translateJobs.get(activeId) : undefined;
       if (active && active.status === 'running') {
-        return { ok: true, jobId: active.id, total: active.total, reused: true, job: { ...active, failures: active.failures.slice(0, 20) } };
+        return { ok: true, jobId: active.id, total: active.total, reused: true, skippedManual: active.skippedManual, job: { ...active, failures: active.failures.slice(0, 20) } };
       }
       const rows = listPendingFixedGlossary(storage.db, scope);
-      if (!rows.length) return { ok: true, jobId: null, total: 0, message: '没有待补译术语' };
+      if (!rows.length) return { ok: true, jobId: null, total: 0, skippedManual: 0, message: '没有待补译术语' };
       const job = startTranslateJob({
         idPrefix: 'term',
         scope,
@@ -688,7 +706,9 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
                 const current = getGlossaryKindTarget(storage.db, row.term, taskIdRow);
                 if (normKind(current?.kind) === 'fixed' && !String(current?.target ?? '').trim()) {
                   updateFixedGlossaryTargetByTermTask(storage.db, row.term, taskIdRow, tr.translated, { targetSource: 'auto', nodeId: tr.nodeId });
-                  job.reset += resetEntriesForGlossaryChange(row.term, ['fixed'], taskIdRow, { newKind: 'fixed', newTarget: tr.translated });
+                  const resetResult = resetEntriesForGlossaryChange(row.term, ['fixed'], taskIdRow, { newKind: 'fixed', newTarget: tr.translated });
+                  job.reset += resetResult.reset;
+                  job.skippedManual += resetResult.skippedManual;
                   job.okCount++;
                 }
               } else {
@@ -705,7 +725,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           }
         },
       });
-      return { ok: true, jobId: job.id, total: job.total, job: { ...job, failures: [] } };
+      return { ok: true, jobId: job.id, total: job.total, skippedManual: job.skippedManual, job: { ...job, failures: [] } };
     } catch (e) {
       return { ok: false, error: errMsg(e) };
     }
@@ -779,10 +799,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       if (existingKind) {
         // 两态术语删除都联动重置：命中词条（已结算各态，手动条目豁免）置 needs_retranslate 并入队，
         // 译文保留在台账 target；全局删除时仍保有同名任务级术语行的任务不重置
-        const reset = resetEntriesForGlossaryChange(term, [normKind(existingKind)], taskId);
+        const resetResult = resetEntriesForGlossaryChange(term, [normKind(existingKind)], taskId);
+        const reset = resetResult.reset;
+        const skippedManual = resetResult.skippedManual;
         if (reset > 0) log.info({ term, kind: normKind(existingKind), reset, taskId: taskId || 'all' }, 'glossary deleted: reset affected entries to needs_retranslate');
-        auditGlossary('glossary.delete', term, taskId, { scope: taskId || 'global', kind: normKind(existingKind), reset, resetKept: reset, retranslateAffected });
-        return { ok: true, reset, resetKept: reset };
+        auditGlossary('glossary.delete', term, taskId, { scope: taskId || 'global', kind: normKind(existingKind), reset, resetKept: reset, skippedManual, retranslateAffected });
+        return { ok: true, reset, resetKept: reset, skippedManual };
       }
       if (retranslateAffected) {
         // 异步标记受影响词条：SQL 侧 LIKE 过滤 + 分片让出事件循环，避免大 ledger 全表同步扫描阻塞删除响应（此前删除卡顿主因）
@@ -791,21 +813,21 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
             const targets = findLedgerBySourceContains(storage.db, term, taskId)
               .filter((r) => containsTerm(String(r.source ?? ''), term));
             let marked = 0;
+            let skippedManual = 0;
 
             for (let i = 0; i < targets.length; i += 500) {
               const batch = targets.slice(i, i + 500);
               runInTransaction(() => { for (const r of batch) { 
                 // 跳过 no_translation 状态的词条
                 const row = getLedgerState(storage.db, String(r.task_id), Number(r.idx));
-                if (row?.state !== 'no_translation' && (includeManual || !isManualLedgerEntry(row))) {
-                  markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx)); 
-                  marked++;
-                }
+                if (row?.state === 'no_translation') continue;
+                if (!includeManual && isManualLedgerEntry(row)) { skippedManual++; continue; }
+                if (markLedgerRetranslate(storage.db, String(r.task_id), Number(r.idx)) > 0) marked++;
               } });
               await yieldToLoop();
             }
-            log.info({ term, marked }, 'async glossary retranslate marking done');
-            broadcast({ type: 'glossary-retranslate-done', term, count: marked });
+            log.info({ term, marked, skippedManual, includeManual }, 'async glossary retranslate marking done');
+            broadcast({ type: 'glossary-retranslate-done', term, count: marked, skippedManual });
           } catch (e) {
             log.warn({ term, error: errMsg(e) }, 'async glossary retranslate marking failed');
           }
@@ -843,13 +865,15 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
 
-  app.get('/glossary', { schema: { querystring: { type: 'object', properties: { scope: { type: 'string' }, kind: { type: 'string' }, pending: { type: 'string' }, q: { type: 'string' }, pageSize: { type: 'string' }, page: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
+  app.get('/glossary', { schema: { querystring: { type: 'object', properties: { scope: { type: 'string' }, kind: { type: 'string' }, pending: { type: 'string' }, q: { type: 'string' }, targetSource: { type: 'string' }, target_source: { type: 'string' }, pageSize: { type: 'string' }, page: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
     try {
       const q = (req?.query ?? {}) as Record<string, unknown>;
       const scope = q.scope === undefined ? 'all' : String(q.scope);
       const kind = q.kind === undefined ? 'all' : String(q.kind);
       const pendingOnly = q.pending === '1' || q.pending === 'true';
       const keyword = (q.q == null ? '' : String(q.q)).trim();
+      const targetSourceRaw = q.targetSource ?? q.target_source;
+      const targetSource = targetSourceRaw === 'manual' || targetSourceRaw === 'auto' ? targetSourceRaw : 'all';
       const pageSize = Math.min(200, Math.max(1, Number.parseInt(String(q.pageSize ?? '10'), 10) || 10));
       const page = Math.max(1, Number.parseInt(String(q.page), 10) || 1);
 
@@ -858,6 +882,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       if (scope === 'all' || scope === '') {
         let allRows = listGlossaryDedupCandidates(storage.db, kind);
         if (pendingOnly) allRows = allRows.filter((r) => normKind(r.kind) === 'fixed' && !String(r.target ?? '').trim());
+        if (targetSource !== 'all') {
+          allRows = allRows.filter((r) => {
+            if (!String(r.target ?? '').trim()) return false;
+            return targetSource === 'manual' ? r.target_source === 'manual' : String(r.target_source ?? 'auto') !== 'manual';
+          });
+        }
         const byTerm = new Map<string, GlossaryRow>();
         for (const r of allRows) {
           const cur = byTerm.get(r.term);
@@ -878,8 +908,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const total = matched.length;
         return { rows: matched.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
       }
-      const total = countGlossaryFiltered(storage.db, { scope, kind, pendingOnly, keyword });
-      const rows = listGlossaryPage(storage.db, { scope, kind, limit: pageSize, offset: (page - 1) * pageSize, pendingOnly, keyword });
+      const total = countGlossaryFiltered(storage.db, { scope, kind, pendingOnly, keyword, targetSource });
+      const rows = listGlossaryPage(storage.db, { scope, kind, limit: pageSize, offset: (page - 1) * pageSize, pendingOnly, keyword, targetSource });
       return { rows, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
     } catch { return { rows: [], total: 0, page: 1, pageSize: 10, totalPages: 1 }; }
   });

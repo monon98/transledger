@@ -41,7 +41,7 @@ const BATCH_ACTIONS: BatchAction[] = [
   {
     buttonId: 'reviewMarkPageBtn',
     endpoint: '/ledger/batch-retranslate',
-    confirmText: (n) => '将当前分页 ' + n + ' 条全部置为需重译？',
+    confirmText: (n) => '将当前分页 ' + n + ' 条全部置为需重译？（默认跳过人工条目）',
     successText: (affected) => '已置为需重译 ' + affected + ' 条',
     failToast: '批量标记失败',
   },
@@ -101,11 +101,28 @@ function bindBatchActions(ctx: AppContext, pageEntries: Record<string, unknown>[
     btn.disabled = !pageEntries.length;
     btn.onclick = async () => {
       if (!pageEntries.length) return;
-      if (!confirm(action.confirmText(pageEntries.length))) return;
+      const forceManual = action.endpoint === '/ledger/batch-retranslate'
+        && !!(document.getElementById('reviewIncludeManual') as HTMLInputElement | null)?.checked;
+      if (forceManual && !confirm('已勾选「含人工条目」：将包含人工确认/手动保留的条目强制置为需重译，是否继续？')) return;
+      if (!confirm(action.confirmText(pageEntries.length) + (forceManual ? '（含人工条目）' : ''))) return;
       btn.disabled = true;
       try {
-        const res = await postJson(action.endpoint, { entries });
-        showToast(action.successText((res && res.affected) ?? pageEntries.length), 'ok');
+        const payload: Record<string, unknown> = { entries };
+        if (action.endpoint === '/ledger/batch-retranslate') payload.includeManual = forceManual;
+        const res = await postJson(action.endpoint, payload);
+        const affected = Number((res && res.affected) ?? pageEntries.length);
+        const skippedManual = Number((res && res.skippedManual) ?? 0);
+        showToast(action.successText(affected) + (skippedManual > 0 ? `，跳过人工条目 ${skippedManual} 条` : ''), 'ok');
+        if (action.endpoint === '/ledger/batch-retranslate' && skippedManual > 0 && !forceManual
+          && confirm(`已跳过 ${skippedManual} 条人工条目；是否强制包含这些人工条目并再次置为需重译？`)) {
+          try {
+            const forced = await postJson(action.endpoint, { entries, includeManual: true });
+            const fSkipped = Number((forced && forced.skippedManual) ?? 0);
+            showToast(action.successText(Number((forced && forced.affected) ?? 0)) + (fSkipped > 0 ? `，仍跳过人工条目 ${fSkipped} 条` : ''), 'ok');
+          } catch {
+            showToast('强制包含人工条目失败', 'error');
+          }
+        }
       } catch {
         showToast(action.failToast, 'error');
       }
