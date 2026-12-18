@@ -10,6 +10,8 @@ const RETRANSLATE_REASON_ZH: Record<string, string> = {
   'term+qa': '术语+校验',
   glossary: '术语变更',
   revalidate: '复核释放',
+  gate: '门禁未过',
+  structure: '结构校验未过',
 };
 
 function retranslateReasonZh(reason: unknown): string {

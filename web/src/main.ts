@@ -1140,11 +1140,13 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
               const termMsg = (terms === 0)
                 ? '术语分析完成（0 条候选；纯中文源可能无候选，属预期）'
                 : (terms != null ? ('术语分析完成（候选 ' + terms + ' 条）') : '术语分析完成');
-              const v = (msg as { validation?: { checked?: number; passed?: number; needsRetranslate?: number; byCheck?: Record<string, number>; byDisposition?: { toNoTranslation?: number; toKeptOriginal?: number } } }).validation;
+              const v = (msg as { validation?: { checked?: number; passed?: number; needsRetranslate?: number; existingNeedsRetranslate?: number; releasedZeroCandidate?: number; currentNeedsRetranslate?: number; pendingSelection?: number; untranslatedRemaining?: number; byCheck?: Record<string, number>; byDisposition?: { toNoTranslation?: number; toKeptOriginal?: number } } }).validation;
               const vErr = (msg as { validationError?: unknown }).validationError;
               const checkText = formatCheckCounts(v?.byCheck);
               const validationMsg = v
                 ? '；自动质量校验完成：通过 ' + (v.passed ?? 0) + '/' + (v.checked ?? 0) + ' 条，新置为需重译 ' + (v.needsRetranslate ?? 0) + ' 条'
+                  + ((v.existingNeedsRetranslate ?? 0) > 0 ? '；复检仍未过 ' + (v.existingNeedsRetranslate ?? 0) + ' 条' : '')
+                  + ((v.releasedZeroCandidate ?? 0) > 0 ? '；无候选待选择转需重译 ' + (v.releasedZeroCandidate ?? 0) + ' 条' : '')
                   + (checkText ? '；未过检查项（同一条可能多项失败）：' + esc(checkText) : '')
                   + (((v.byDisposition?.toNoTranslation ?? 0) + (v.byDisposition?.toKeptOriginal ?? 0)) > 0 ? '；翻译完成条目改判：无需翻译 ' + (v.byDisposition?.toNoTranslation ?? 0) + ' 条、保留原文 ' + (v.byDisposition?.toKeptOriginal ?? 0) + ' 条' : '')
                 : (vErr ? '；自动质量校验失败（' + esc(String(vErr)) + '），任务数据已导入，请手动全量校验' : '');

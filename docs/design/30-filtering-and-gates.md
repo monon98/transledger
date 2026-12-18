@@ -158,7 +158,7 @@ stateDiagram-v2
 ### 4.3 删除联动与全量校验释放
 
 - **删除术语**（`DELETE /glossary/:term`）：若当前作用域查到术语行（keep/fixed 两态一致），命中的已结算词条同步重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级术语行的任务除外；行未命中且 `retranslateAffected=1` 时异步按统一匹配器标记源文命中词条并广播 `glossary-retranslate-done`（完整口径见 31 号 §5）。
-- **全量校验**（`POST /ledger/validate-all`）：除手动调整到最终状态的条目（手动录入译文 / 手动保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；待选择其余存量统一置需重译（`revalidate`）入队重跑；`no_translation` 重判不命中 → 转待译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复已译并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回（`releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`）。
+- **全量校验**（`POST /ledger/validate-all`）：除手动调整到最终状态的条目（手动录入译文 / 手动保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；无候选版本的待选择其余存量置需重译（`revalidate`）入队重跑，有候选版本者保留待选择供人工选版；`no_translation` 重判不命中 → 转待译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复已译并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回：`needsRetranslate` 仅指本次新置，`existingNeedsRetranslate` 为已需重译复检仍未过条数，另返回 `releasedZeroCandidate` 与当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`；复核调整字段为 `releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`。
 
 ## 5. 详细：复用（增量 + 运行）
 

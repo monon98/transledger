@@ -6,6 +6,7 @@ import Fastify from 'fastify';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { registerLedgerRoutes } from '../../../src/presentation/http/routes/ledger-routes.js';
 import { validateAllEntries } from '../../../src/application/quality/validate-all.js';
+import { insertEntryVersion } from '../../../src/infrastructure/storage/repositories/versions.js';
 
 describe('ledger validate-all + batch-keep-original', () => {
   let app: ReturnType<typeof Fastify>;
@@ -41,8 +42,8 @@ describe('ledger validate-all + batch-keep-original', () => {
     const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T' } });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    // idx7 为待选择（retranslated）不参与复核：checked 5、passed 1、skipped 2
-    expect(body).toMatchObject({ ok: true, total: 7, checked: 5, passed: 1, needsRetranslate: 3, skipped: 2 });
+    // idx7 为无候选版本的待选择（retranslated）：无法选版，本次转 needs_retranslate
+    expect(body).toMatchObject({ ok: true, total: 7, checked: 6, passed: 1, needsRetranslate: 3, existingNeedsRetranslate: 0, releasedZeroCandidate: 1, currentNeedsRetranslate: 3, pendingSelection: 0, untranslatedRemaining: 2, skipped: 1 });
     expect(body.byReason).toEqual({ term: 0, qa: 2, term_qa: 1 });
     const rows = storage.db.prepare("SELECT idx, state, state_reason FROM ledger WHERE task_id='T' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null }>;
     const byIdx = new Map(rows.map((r) => [r.idx, r]));
@@ -50,7 +51,7 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(byIdx.get(3)).toMatchObject({ state: 'needs_retranslate', state_reason: 'qa' });
     expect(byIdx.get(4)).toMatchObject({ state: 'untranslated', state_reason: null });
     expect(byIdx.get(1)?.state).toBe('translated');
-    expect(byIdx.get(7)?.state).toBe('retranslated');
+    expect(byIdx.get(7)).toMatchObject({ state: 'needs_retranslate', state_reason: 'revalidate' });
     expect(byIdx.get(5)?.state).toBe('no_translation');
   });
 
@@ -175,7 +176,7 @@ describe('ledger validate-all + batch-keep-original', () => {
     const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T4' } });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body).toMatchObject({ ok: true, total: 4, checked: 2, restoredNeeds: 1, resetUntranslated: 1 });
+    expect(body).toMatchObject({ ok: true, total: 4, checked: 2, restoredNeeds: 1, resetUntranslated: 1, existingNeedsRetranslate: 1, currentNeedsRetranslate: 1 });
     const rows = db.prepare("SELECT idx, state, state_reason FROM ledger WHERE task_id='T4' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null }>;
     const byIdx = new Map(rows.map((r) => [r.idx, r]));
     expect(byIdx.get(1)).toMatchObject({ state: 'translated' });
@@ -211,6 +212,29 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(byIdx.get(3)).toMatchObject({ state: 'needs_retranslate', state_reason: 'qa' });
     expect(String(byIdx.get(3)?.error ?? '')).toContain('english-residue');
     expect(byIdx.get(4)?.state).toBe('translated');
+  });
+
+  it('validate-all resolves zero-candidate retranslated (needs_retranslate or R1) and keeps candidate retranslated selectable', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    ins.run('T8', 1, '', 'Price is {price} dollars', 'Price is {price} dollars', 'free', 'retranslated', 'gate', 'term-placeholder', now);
+    ins.run('T8', 2, '', 'img/doodads/', 'img/doodads/', 'free', 'retranslated', 'gate', 'term-placeholder', now);
+    ins.run('T8', 3, '', 'Keep this candidate', '保留此候选', 'free', 'retranslated', 'gate', 'qa', now);
+    insertEntryVersion(db, { taskId: 'T8', idx: 3, target: '保留此候选', nodeId: 'n1', selected: 1, createdAt: now });
+    const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T8' } });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.payload);
+    expect(body).toMatchObject({ ok: true, total: 3, checked: 2, needsRetranslate: 0, releasedZeroCandidate: 1, releasedToNoTranslation: 1, currentNeedsRetranslate: 1, pendingSelection: 1, untranslatedRemaining: 0, skipped: 1 });
+    const rows = db.prepare("SELECT idx, state, state_reason, error FROM ledger WHERE task_id='T8' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null; error: string | null }>;
+    const byIdx = new Map(rows.map((r) => [r.idx, r]));
+    expect(byIdx.get(1)).toMatchObject({ state: 'needs_retranslate', state_reason: 'revalidate', error: 'term-placeholder' });
+    expect(byIdx.get(2)).toMatchObject({ state: 'no_translation', state_reason: 'id' });
+    expect(byIdx.get(3)).toMatchObject({ state: 'retranslated' });
+    const q1 = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T8' AND idx=1 AND status='pending'").get() as { c: number }).c);
+    const q2 = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T8' AND idx=2").get() as { c: number }).c);
+    expect(q1).toBe(1);
+    expect(q2).toBe(0);
   });
 
   it('GET /ledger paged applies status/keyword/regex filters server-side with counts', async () => {

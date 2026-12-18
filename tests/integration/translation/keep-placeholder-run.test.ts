@@ -113,16 +113,16 @@ describe('keep-original placeholder fine caliber', () => {
     expect(String(row.target)).toBe(SOURCE);
   }, 30000);
 
-  it('fixed 丢失（候选含 keep 词）→ 不进保留，首译全节点失败落待选择', async () => {
+  it('fixed 丢失（候选含 keep 词）→ 不进保留，首译全节点失败无候选落需重译', async () => {
     const row = await runCase('kph-fixed', 'drop-fixed', { state: 'untranslated', target: null });
-    expect(row.state).toBe('retranslated');
+    expect(row.state).toBe('needs_retranslate');
     expect(String(row.target)).toBe(SOURCE);
     expect(String(row.error ?? '')).toContain('term-placeholder');
   }, 30000);
 
-  it('keep 与 fixed 同时丢失 → 细口径拦截，重译条目落待选择而非保留', async () => {
+  it('keep 与 fixed 同时丢失 → 细口径拦截，重译条目无候选落需重译而非保留', async () => {
     const row = await runCase('kph-both', 'drop-all', { state: 'needs_retranslate', target: '旧译文没有保留词' });
-    expect(row.state).toBe('retranslated');
+    expect(row.state).toBe('needs_retranslate');
     expect(String(row.error ?? '')).toContain('term-placeholder');
   }, 30000);
 });

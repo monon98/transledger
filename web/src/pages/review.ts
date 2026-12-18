@@ -8,6 +8,11 @@ interface ValidateSummary {
   checked?: number;
   passed?: number;
   needsRetranslate?: number;
+  existingNeedsRetranslate?: number;
+  releasedZeroCandidate?: number;
+  currentNeedsRetranslate?: number;
+  pendingSelection?: number;
+  untranslatedRemaining?: number;
   byReason?: Record<string, number>;
   releasedKept?: number;
   releasedNoTranslation?: number;
@@ -73,10 +78,12 @@ function formatValidateProgress(job: ValidateJob | null): string {
 function buildValidateDetail(res: ValidateSummary): string {
   const br = res.byReason || {};
   let detail = '校验完成：共校验 ' + (res.checked ?? 0) + ' 条，其中通过 ' + (res.passed ?? 0) + ' 条、新置为需重译 ' + (res.needsRetranslate ?? 0) + ' 条（术语原因 ' + (br.term || 0) + ' 条、质量原因 ' + (br.qa || 0) + ' 条、两者都有 ' + (br.term_qa || 0) + ' 条）';
+  if ((res.existingNeedsRetranslate || 0) > 0) detail += '；复检仍未过 ' + res.existingNeedsRetranslate + ' 条';
   const adjusted: string[] = [];
   if (res.releasedKept) adjusted.push('原保留原文转需重译 ' + res.releasedKept + ' 条');
   if (res.releasedNoTranslation) adjusted.push('原无需翻译转待译 ' + res.releasedNoTranslation + ' 条');
   if (res.releasedToNoTranslation) adjusted.push('复核改判无需翻译 ' + res.releasedToNoTranslation + ' 条');
+  if (res.releasedZeroCandidate) adjusted.push('无候选待选择转需重译 ' + res.releasedZeroCandidate + ' 条');
   if (res.restoredNeeds) adjusted.push('复核恢复已译 ' + res.restoredNeeds + ' 条');
   if (res.resetUntranslated) adjusted.push('空译文降为未翻译 ' + res.resetUntranslated + ' 条');
   if (adjusted.length) detail += '；复核调整：' + adjusted.join('、');
@@ -86,6 +93,11 @@ function buildValidateDetail(res: ValidateSummary): string {
   if (byDisposition && ((byDisposition.toNoTranslation || 0) + (byDisposition.toKeptOriginal || 0)) > 0) {
     detail += '；翻译完成条目改判：无需翻译 ' + (byDisposition.toNoTranslation || 0) + ' 条、保留原文 ' + (byDisposition.toKeptOriginal || 0) + ' 条';
   }
+  const current: string[] = [];
+  if ((res.currentNeedsRetranslate || 0) > 0) current.push('需重译 ' + res.currentNeedsRetranslate + ' 条');
+  if ((res.pendingSelection || 0) > 0) current.push('待选择 ' + res.pendingSelection + ' 条');
+  if ((res.untranslatedRemaining || 0) > 0) current.push('未翻译 ' + res.untranslatedRemaining + ' 条');
+  if (current.length) detail += '；当前状态：' + current.join('、');
   return detail;
 }
 

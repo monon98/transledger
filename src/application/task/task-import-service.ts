@@ -431,7 +431,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         try { insertAudit(importDb, { id: randomUUID(), taskId: id, actor: '', action: 'task.import-validate', target: id, result: 'failed', ts: Date.now(), meta: JSON.stringify({ total, error: validationError }) }); } catch (e) { logSwallowed('task-import-service.ts', e); }
       }
       const validationMeta = validationSummary
-        ? { validation: { checked: validationSummary.checked, passed: validationSummary.passed, needsRetranslate: validationSummary.needsRetranslate, byReason: validationSummary.byReason, byCheck: validationSummary.byCheck, byDisposition: validationSummary.byDisposition, scope: incrementalValidate ? 'incremental' : 'full', ...(incrementalValidate ? { reusedSkipped: reusedRows.length } : {}), durationMs: validationSummary.durationMs } }
+        ? { validation: { checked: validationSummary.checked, passed: validationSummary.passed, needsRetranslate: validationSummary.needsRetranslate, existingNeedsRetranslate: validationSummary.existingNeedsRetranslate, releasedZeroCandidate: validationSummary.releasedZeroCandidate, currentNeedsRetranslate: validationSummary.currentNeedsRetranslate, pendingSelection: validationSummary.pendingSelection, untranslatedRemaining: validationSummary.untranslatedRemaining, byReason: validationSummary.byReason, byCheck: validationSummary.byCheck, byDisposition: validationSummary.byDisposition, scope: incrementalValidate ? 'incremental' : 'full', ...(incrementalValidate ? { reusedSkipped: reusedRows.length } : {}), durationMs: validationSummary.durationMs } }
         : validationError
           ? { validationError }
           : {};

@@ -114,7 +114,7 @@ describe('term placeholder run path', () => {
     expect(freeStats?.placeholderStats.strings).toEqual(expect.arrayContaining(['⟦T0⟧', '⟦T1⟧']));
   }, 30000);
 
-  it('node stripping brackets (bare Tn) fails strict count and settles retranslated', async () => {
+  it('node stripping brackets (bare Tn) fails strict count without candidates and settles needs_retranslate', async () => {
     ctl.mode = 'strip';
     const storage = createStorage(join(dir, 'strip.db'));
     storages.push(storage);
@@ -124,7 +124,7 @@ describe('term placeholder run path', () => {
     await svc.runTask('tph-strip');
     await vi.waitFor(() => { expect(runningTasks.has('tph-strip')).toBe(false); }, { timeout: 20000, interval: 50 });
     const row = storage.db.prepare('SELECT source,target,state,state_reason,error FROM ledger WHERE task_id=? AND idx=0').get('tph-strip') as any;
-    expect(row.state).toBe('retranslated');
+    expect(row.state).toBe('needs_retranslate');
     expect(String(row.target)).toBe(source);
     expect(String(row.error ?? '')).toContain('term-placeholder');
     const versions = storage.db.prepare('SELECT COUNT(*) AS c FROM entry_versions WHERE task_id=? AND idx=0').get('tph-strip') as { c: number };

@@ -29,6 +29,14 @@ export interface ValidateAllSummary {
   checked: number;
   passed: number;
   needsRetranslate: number;
+  /** 已在 needs_retranslate、本次复检仍未过门禁的条数（与 needsRetranslate 的新置口径分开）。 */
+  existingNeedsRetranslate: number;
+  /** 无候选版本的 retranslated 待选择条目：本次降级/改判的条数。 */
+  releasedZeroCandidate: number;
+  /** 校验结束时台账当前状态计数（全任务口径，与 idxFilter 无关）。 */
+  currentNeedsRetranslate: number;
+  pendingSelection: number;
+  untranslatedRemaining: number;
   byReason: { term: number; qa: number; term_qa: number };
   /** 按失败检查项名计数（同一行可计多项；术语门禁失败记 term-gate）。 */
   byCheck: Record<string, number>;
@@ -90,6 +98,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     let releasedKept = 0; let releasedNoTranslation = 0;
     let releasedToNoTranslation = 0;
     let restoredNeeds = 0; let resetUntranslated = 0;
+    let existingNeedsRetranslate = 0;
+    let releasedZeroCandidate = 0;
     let processed = 0;
     const keepTerms = terms.filter((x) => x.kind === 'keep').map((x) => x.term);
     const byReason = { term: 0, qa: 0, term_qa: 0 };
@@ -219,11 +229,35 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           } else {
             const reason = !gate.termOk && !gate.qaOk ? 'term+qa' : !gate.termOk ? 'term' : 'qa';
             countFailedChecks(gate.failedCheckNames);
+            existingNeedsRetranslate++;
             try { updateLedgerNeedsRetranslateReason(db, taskId, idx, reason, gate.failedCheckNames.join(',')); } catch { skipped++; }
           }
           continue;
         }
-        // retranslated 现为待选择语义（未采纳），不按采纳译文复核
+        // retranslated 待选择：有候选版本时保留供人工选版，不做静态复核；
+        // 无候选（占位符严格校验失败不入册等）无法“选择”，按待重译结算：命中 R1 转无需翻译，否则置需重译并入队。
+        // 这样历史遗留的无候选待选择在下一次全量校验中可恢复，不再永久卡死。
+        if (state === 'retranslated') {
+          if (hasEntryVersions(db, taskId, idx)) { skipped++; continue; }
+          checked++;
+          if (source.trim()) {
+            const clsP = classifyCached(source);
+            if (clsP.skipReason !== null) {
+              try { settleNoTranslationEntry(db, taskId, idx, clsP.skipReason); releasedToNoTranslation++; } catch { skipped++; }
+              continue;
+            }
+          }
+          let priorError = '';
+          try {
+            const er = db.prepare('SELECT error FROM ledger WHERE task_id=? AND idx=?').get(taskId, idx) as { error?: unknown } | undefined;
+            priorError = String(er?.error ?? '');
+          } catch { /* 读取失败时按无先前错误处理 */ }
+          let marked = 0;
+          try { marked = markLedgerNeedsRetranslate(db, taskId, idx, 'revalidate', priorError || undefined); } catch { skipped++; }
+          if (marked > 0) releasedZeroCandidate++; else skipped++;
+          continue;
+        }
+        // 其他非 translated 状态不参与有译文复核
         if (state !== 'translated') { skipped++; continue; }
         if (!source.trim()) { skipped++; continue; }
         checked++;
@@ -251,9 +285,17 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     }
     const durationMs = Date.now() - validateStart;
     const needsRetranslate = byReason.term + byReason.qa + byReason.term_qa;
-    log?.info({ taskId, total: progressTotal, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs }, 'validate-all done');
-    auditValidate(db, taskId, 'ok', { total: progressTotal, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs });
-    return { ok: true, taskId, total: progressTotal, checked, passed, needsRetranslate, byReason, byCheck, byDisposition, releasedKept, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs };
+    const countState = (st: string): number => {
+      const r = db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state=?').get(taskId, st) as { c?: unknown } | undefined;
+      const v = r?.c;
+      return (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
+    };
+    const currentNeedsRetranslate = countState('needs_retranslate');
+    const pendingSelection = countState('retranslated');
+    const untranslatedRemaining = countState('untranslated');
+    log?.info({ taskId, total: progressTotal, checked, passed, needsRetranslate, existingNeedsRetranslate, releasedZeroCandidate, currentNeedsRetranslate, pendingSelection, untranslatedRemaining, byReason, byCheck, byDisposition, releasedKept, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs }, 'validate-all done');
+    auditValidate(db, taskId, 'ok', { total: progressTotal, checked, passed, needsRetranslate, existingNeedsRetranslate, releasedZeroCandidate, currentNeedsRetranslate, pendingSelection, untranslatedRemaining, byReason, byCheck, byDisposition, releasedKept, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs });
+    return { ok: true, taskId, total: progressTotal, checked, passed, needsRetranslate, existingNeedsRetranslate, releasedZeroCandidate, currentNeedsRetranslate, pendingSelection, untranslatedRemaining, byReason, byCheck, byDisposition, releasedKept, releasedNoTranslation, releasedToNoTranslation, restoredNeeds, resetUntranslated, skipped, durationMs };
   } catch (e) {
     rollbackTxn();
     // 导入中止信号（IMPORT_ABORTED）不是校验失败：不写 failed 审计、原样上抛由导入协程处置

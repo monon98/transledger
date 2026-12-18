@@ -1,7 +1,8 @@
 /**
  * 全节点串行遍历/收集阶段集成测试（门禁终态统一待选择）：
  * - 任一节点候选通过全部判定 → 采纳 translated、清除全部版本行、译文落库；
- * - 全节点判定失败 → retranslated 待选择，版本行保留各候选（相同文本去重），error 为最后候选失败名。
+ * - 全节点判定失败且有候选 → retranslated 待选择，版本行保留各候选（相同文本去重），error 为最后候选失败名；
+ * - 全节点判定失败且无候选（占位符严格校验未入册）→ needs_retranslate，避免无版本可选却占据待选择。
  * token 编号：Zephyr Blade(12)=T0(fixed)、Dragon(6)=T1(keep)，token 形如 ⟦Tn⟧。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';
@@ -101,7 +102,7 @@ describe('gate-fail collection over all nodes', () => {
   const storages: Storage[] = [];
   afterAll(() => {
     for (const s of storages) { try { s.db.close(); } catch { /* 已关闭 */ } }
-    for (const t of ['gfc-adopt', 'gfc-allfail', 'gfc-structure', 'gfc-dedupe']) {
+    for (const t of ['gfc-adopt', 'gfc-allfail', 'gfc-structure', 'gfc-dedupe', 'gfc-recover']) {
       rmSync(join(process.cwd(), 'data', 'output', `${t}.json`), { force: true });
     }
     rmSync(dir, { recursive: true, force: true });
@@ -130,9 +131,9 @@ describe('gate-fail collection over all nodes', () => {
     expect(versions).toEqual([]);
   }, 30000);
 
-  it('占位符缺失的全节点失败 → 不写入候选版本，error 标记 term-placeholder', async () => {
+  it('占位符缺失的全节点失败 → 无候选版本时降级 needs_retranslate，error 标记 term-placeholder', async () => {
     const { row, versions, calls } = await runCase('gfc-allfail', { state: 'untranslated', target: null }, 'drop-fixed', 'drop-fixed');
-    expect(row.state).toBe('retranslated');
+    expect(row.state).toBe('needs_retranslate');
     expect(String(row.target)).toBe(SOURCE);
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(String(row.error ?? '')).toContain('term-placeholder');
@@ -151,5 +152,31 @@ describe('gate-fail collection over all nodes', () => {
     const { row, versions } = await runCase('gfc-dedupe', { state: 'untranslated', target: null }, 'structure', 'structure');
     expect(row.state).toBe('retranslated');
     expect(versions.length).toBe(1);
+  }, 30000);
+
+  it('零候选降级后再次开始运行会自动补队列并成功采纳', async () => {
+    ctl.calls.length = 0;
+    ctl.free = 'drop-fixed';
+    ctl.internal = 'drop-fixed';
+    const storage = createStorage(join(dir, 'gfc-recover.db'));
+    storages.push(storage);
+    seedTask(storage.db, 'gfc-recover', { state: 'untranslated', target: null });
+    const { svc, runningTasks } = makeSvc(storage);
+    await svc.runTask('gfc-recover');
+    await vi.waitFor(() => { expect(runningTasks.has('gfc-recover')).toBe(false); }, { timeout: 20000, interval: 50 });
+    let row = storage.db.prepare('SELECT state,error FROM ledger WHERE task_id=? AND idx=0').get('gfc-recover') as any;
+    expect(row.state).toBe('needs_retranslate');
+    expect(String(row.error ?? '')).toContain('term-placeholder');
+    expect(Number((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='gfc-recover'").get() as { c: number }).c)).toBe(0);
+    expect(storage.db.prepare("SELECT COUNT(*) c FROM entry_versions WHERE task_id='gfc-recover'").get()).toEqual({ c: 0 });
+    ctl.free = 'pass';
+    ctl.internal = 'pass';
+    await svc.runTask('gfc-recover');
+    await vi.waitFor(() => { expect(runningTasks.has('gfc-recover')).toBe(false); }, { timeout: 20000, interval: 50 });
+    row = storage.db.prepare('SELECT state,target FROM ledger WHERE task_id=? AND idx=0').get('gfc-recover') as any;
+    expect(row.state).toBe('translated');
+    expect(String(row.target)).toContain('泽菲尔之刃');
+    expect(String(row.target)).toContain('Dragon');
+    expect(Number((storage.db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='gfc-recover'").get() as { c: number }).c)).toBe(0);
   }, 30000);
 });

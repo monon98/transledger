@@ -34,7 +34,7 @@ import {
   TaskRowSchema,
 } from '../../domain/translation/api-schemas.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
-import { recordEntryVersionAttempt, deleteEntryVersionsByIdx } from '../../infrastructure/storage/repositories/versions.js';
+import { recordEntryVersionAttempt, deleteEntryVersionsByIdx, countEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
 import { iterateLedgerExportRowsSorted } from '../../infrastructure/storage/repositories/ledger.js';
 import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
@@ -209,6 +209,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     runningTasks.add(id);
     // 残留 claimed 回滚 pending（崩溃/强杀时在途批次遗留，否则永远不会被重新认领）
     try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch (e) { logSwallowed('run-translation.ts', e); }
+    // 兜底：needs_retranslate 是明确的可重跑状态；即使队列行缺失（例如无候选待选择降级、历史数据），开始运行时也补 pending 队列
+    // 零候选降级发生在本次收集结束、不在此处入队，避免同一轮 worker 立刻再次领取形成原地重试循环
+    try {
+      storage.db.prepare("INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) SELECT task_id, idx, source_hash, 'pending', NULL, 1, NULL FROM ledger WHERE task_id=? AND state='needs_retranslate'").run(id);
+    } catch (e) { logSwallowed('run-translation.ts', e); }
     // 代理池配置一次性下发：开始翻译时把保存的待应用快照真正应用到代理池
     try { applyProxySettingsSnapshot(); } catch (e) { log.warn({ taskId: id, error: errMsg(e) }, 'apply proxy settings snapshot failed'); }
     taskStopFlags.delete(id);
@@ -811,6 +816,19 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               }
               if (!adopted && lastFailNames) {
                 try { storage.db.prepare('UPDATE ledger SET error=? WHERE task_id=? AND idx=?').run(lastFailNames, id, bb.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
+              }
+              // 全节点失败且没有任何候选版本（典型：术语占位符严格校验失败，候选按约定不入册）：
+              // 继续留在待选择会让用户在“选择版本”里无版本可选、且队列已删，彻底卡死；降级为需重译并保留失败检查名。
+              // 不在此处补队列，防止本轮 worker 立刻再次领取造成循环；下一次开始翻译/重译时由 runTask 入口统一补 pending。
+              if (!adopted) {
+                let candidateCount = 0;
+                try { candidateCount = countEntryVersions(storage.db, id, bb.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
+                if (candidateCount === 0) {
+                  try {
+                    storage.db.prepare("UPDATE ledger SET state='needs_retranslate' WHERE task_id=? AND idx=? AND state='retranslated'").run(id, bb.idx);
+                    log.info({ taskId: id, idx: bb.idx, error: lastFailNames }, 'pending selection has no candidate versions; downgraded to needs_retranslate');
+                  } catch (e) { logSwallowed('run-translation.ts', e); }
+                }
               }
             }
           }
