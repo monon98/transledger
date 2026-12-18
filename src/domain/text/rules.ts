@@ -11,7 +11,7 @@
  *
  * 单项谓词实现见 special.ts，本文件只做组合与顺序（顺序即优先级：numeric > code > dollar-ref > id > command）。
  */
-import { isCallExpressionCodeText, isCamelCaseCommand, isColonNumberCodeText, isCommandSequenceText, isControlSequenceLineText, isFilenameText, isHexColorText, isIdTokenText, isNoTranslationText, isNotetagLineText, isPascalCaseCommand, isPureCodeText, isPureSymbolText, isQuoteFragmentText, isResourcePathText, isVariableRefText } from './special.js';
+import { isCallExpressionCodeText, isCamelCaseCommand, isCodeCommentText, isCodeExpressionText, isColonNumberCodeText, isCommandSequenceText, isControlSequenceLineText, isCssDeclarationText, isFilenameText, isHexColorText, isIdTokenText, isNoTranslationText, isNotetagLineText, isPascalCaseCommand, isPluginDiagnosticText, isPluginRequirementText, isPureCodeText, isPureSymbolText, isQuoteFragmentText, isResourcePathText, isShaderCodeText, isVariableRefText } from './special.js';
 
 /** 规则作用域：generic 通用 / rvpacker 格式专属。 */
 export type RuleScope = 'generic' | 'rvpacker';
@@ -50,6 +50,12 @@ export const TEXT_RULES: readonly TextRule[] = [
   { id: 'id-token', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isIdTokenText(t) },
   { id: 'resource-path', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isResourcePathText(t) },
   { id: 'filename', scope: 'generic', disposition: 'skip', skipReason: 'id', matches: (t) => isFilenameText(t) },
+  { id: 'code-comment', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isCodeCommentText(t) },
+  { id: 'code-expression', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isCodeExpressionText(t) },
+  { id: 'plugin-requirement', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isPluginRequirementText(t) },
+  { id: 'shader-code', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isShaderCodeText(t) },
+  { id: 'plugin-diagnostic', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isPluginDiagnosticText(t) },
+  { id: 'css-declaration', scope: 'generic', disposition: 'skip', skipReason: 'code', matches: (t) => isCssDeclarationText(t) },
   { id: 'pascal-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isPascalCaseCommand(t) },
   { id: 'camel-command', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isCamelCaseCommand(t) },
   { id: 'command-sequence', scope: 'generic', disposition: 'skip', skipReason: 'command', matches: (t) => isCommandSequenceText(t) },

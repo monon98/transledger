@@ -78,7 +78,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const allowedResidueWords = allowedResidueWordsFromTerms(terms);
     // 增量校验签名：via source+target+术语集摘要+规则版本；签名一致的已译行跳过全部门禁（口径 checked/passed 不变）。
     // 规则/门禁逻辑变更时必须递增 RULES_VERSION，否则存量行会被旧签名误跳过。
-    const RULES_VERSION = 'rv2';
+    const RULES_VERSION = 'rv4';
     const termsDigest = createHash('sha256').update(terms.map((x) => `${x.term.length}:${x.term}${x.kind}${x.translation.length}:${x.translation}`).sort().join('|')).digest('hex').slice(0, 16);
     const sigOf = (source: string, target: string): string => createHash('sha256').update(`${source.length}:${source}${target.length}:${target}${termsDigest}${RULES_VERSION}`).digest('hex').slice(0, 32);
     // 流式分批扫描：总数先取计数，逐页读取逐条判定，避免一次性载入整个任务行集（15 万行级）压爆内存上限

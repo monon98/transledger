@@ -193,6 +193,13 @@ export function isVariableRefText(text: string): boolean {
  */
 export function isIdTokenText(text: string): boolean {
   const t = text.trim();
+  // 事件/资源/导出工具标记（可带简短显示名或附加 JSON/metadata 文本）
+  if (/^MTool_Meta_[A-Za-z0-9_]+\b/.test(t)) return true;
+  if (/^EV\d{2,}(?:\s*[-–—:]\s*[A-Za-z0-9_ +.'/&()]+|\s+[A-Za-z0-9_ +.'/&()]+)?$/.test(t)) return true;
+  if (/^GAL\+(?:\s+[A-Za-z0-9_+.'-]+(?:\s+[A-Za-z0-9_+.'-]+)*)?$/.test(t)) return true;
+  // 井号标记（#sort、#pD.）与代码成员引用（MiniSignal#has）：无空白技术 token
+  if (/^#[A-Za-z][\w./-]*$/.test(t)) return true;
+  if (/^[A-Za-z_$][\w$]*#[\w$]+$/.test(t)) return true;
   // 全大写标签 + 数字参数行（MOUSE ICON 1516）：≥2 个全大写字母词 + ≥1 个纯数字 token，
   // 全 token 仅大写字母/数字（LEVEL 5 类单标签词不命中，仍走翻译路径）
   {
@@ -207,8 +214,15 @@ export function isIdTokenText(text: string): boolean {
   if (/^[A-Za-z]{1,6}\d{2,}$/.test(t)) return true;
   if (/^[a-z]{2,}\d$/.test(t)) return true;
   if (/^\d+[A-Za-z]+$/.test(t)) return true;
+  // 资源/对象前缀 + 连字符或下划线标识（HO_fairy-default 等）
+  if (/^[A-Z][A-Z0-9]*_[A-Za-z0-9_-]+$/.test(t)) return true;
   // 蛇形单 token（单下划线起即可，含前导入下划线，如 item_001、add_enemy、_cw）：含下划线且下划线后有单词字符
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(t) && /_[A-Za-z0-9]/.test(t)) return true;
+  // 尾随下划线标识符（编辑器/插件内部命名：Command_、msgimg_、Test_）
+  if (/^[A-Za-z_][A-Za-z0-9_]*_$/.test(t)) return true;
+  // 数字前缀 + 驼峰命名 + 下划线后缀的资源/对象标识（1HeroFacefemale_1、2026_GlyphGraphic）
+  if (/^[1-9][0-9]{0,3}[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$/.test(t)) return true;
+  if (/^[1-9]\d{0,3}_[A-Za-z][A-Za-z0-9_]*$/.test(t)) return true;
   // 长字母数字交错 token（编码/哈希串）
   if (t.length >= 16 && /^[A-Za-z0-9]+$/.test(t) && /[A-Za-z]/.test(t) && /\d/.test(t)) {
     let transitions = 0;
@@ -351,25 +365,180 @@ export function isCamelCaseCommand(text: string): boolean {
 }
 
 /**
+ * 判断是否为整行代码注释（`// ...` 或 `/* ...` 开头，含多行注释片段）。
+ * 协议相对 URL（`//forums.rpgmakerweb.com/`）不命中，仍按资源路径处理。
+ */
+export function isCodeCommentText(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (/^\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/\S*)?$/.test(t)) return false;
+  return t.startsWith('//') || t.startsWith('/*');
+}
+
+/**
+ * 判断是否为代码表达式/成员访问整条（无需翻译）。
+ * 仅命中保守形态：`user.isActor` 类成员链（小写对象/已知全局/三段带驼峰）、
+ * 含强代码运算符（`&&`/`===`/`=>`/复合赋值等）或赋值的短表达式、带成员访问的
+ * 算术/布尔/返回表达式；句末带 `.`/`!`/`?` 的句子、纯英文短语、中文文本不命中。
+ */
+export function isCodeExpressionText(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 240) return false;
+  if (/[.!?]\s*$/.test(t)) return false;
+  if (/[\u3400-\u9fff]/.test(t)) return false;
+  // 纯成员链：小写对象、已知全局，或三段以上且带驼峰的链（防 Mr.Data / U.S.A 误伤）
+  if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\([^()]*\))?;?$/.test(t)) {
+    const chain = t.replace(/;$/, '').replace(/\([^()]*\)$/, '');
+    const segments = chain.split('.');
+    const base = segments[0] ?? '';
+    const knownGlobal = /^(?:this|self|super|window|document|console|Math|JSON|Object|Array|String|Number|Boolean|Date|Promise|RegExp|TextManager|SceneManager|ConfigManager|DataManager|SoundManager|AudioManager|ImageManager|JsonEx|Yanfly|Window_[A-Za-z0-9_]+|Game_[A-Za-z0-9_]+|Scene_[A-Za-z0-9_]+)$/.test(base);
+    if (/^[a-z_$]/.test(base) || knownGlobal || (segments.length >= 3 && /[a-z][A-Z]/.test(chain))) return true;
+  }
+  const hasDotMember = /(?:^|[^A-Za-z0-9_$])(?:[A-Za-z_$][\w$]*)\.[A-Za-z_$][\w$]*/.test(t);
+  const hasDollarMember = /\$[A-Za-z_][\w$]*(?:\.[A-Za-z_$][\w$]*)*/.test(t);
+  const memberAccess = hasDotMember || hasDollarMember;
+  const hasStrongOperator = /(?:&&|\|\||===|!==|==|!=|<=|>=|=>|\+=|-=|\*=|\/=|\?\?|\?\.)/.test(t)
+    || (!/\s/.test(t) && /^(?:[A-Za-z_$][\w$]*(?:\+\+|--)|(?:\+\+|--)[A-Za-z_$][\w$]*)$/.test(t));
+  if (hasStrongOperator) return true;
+  if (/(?:^|[^=!<>])=(?!=|>)/.test(t)) return true;
+  if (/^(?:return|throw|new|typeof|delete|await)\s+[A-Za-z_$][\w$.[\]()'"]*;?$/.test(t)) return true;
+  // 算术只认保守形态：`-` 须两侧留白（避免 X-Axis/连字符与 `SmartPath -1`），
+  // 其余 + * / % 可紧邻，允许行首一元 `- x` 与紧凑减数字 `x-1`；`?`/`!` 不算算术。
+  const arithmetic = /(?:[\w$)\]]\s*[+*/%]\s*[\w$('"]|[\w$)\]]\s+-\s+[\w$('"]|(?:^|\s)-\s+[\w$('"]|(?:^|[\s(])[+*/]\s*[\w$('"]|[\w$)\]]-[0-9])/.test(t);
+  const hasCall = /[A-Za-z_$][\w$]*\([^()]*\)/.test(t);
+  const hasCamel = /[a-z][A-Z]/.test(t);
+  if (!/\s/.test(t) && /^[A-Za-z_$][\w$]*-[0-9]+$/.test(t)) return true;
+  if (memberAccess && (arithmetic || hasCall)) return true;
+  if (hasCamel && arithmetic) return true;
+  return false;
+}
+
+/**
+ * 判断是否为 GLSL / 着色器代码片段（跳过翻译）。
+ *
+ * 命中保守形态：
+ *  - 行首预处理指令（#version/#define/#ifdef/#ifndef/#endif 等）与 GLSL 内建变量/纹理调用；
+ *  - 含强着色器类型词 vec/mat/sampler（普通对白几乎不会出现）；
+ *  - uniform/varying/attribute/precision/inout/layout 后紧跟类型声明，
+ *    或 float/float x/float x, float y 等类型声明/参数列表；
+ *  - 逗号或运算符分隔的代码命名片段（含下划线/驼峰/大写常量的参数表）。
+ * 普通英文短语（如 float away、plain float phrase）不命中；带句末标点的句子不命中。
+ */
+export function isShaderCodeText(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 8000 || /[\u3400-\u9fff]/.test(t)) return false;
+  if (/(?:^|\r?\n)\s*#(?:define|undef|if|ifdef|ifndef|else|elif|endif|version|extension|pragma|error|line)\b/.test(t)) return true;
+  if (/\b(?:gl_(?:FragColor|FragData|FragCoord|Position|PointCoord|VertexID|InstanceID|MaxDrawBuffers)|texture(?:2D|3D|Cube|2DArray)\s*\()/.test(t)) return true;
+  if (/\b(?:vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?|sampler(?:1D|2D|3D|Cube|2DArray|ExternalOES))\b/.test(t)) return true;
+  if (/^(?:uniform|varying|attribute|inout)$/.test(t)) return true;
+  if (/^uniform[1-4][fiv](?:v)?(?:\s+[A-Za-z_]\w*)?$/.test(t)) return true;
+  const qualifier = '(?:uniform|varying|attribute|precision|inout|layout|const)';
+  const type = '(?:float|int|bool|uint|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?|sampler(?:1D|2D|3D|Cube|2DArray|ExternalOES))';
+  if (new RegExp(`(?:^|\\r?\\n)\\s*${qualifier}\\s+(?:(?:lowp|mediump|highp|flat|smooth|centroid|in|out|inout)\\s+)*${type}\\b`).test(t)) return true;
+  const simpleDecl = /^(?:float|int|bool|uint)\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(t);
+  const declName = simpleDecl?.[1] ?? '';
+  if (declName && (/^[A-Za-z]$/.test(declName) || /[A-Z_0-9]/.test(declName))) return true;
+  if (new RegExp(`^(?:float|int|bool|uint)\\s+[A-Za-z_]\\w*\\s*\\(`).test(t)) return true;
+  const parts = t.split(/\s*(?:,|;|\r?\n)\s*/).filter(Boolean);
+  if (parts.length >= 2 && parts.every((p) => new RegExp(`^(?:(?:${qualifier}|lowp|mediump|highp|flat|smooth|centroid|in|out)\\s+)*${type}(?:\\s+[A-Za-z_]\\w*)?(?:\\s*\\[[^\\]]*\\])?$`).test(p))) return true;
+  // 代码式参数/标识符片段：不得带句末标点/感叹号、不得是重复字母拟声词，
+  // 且须有下划线作为代码信号；句末点（`UI. Place`、`always.`）视为正文，避免误伤带插件名的英文句子。
+  if (
+    /^[\w\s.,+\-*/%<>=&|()[\]]+$/.test(t)
+    && /[,+*/%<>=&|]/.test(t)
+    && !/([A-Za-z])\1{2,}/.test(t)
+    && !/\.(?:\s|$)/.test(t)
+  ) {
+    if (/_/.test(t)) return true;
+  }
+  return false;
+}
+
+/**
+ * 判断是否为插件 / 库的技术提示或诊断行（跳过翻译）。
+ *
+ * 命中：PIXI 的 removed/deprecated 提示、`The xxx has been moved to` 迁移提示、
+ *  `floating point textures not available`、`no child_process`；
+ *  `RS_xxx needs ...` 插件依赖说明、`RS_xxx switched off` 与 RS 模块的调试阶段标签
+ *  （pick/victory/step/layout 等闭合词表）。普通英文句子与 `RS_Credits epilogue card`
+ *  这类标题式短语不命中。
+ */
+export function isPluginDiagnosticText(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 400 || /[\u3400-\u9fff]/.test(t)) return false;
+  if (/^PIXI\.[A-Za-z0-9_$.]+\s+(?:has been|is|are)\s+(?:removed|deprecated|moved|renamed|replaced)\b/i.test(t)) return true;
+  if (/^The\s+[A-Za-z0-9_$]+\s+has been moved to\b[^.!?]*\bplease use\b/i.test(t)) return true;
+  if (/^(?:floating point textures not available|no child_process)$/i.test(t)) return true;
+  if (/^RS_[A-Za-z0-9_]+\s+needs\s+[A-Za-z0-9_$.,' -]+$/.test(t)) return true;
+  if (/^RS_[A-Za-z0-9_]+\s+(?:pick|victory|trees|cleanup|apply|step|when|inject|prune|list|strip|handler|preload|shader|layout|refit|snap|switched off)$/.test(t)) return true;
+  // 实时调试行：live RS_xxx 123 / live RS_xxx over RS_yyy 238 over Olivia 8747
+  if (/^live\s+RS_[A-Za-z0-9_]+(?:\s+(?:over\s+)?[A-Za-z0-9_$.'-]+){1,12}$/.test(t)) return true;
+  return false;
+}
+
+/**
+ * 判断是否为 CSS 规则或样式值（跳过翻译）。
+ * 命中：@font-face / @media 等 at-rule、`@a` 单字母标记、
+ *  只由 CSS 长度/关键字与末尾十六进制色值组成的声明片段（`1px solid #1a1a1a`、`0px 0px 0px #999`）。
+ * 普通颜色说明（`The color is #fff`）、含正文的句子不命中。
+ */
+export function isCssDeclarationText(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 200 || /[\u3400-\u9fff]/.test(t)) return false;
+  if (/^@[a-z]$/i.test(t)) return true;
+  if (/^@(?:font-face|media|keyframes|import|supports|charset|namespace|page|layer|container|property|counter-style|font-feature-values|document|viewport)(?:\s*\{[^{}]*\})?$/i.test(t)) return true;
+  const token = '(?:-?\\d*\\.?\\d+(?:px|em|rem|%|vh|vw|pt|deg|s|ms)|-?0(?:\\.0+)?|solid|dashed|dotted|double|none|auto|normal|bold|bolder|lighter|italic|oblique|uppercase|lowercase|capitalize|center|left|right|top|bottom|middle|absolute|relative|fixed|sticky|static|block|inline|inline-block|flex|grid|hidden|visible|scroll|pointer|transparent|inherit|initial|unset|repeat|no-repeat|cover|contain|break-word|nowrap|pre|pre-wrap|monospace|sans-serif|serif)';
+  return new RegExp(`^(?:(?:${token})\\s+){1,8}#[0-9a-fA-F]{3,8}$`, 'i').test(t);
+}
+
+/**
+ * 判断是否为插件依赖提示行（英文提示 + 明确的 YEP_ 插件名，如
+ * `Requires YEP_CoreEngine.js`、`Req YEP_A & YEP_B`、`This requires YEP_X.js`）。
+ * 不含 YEP_ 插件名的普通 requires 句子不命中。
+ */
+export function isPluginRequirementText(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 240) return false;
+  return /^(?:This\s+)?(?:Requires?|Req)\s+YEP_[A-Za-z0-9_]+(?:\.[A-Za-z0-9]+)?(?:\s*(?:&|and|\/|,)\s*YEP_[A-Za-z0-9_]+(?:\.[A-Za-z0-9]+)?)*\.?$/i.test(t);
+}
+
+const QUOTE_CODE_SIGNAL = /[;{}=<>[\]+*\\|&$]/;
+
+/**
+ * 引号残片里的自然语言片段判定：多词、有空白与小写词、无强代码符号；
+ * 单引号片段还须带句读标点或以 `'s ` 开头（对白所有格残片）。
+ */
+function isNaturalQuoteFragment(t: string): boolean {
+  if (/[\u3400-\u9fff]/.test(t)) return false;
+  const inner = t.replace(/^["']+|["']+$/g, '');
+  if (!/\s/.test(inner)) return false;
+  if (!/[A-Za-z]{2,}/.test(inner) || !/[a-z]{2,}/.test(inner)) return false;
+  const words = inner.match(/[A-Za-z]+/g) ?? [];
+  if (words.length < 2) return false;
+  if (QUOTE_CODE_SIGNAL.test(inner)) return false;
+  if (t.startsWith("'") && !/^'s\s/i.test(t) && !/[.!?,:;]/.test(inner)) return false;
+  return true;
+}
+
+/**
  * 判断是否为引号碎片（JS/CSS/列表文件抽出的截断串）。
  * 命中：双引号奇数且以 `"` 开头或结尾（`"KatelynFace_2`、`10px "`）；
  * 单引号开头且单引号奇数、非 CJK 文本（`'RSCinzel',`、`' OUTPUT`）。
- * 正常成句引语（双引号成对、收尾标点+多词）与中文引语开头不命中。
+ * 自然语言对白/日志残片不命中：如 `" does not exist in the texture cache`、
+ * `'s wound closes.`、`"If found`（详见 isNaturalQuoteFragment）。
  */
 export function isQuoteFragmentText(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 120) return false;
   const dq = (t.match(/"/g) ?? []).length;
   if (dq % 2 === 1 && (t.startsWith('"') || t.endsWith('"'))) {
-    const words = t.match(/[A-Za-z]+/g) ?? [];
-    if (words.length >= 6 && /[.!?]\s*$/.test(t)) return false;
+    if (isNaturalQuoteFragment(t)) return false;
     return true;
   }
   const sq = (t.match(/'/g) ?? []).length;
   if (t.startsWith("'") && (sq % 2 === 1 || t.endsWith("',"))) {
     if (/[\u3400-\u9fff]/.test(t)) return false;
-    const words = t.match(/[A-Za-z]+/g) ?? [];
-    if (words.length >= 6 && /[.!?]\s*$/.test(t)) return false;
+    if (isNaturalQuoteFragment(t)) return false;
     return true;
   }
   return false;
@@ -411,6 +580,7 @@ export function processSpecialText(text: string): SpecialTextResult {
   if (isCallExpressionCodeText(normalized) || isControlSequenceLineText(normalized) || isColonNumberCodeText(normalized) || isQuoteFragmentText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isNoTranslationText(normalized) || isHexColorText(normalized)) return { normalized, skipped: true, reason: 'no-translation' };
   if (isIdTokenText(normalized) || isResourcePathText(normalized) || isFilenameText(normalized)) return { normalized, skipped: true, reason: 'id' };
+  if (isCodeCommentText(normalized) || isCodeExpressionText(normalized) || isPluginRequirementText(normalized) || isShaderCodeText(normalized) || isPluginDiagnosticText(normalized) || isCssDeclarationText(normalized)) return { normalized, skipped: true, reason: 'code' };
   if (isPascalCaseCommand(normalized) || isCamelCaseCommand(normalized)) return { normalized, skipped: true, reason: 'command' };
   if (isNotetagLineText(normalized)) return { normalized, skipped: true, reason: 'command' };
   return { normalized, skipped: false };

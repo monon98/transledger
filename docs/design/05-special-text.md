@@ -40,7 +40,7 @@
 
 ## 跳过翻译的文本规则（注册表）
 
-规则清单、命中口径与优先级统一维护在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1（注册表 `src/domain/text/rules.ts`，谓词 `src/domain/text/special.ts`）；本节旧表（仅 5 条，已落后于现行 8 条）删除。命中 skip 的条目导入时落 `no_translation`，存量 pending 条目在队列领取时同样过滤（`queue-service.ts`）。
+规则清单、命中口径与优先级统一维护在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1（注册表 `src/domain/text/rules.ts`，谓词 `src/domain/text/special.ts`）；本节旧表已删除，当前以 30 号 §1 为准（22 条通用 skip + 1 条 rvpacker tag）。命中 skip 的条目导入时落 `no_translation`，存量 pending 条目在队列领取时同样过滤（`queue-service.ts`）。
 
 ## 限制与约束
 - 编码检测仅 UTF-8 + NFC；不支持 GBK/Shift-JIS/BOM 解码。
@@ -48,4 +48,3 @@
 - 成人内容分类为简单子串匹配，无外部关键词库集成；关键词需人工配置与审计。
 - 占位符/遮罩校验与 UTF-8 损坏防御在文档中有描述，占位符遮罩/校验的旧纯函数实现（`src/domain/translation/mask.ts`、`validate.ts`）已于 Round 3 目录重构删除（零引用死代码，见 docs/audits/architecture-audit-archive.md）；现行特殊文本处理在 `src/domain/text/special.ts` 与 application 层。
 - **UTF-8 损坏防御**：批量拼接可能切分多字节字符；保留解码校验 + per-entry fallback 三层防御。
-

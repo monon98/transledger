@@ -66,6 +66,45 @@ describe('classifyEntryText generic skips', () => {
     expect(classifyEntryText('MOUSE ICON 48').skipReason).toBe('id');
   });
 
+  it('skips technical comments, expressions, plugin requirements, and event/resource IDs', () => {
+    expect(classifyEntryText('// Check if user is an actor.')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('user.isActor')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('Requires YEP_CoreEngine.js')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('EV096 - Garret')).toEqual({ skipReason: 'id', tags: [] });
+    expect(classifyEntryText('GAL+ YOakshireRebuildCloseup06')).toEqual({ skipReason: 'id', tags: [] });
+    expect(classifyEntryText('HO_fairy-default')).toEqual({ skipReason: 'id', tags: [] });
+  });
+
+  it('keeps natural dialogue fragments and prose lesson logs translatable', () => {
+    expect(classifyEntryText("'s wound closes.")).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('"If found')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('" does not exist in the texture cache')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('“Seren...” You grunt... "')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('DAY 41 — LESSON LEARNED')).toEqual({ skipReason: null, tags: [] });
+  });
+
+  it('skips shader, plugin diagnostic, CSS declarations and extended IDs', () => {
+    expect(classifyEntryText('uniform float gamma;\nuniform float contrast;')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('uSampler, fragCoord, filterArea.xy, v_rgbNW, v_rgbNE')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('RS_PremiumUI needs RS_MenuUI')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('PIXI.RESOLUTION has been deprecated, please use PIXI.settings.RESOLUTION')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('1px solid #1a1a1a')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('@font-face')).toEqual({ skipReason: 'code', tags: [] });
+    expect(classifyEntryText('Command_')).toEqual({ skipReason: 'id', tags: [] });
+    expect(classifyEntryText('1HeroFacefemale_1')).toEqual({ skipReason: 'id', tags: [] });
+    expect(classifyEntryText('#sort')).toEqual({ skipReason: 'id', tags: [] });
+    expect(classifyEntryText('MiniSignal#has')).toEqual({ skipReason: 'id', tags: [] });
+  });
+
+  it('does not skip natural prose that mentions float, sampler, texture or a period', () => {
+    expect(classifyEntryText('float away')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('Deals Holy damage. Restores 3% HP each turn.10% chance to inflict Paralysis on hit.')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('the Oakshire race, Gold Dice, the Ornesse Pub shift, the persuasion cards and the countdown timer. Place after MatchCardLottery and RS_PremiumUI.')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('Deprecation warning. Please update YEP_CoreEngine. ScreenSprite is not a sprite, it has graphics inside.')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('the sampler platter, with fresh herbs')).toEqual({ skipReason: null, tags: [] });
+    expect(classifyEntryText('RS_Credits epilogue card')).toEqual({ skipReason: null, tags: [] });
+  });
+
   it('generic rules also apply under rvpacker context', () => {
     expect(classifyEntryText('42', { format: 'rvpacker-txt' }).skipReason).toBe('numeric');
   });
@@ -98,8 +137,8 @@ describe('isSkippableText', () => {
 
 describe('TEXT_RULES registry', () => {
   it('has generic skips and one rvpacker tag in priority order', () => {
-    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'hex-color', 'pure-code', 'pure-symbol', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'quote-fragment', 'id-token', 'resource-path', 'filename', 'pascal-command', 'camel-command', 'command-sequence', 'notetag-line', 'in-game-name']);
-    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(16);
+    expect(TEXT_RULES.map((r) => r.id)).toEqual(['numeric', 'hex-color', 'pure-code', 'pure-symbol', 'call-expression', 'control-sequence', 'dollar-ref', 'colon-number', 'quote-fragment', 'id-token', 'resource-path', 'filename', 'code-comment', 'code-expression', 'plugin-requirement', 'shader-code', 'plugin-diagnostic', 'css-declaration', 'pascal-command', 'camel-command', 'command-sequence', 'notetag-line', 'in-game-name']);
+    expect(TEXT_RULES.filter((r) => r.scope === 'generic' && r.disposition === 'skip')).toHaveLength(22);
     expect(TEXT_RULES.filter((r) => r.scope === 'rvpacker')).toHaveLength(1);
   });
 });

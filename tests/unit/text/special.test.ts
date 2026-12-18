@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape, isResourcePathText, isColonNumberCodeText, isCommandSequenceText, isHexColorText, isPureSymbolText, isFilenameText, isCamelCaseCommand, isQuoteFragmentText } from '../../../src/domain/text/special.js';
+import { normalizeText, processSpecialText, isNoTranslationText, isPureCodeText, isPascalCaseCommand, isVariableRefText, isIdTokenText, isNotetagLineText, isControlSequenceLineText, isCallExpressionCodeText, isUntranslatableShape, isResourcePathText, isColonNumberCodeText, isCommandSequenceText, isHexColorText, isPureSymbolText, isFilenameText, isCamelCaseCommand, isQuoteFragmentText, isCodeCommentText, isCodeExpressionText, isPluginRequirementText, isShaderCodeText, isPluginDiagnosticText, isCssDeclarationText } from '../../../src/domain/text/special.js';
 
 describe('special text', () => {
   it('normalizes NFC and removes zero-width', () => {
@@ -174,6 +174,9 @@ describe('isIdTokenText', () => {
     'EV001', 'EV002', 'fog4', 'fog12', 'COVID19', '1080p', 'item_001', 'map_2',
     'welcome_to_adorevia', '2e2e3761362c612h313530262568252868',
     'use_item', 'add_enemy', '_cw', 'MOUSE ICON 1516', 'MOUSE ICON 48',
+    'EV096 - Garret', 'EV002-Caramelo', 'EV040-Succ st11', 'EV047 boss',
+    'GAL+ YOakshireRebuildCloseup06', 'HO_fairy-default', 'HO_ghost-red-black',
+    'MTool_Meta_DO_NOT_REMOVE {"meta":1}',
   ];
   it.each(included)('includes %j', (t) => {
     expect(isIdTokenText(t)).toBe(true);
@@ -183,6 +186,7 @@ describe('isIdTokenText', () => {
     'Oakshire', 'Add', 'Lie', 'R2D2', 'C3PO', 'Ab1', 'A1b',
     'RS_Credits epilogue card', 'Hello', '42', '',
     'abcdefghijklmnopqr12', 'abcdefghijklmnop', 'LEVEL 5', 'MOUSE NAME Father',
+    'EV001 is ready!', 'GALAXY Quest', 'HO scale',
   ];
   it.each(excluded)('excludes %j', (t) => {
     expect(isIdTokenText(t)).toBe(false);
@@ -282,10 +286,66 @@ describe('isCamelCaseCommand', () => {
 });
 
 describe('isQuoteFragmentText', () => {
-  const included = ['"KatelynFace_2', '"Wanted', '" slot', '10px "', "'RSCinzel',", "' OUTPUT", '" does not exist in the texture cache'];
+  const included = ['"KatelynFace_2', '"Wanted', '" slot', '10px "', "'RSCinzel',", "' OUTPUT"];
   it.each(included)('includes %j', (t) => { expect(isQuoteFragmentText(t)).toBe(true); });
-  const excluded = ['"Hello world," she said.', "'补给品'？", 'He said "hi there" today.', "Ni'lvyan Scale Vest"];
+  const excluded = [
+    '"Hello world," she said.', "'补给品'？", 'He said "hi there" today.', "Ni'lvyan Scale Vest",
+    '" does not exist in the texture cache', '"If found', '"Day 41. The parrot says',
+    '"Fate” isn’t real,', '“Seren...” You grunt... "', 'Thank you for your help ... "',
+    "'s wound closes.", "'s Party", "'s barrier shatters!",
+    "'Sharp claws are great, but you still need wisdom.' I'm stealing that line,",
+  ];
   it.each(excluded)('excludes %j', (t) => { expect(isQuoteFragmentText(t)).toBe(false); });
+});
+
+describe('isCodeCommentText', () => {
+  const included = [
+    '// Check if user is an actor.',
+    '// TODO: fix this',
+    '/* block comment */',
+    '// Changes the character image.\n user.setCharacterImage("Harold")',
+  ];
+  it.each(included)('includes %j', (t) => { expect(isCodeCommentText(t)).toBe(true); });
+  const excluded = ['//forums.rpgmakerweb.com/', 'http://example.com', 'Hello // world', 'plain text', ''];
+  it.each(excluded)('excludes %j', (t) => { expect(isCodeCommentText(t)).toBe(false); });
+});
+
+describe('isCodeExpressionText', () => {
+  const included = [
+    'user.isActor', 'TextManager.item', 'SceneManager.push', 'Math.randomInt',
+    'this.commandQuest.bind', 'Yanfly.Param.CCCCmdName', 'config.rpgsave',
+    '=== true', '&& this.isAttack', 'o ? o.atk * 3', '- target.def',
+    'return m.isAlive', '0 && user.isAlive', 'm.mhp*0.2',
+    '0.5 * $gameParty.agility', '/ $gameTroop.agility', 'font color="white"',
+    "' + target.hp;", "text += '/' + target.mhp;", 'userHitRate - targetEvadeRate',
+    "!== 'missile'", 'i++', '--count', 'x-1',
+  ];
+  it.each(included)('includes %j', (t) => { expect(isCodeExpressionText(t)).toBe(true); });
+  const excluded = [
+    'Hello world', 'Mr.Data', 'U.S.A', 'Mr.John.Smith',
+    'Wait - come back', 'Level 5 - Hard', 'The value is 10.',
+    "Huh? What's that--", 'I could come with--', 'MaxHP Number X-Axis',
+    'game-icons.net, CC BY 3.0', 'Add-Type -TypeDefinition @',
+    'user.isActor is cute.', '', '   ',
+  ];
+  it.each(excluded)('excludes %j', (t) => { expect(isCodeExpressionText(t)).toBe(false); });
+});
+
+describe('isPluginRequirementText', () => {
+  const included = [
+    'Requires YEP_CoreEngine.js',
+    'Req YEP_CoreEngine.js',
+    'Req YEP_BattleEngineCore & YEP_BuffsStatesCore',
+    'This requires YEP_X_VisualHpGauge.js',
+    'Requires YEP_CoreEngine.js and YEP_MessageCore.js',
+  ];
+  it.each(included)('includes %j', (t) => { expect(isPluginRequirementText(t)).toBe(true); });
+  const excluded = [
+    'Requires attention.', 'This request requires YEP_CoreEngine.js',
+    'Requires YEP_CoreEngine.js because it is required.',
+    'Requires YEP_CoreEngine.js & other plugins', '',
+  ];
+  it.each(excluded)('excludes %j', (t) => { expect(isPluginRequirementText(t)).toBe(false); });
 });
 
 describe('script comparison operators in isVariableRefText', () => {
@@ -307,4 +367,103 @@ describe('processSpecialText new predicates', () => {
     expect(processSpecialText('Doodads.json')).toMatchObject({ skipped: true, reason: 'id' });
     expect(processSpecialText('onComplete')).toMatchObject({ skipped: true, reason: 'command' });
   });
+  it('skips comments, expressions, plugin requirements, and event IDs consistently', () => {
+    expect(processSpecialText('// Check if user is an actor.')).toMatchObject({ skipped: true, reason: 'code' });
+    expect(processSpecialText('user.isActor')).toMatchObject({ skipped: true, reason: 'code' });
+    expect(processSpecialText('Requires YEP_CoreEngine.js')).toMatchObject({ skipped: true, reason: 'code' });
+    expect(processSpecialText('EV096 - Garret')).toMatchObject({ skipped: true, reason: 'id' });
+    expect(processSpecialText('GAL+ YOakshireRebuildCloseup06')).toMatchObject({ skipped: true, reason: 'id' });
+    expect(processSpecialText("'s wound closes.")).toMatchObject({ skipped: false });
+    expect(processSpecialText('"If found')).toMatchObject({ skipped: false });
+  });
+});
+
+describe('isShaderCodeText', () => {
+  const included = [
+    'attribute',
+    'uniform float gamma;\nuniform float contrast;\nuniform float saturation;',
+    '_max + _min',
+    'vec2 coord',
+    'vec2 coord, vec2 size',
+    'precision mediump float;',
+    'float n, vec2 p',
+    'uSampler, fragCoord, filterArea.xy, v_rgbNW, v_rgbNE, v_rgbSW, v_rgbSE, v_rgbM',
+    '%SPRITE_UNIFORMS%',
+    'uniform2f uS',
+    'tine + 1.0, 0.5 + _sign * 0.5, 1.5 + _sign * 0.5',
+    'Scene_Test1,Scene_Test2,Scene_Test3',
+    'uniform float alpha;',
+  ];
+  it.each(included)('includes %j', (t) => { expect(isShaderCodeText(t)).toBe(true); });
+  const excluded = [
+    'float away',
+    'the sampler platter, with fresh herbs',
+    'The texture (soft) is lovely',
+    'Deals Holy damage. Restores 3% HP each turn.10% chance to inflict Paralysis on hit.',
+    'the Oakshire race, Gold Dice, the Ornesse Pub shift, the persuasion cards and the countdown timer. Place after MatchCardLottery and RS_PremiumUI.',
+    'fewer particles, softer screen flashes and shakes. Place after RS_OptionsUI.',
+    'Deprecation warning. Please update YEP_CoreEngine. ScreenSprite is not a sprite, it has graphics inside.',
+    'MAX_KERNELSIZE almost always.\n// So use uKernelSize directly.',
+    'FffffaaaaaaaAAAHHHH!',
+    'HahahaYYAAAAHHH!',
+    'vector silhouettes for the premium menus',
+    'Hello world',
+  ];
+  it.each(excluded)('excludes %j', (t) => { expect(isShaderCodeText(t)).toBe(false); });
+});
+
+describe('isPluginDiagnosticText', () => {
+  const included = [
+    'PIXI.RESOLUTION has been deprecated, please use PIXI.settings.RESOLUTION',
+    'The blendModes has been moved to BLEND_MODES, please use BLEND_MODES from now on.',
+    'floating point textures not available',
+    'no child_process',
+    'RS_EnemyWander switched off',
+    'RS_PremiumUI needs RS_MenuUI',
+    'RS_PremiumUI needs RS_MenuUI and YEP_EquipCore',
+    'RS_Story when',
+    'RS_StateFX shader',
+    'RS_Elites pick',
+    'live RS_Summons 168',
+    'live RS_Balance over RS_PremiumBattle 238 over Olivia 8747',
+  ];
+  it.each(included)('includes %j', (t) => { expect(isPluginDiagnosticText(t)).toBe(true); });
+  const excluded = [
+    'RS_Credits epilogue card',
+    'RS_Credits epilogue card and more',
+    'Requires attention.',
+    'Hello world',
+    '',
+  ];
+  it.each(excluded)('excludes %j', (t) => { expect(isPluginDiagnosticText(t)).toBe(false); });
+});
+
+describe('isCssDeclarationText', () => {
+  const included = [
+    '@font-face',
+    '@media',
+    '@a',
+    '1px solid #1a1a1a',
+    '0px 0px 0px 0px #999',
+    '0px 0px 0px #999',
+    '1px 1px 0 #222',
+    '2px dashed #fff',
+  ];
+  it.each(included)('includes %j', (t) => { expect(isCssDeclarationText(t)).toBe(true); });
+  const excluded = [
+    'The color is #fff',
+    '1px solid #1a1a1a is the border',
+    'Hello world',
+    '#14151f',
+    '@font-face is my favorite rule',
+    '',
+  ];
+  it.each(excluded)('excludes %j', (t) => { expect(isCssDeclarationText(t)).toBe(false); });
+});
+
+describe('extended isIdTokenText markers', () => {
+  const included = ['Command_', 'msgimg_', '1HeroFacefemale_1', '2026_GlyphGraphic', '#sort', '#pD.', 'MiniSignal#has'];
+  it.each(included)('includes %j', (t) => { expect(isIdTokenText(t)).toBe(true); });
+  const excluded = ['Hello_ world', '2026 Summer', '1HeroFace is ready', 'RS_Credits epilogue card', 'a # sort'];
+  it.each(excluded)('excludes %j', (t) => { expect(isIdTokenText(t)).toBe(false); });
 });
