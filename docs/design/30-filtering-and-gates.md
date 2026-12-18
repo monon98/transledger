@@ -78,6 +78,10 @@ flowchart TD
 
 候选译文逐条判定，判定顺序：发送前保护恢复（标签占位符还原、`#` 换行还原）→ 术语门禁 → 结构/语义检查。
 
+术语占位符严格校验先于上述检查：存在占位符的候选必须每个预期 token 恰出现一次且无游离 token；
+失败原因（`missing`/`duplicate`/`unexpected`）落 warn 日志、失败项名 `term-placeholder`，
+且该候选不写入 `entry_versions`（详见 28 号 §5、34 号 §5）。
+
 ### 2.1 结构检查（`structureChecks`）
 
 | 检查 | 判据 |

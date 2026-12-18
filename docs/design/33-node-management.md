@@ -1,4 +1,4 @@
-﻿# 33 · 翻译节点管理
+# 33 · 翻译节点管理
 
 > 本文是翻译节点管理的**单一权威入口**：上半部分（§0 概览）一页看懂认领—选节点—发送—冷却链路；下半部分（§1–§6 详细）按代码事实逐层展开。
 > 翻译失败分类的定义仍在 [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) §7 与代码 `src/application/translation/failure-classifier.ts`，本文只指针引用、不重复定义。
@@ -176,7 +176,7 @@ flowchart TD
 - 内容路由（瞬时标签、不落库）：认领时按原文现算 EntryKind（code/keep/plain）与 adult 标记（content-shield sexual 类别检测，关模糊匹配）。code 类优先本地节点、adult 条目优先 adult 能力节点，无候选时均回退全池防饿死；批量认领前瞻窗口（前 30 条）内出现 adult 条目则整批按 adult 选节点。
 - 任务耗时：tasks.run_started_at/run_finished_at（运行启停各写一次，取最近一次运行），GET /tasks 透出 runDurationMs，前端列表「耗时」列（进行中显示已运行时长）。
 - 全局预算与资源压力：GlobalBatchBudget 模块级共享在飞计数+FIFO 队列，上限取条目并发设置与代理可用数较小者；ResourcePressureMonitor 以 RSS 占上限百分比三级（80% 高压暂停放行/65% 滞后解除/60% 中压不递增，env TRANSLATE_MEM_* 可调）+ 事件循环 p95 判定，状态变化落 resource pressure transition 观测日志。
-- load-aware 观测：节点级调用数/成功/失败/总耗时按任务×节点累计，运行结束在 task run done 落 nodeStats 供权重分析；调度权重算法本体未做，见 19 号清单待办项。
+- load-aware 观测：节点级调用数/成功/失败/总耗时按任务×节点累计，运行结束在 task run done 落 nodeStats 供权重分析；nodeStats 另含每个节点的 `placeholderStats`（checks/passed/failed/reasons/strings，字符串为该节点实际校验到的术语占位符集合），占位符校验失败同时落 warn 日志（taskId、idx、nodeId、reasons、missing/duplicated/unexpected、placeholders），便于后续比较不同占位符形态；调度权重算法本体未做，见 19 号清单待办项。
 ## 附录：与旧文档的关系
 
 | 旧文档 | 与本文关系 |

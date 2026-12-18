@@ -13,13 +13,14 @@ import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { createRunTranslationService } from '../../../src/application/translation/run-translation.js';
 import { createProxyPool } from '../../../src/application/proxy/proxy-pool.js';
 
-type Mode = 'pass' | 'drop-fixed' | 'structure';
+type Mode = 'pass' | 'drop-fixed' | 'structure' | 'structure-alt';
 const ctl = vi.hoisted(() => ({ free: 'drop-fixed' as Mode, internal: 'pass' as Mode, calls: [] as string[] }));
 
 function mapSeg(mode: Mode, seg: string): string {
   let out = seg.replace(/Attack/g, '攻击').replace(/the /g, '').replace(/with/g, '使用').replace(/now/g, '现在');
   if (mode === 'drop-fixed') out = out.replace(/⟦T0⟧/g, '');
   else if (mode === 'structure') out = `${out} {0}`;
+  else if (mode === 'structure-alt') out = `${out} {1}`;
   return out;
 }
 
@@ -100,7 +101,7 @@ describe('gate-fail collection over all nodes', () => {
   const storages: Storage[] = [];
   afterAll(() => {
     for (const s of storages) { try { s.db.close(); } catch { /* 已关闭 */ } }
-    for (const t of ['gfc-adopt', 'gfc-allfail', 'gfc-dedupe']) {
+    for (const t of ['gfc-adopt', 'gfc-allfail', 'gfc-structure', 'gfc-dedupe']) {
       rmSync(join(process.cwd(), 'data', 'output', `${t}.json`), { force: true });
     }
     rmSync(dir, { recursive: true, force: true });
@@ -129,17 +130,25 @@ describe('gate-fail collection over all nodes', () => {
     expect(versions).toEqual([]);
   }, 30000);
 
-  it('全节点失败 → 待选择保留各候选版本，error 为最后候选失败名（首译条目）', async () => {
-    const { row, versions, calls } = await runCase('gfc-allfail', { state: 'untranslated', target: null }, 'drop-fixed', 'structure');
+  it('占位符缺失的全节点失败 → 不写入候选版本，error 标记 term-placeholder', async () => {
+    const { row, versions, calls } = await runCase('gfc-allfail', { state: 'untranslated', target: null }, 'drop-fixed', 'drop-fixed');
     expect(row.state).toBe('retranslated');
     expect(String(row.target)).toBe(SOURCE);
-    // error 为最后一个实际尝试候选的失败名（节点选取顺序不固定，按末次调用判定）
-    expect(String(row.error ?? '')).toContain(calls[calls.length - 1]?.startsWith('free') ? 'term-placeholder' : 'structure');
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(String(row.error ?? '')).toContain('term-placeholder');
+    expect(versions).toEqual([]);
+  }, 30000);
+
+  it('非占位符门禁的全节点失败 → 待选择保留各候选版本', async () => {
+    const { row, versions } = await runCase('gfc-structure', { state: 'untranslated', target: null }, 'structure', 'structure-alt');
+    expect(row.state).toBe('retranslated');
+    expect(String(row.target)).toBe(SOURCE);
+    expect(String(row.error ?? '')).toContain('placeholder-count');
     expect(versions.length).toBeGreaterThanOrEqual(2);
   }, 30000);
 
   it('各节点候选文本相同 → 版本去重仅一条（首译条目）', async () => {
-    const { row, versions } = await runCase('gfc-dedupe', { state: 'untranslated', target: null }, 'drop-fixed', 'drop-fixed');
+    const { row, versions } = await runCase('gfc-dedupe', { state: 'untranslated', target: null }, 'structure', 'structure');
     expect(row.state).toBe('retranslated');
     expect(versions.length).toBe(1);
   }, 30000);

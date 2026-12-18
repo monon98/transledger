@@ -35,7 +35,7 @@ vi.mock('../../../src/infrastructure/nodes/free/google-node.js', () => ({
 
 type Storage = ReturnType<typeof createStorage>;
 
-function makeSvc(storage: Storage) {
+function makeSvc(storage: Storage, lines?: Record<string, unknown>[]) {
   const runningTasks = new Set<string>();
   const svc = createRunTranslationService({
     storage,
@@ -44,7 +44,9 @@ function makeSvc(storage: Storage) {
     taskStopFlags: new Map(),
     runStats: new Map(),
     broadcast: () => {},
-    log: pino({ level: 'silent' }),
+    log: lines
+      ? pino({ level: 'info' }, { write(line: string) { lines.push(JSON.parse(line) as Record<string, unknown>); } })
+      : pino({ level: 'silent' }),
     errMsg: (e) => (e instanceof Error ? e.message : String(e)),
     rowCount: (v) => (typeof v === 'number' ? v : Number((v as { c?: unknown } | undefined)?.c ?? 0) || 0),
     proxyPool: createProxyPool(false),
@@ -93,7 +95,8 @@ describe('term placeholder run path', () => {
     const storage = createStorage(join(dir, 'preserve.db'));
     storages.push(storage);
     const source = seedTask(storage.db, 'tph-preserve');
-    const { svc, runningTasks } = makeSvc(storage);
+    const logs: Record<string, unknown>[] = [];
+    const { svc, runningTasks } = makeSvc(storage, logs);
     await svc.runTask('tph-preserve');
     await vi.waitFor(() => { expect(runningTasks.has('tph-preserve')).toBe(false); }, { timeout: 15000, interval: 50 });
     const row = storage.db.prepare('SELECT source,target,state,state_reason,error FROM ledger WHERE task_id=? AND idx=0').get('tph-preserve') as any;
@@ -102,6 +105,13 @@ describe('term placeholder run path', () => {
     expect(String(row.target)).toContain('泽菲尔之刃');
     expect(String(row.target)).not.toContain('⟦T');
     expect(row.source).toBe(source);
+    const done = logs.find((l) => l.msg === 'task run done');
+    const nodeStats = done?.nodeStats as Array<{ nodeId: string; placeholderStats: { checks: number; passed: number; failed: number; reasons: Record<string, number>; strings: string[] } }> | undefined;
+    const freeStats = nodeStats?.find((n) => n.nodeId === 'google-free');
+    expect(freeStats?.placeholderStats.checks).toBeGreaterThanOrEqual(1);
+    expect(freeStats?.placeholderStats.passed).toBeGreaterThanOrEqual(1);
+    expect(freeStats?.placeholderStats.failed).toBe(0);
+    expect(freeStats?.placeholderStats.strings).toEqual(expect.arrayContaining(['⟦T0⟧', '⟦T1⟧']));
   }, 30000);
 
   it('node stripping brackets (bare Tn) fails strict count and settles retranslated', async () => {
@@ -109,11 +119,26 @@ describe('term placeholder run path', () => {
     const storage = createStorage(join(dir, 'strip.db'));
     storages.push(storage);
     const source = seedTask(storage.db, 'tph-strip');
-    const { svc, runningTasks } = makeSvc(storage);
+    const logs: Record<string, unknown>[] = [];
+    const { svc, runningTasks } = makeSvc(storage, logs);
     await svc.runTask('tph-strip');
     await vi.waitFor(() => { expect(runningTasks.has('tph-strip')).toBe(false); }, { timeout: 20000, interval: 50 });
     const row = storage.db.prepare('SELECT source,target,state,state_reason,error FROM ledger WHERE task_id=? AND idx=0').get('tph-strip') as any;
     expect(row.state).toBe('retranslated');
     expect(String(row.target)).toBe(source);
+    expect(String(row.error ?? '')).toContain('term-placeholder');
+    const versions = storage.db.prepare('SELECT COUNT(*) AS c FROM entry_versions WHERE task_id=? AND idx=0').get('tph-strip') as { c: number };
+    expect(versions.c).toBe(0);
+    const warn = logs.find((l) => l.msg === 'term placeholder validation failed; translation not recorded');
+    expect(warn).toBeTruthy();
+    expect(warn?.reasons).toEqual(expect.arrayContaining(['missing']));
+    expect(warn?.placeholders).toEqual(expect.arrayContaining(['⟦T0⟧', '⟦T1⟧']));
+    const done = logs.find((l) => l.msg === 'task run done' || l.msg === 'task run finished with failed entries');
+    const nodeStats = done?.nodeStats as Array<{ nodeId: string; placeholderStats: { checks: number; passed: number; failed: number; reasons: Record<string, number>; strings: string[] } }> | undefined;
+    const freeStats = nodeStats?.find((n) => n.nodeId === 'google-free');
+    expect(freeStats?.placeholderStats.checks).toBeGreaterThanOrEqual(1);
+    expect(freeStats?.placeholderStats.failed).toBeGreaterThanOrEqual(1);
+    expect(freeStats?.placeholderStats.reasons.missing).toBeGreaterThanOrEqual(1);
+    expect(freeStats?.placeholderStats.strings).toEqual(expect.arrayContaining(['⟦T0⟧', '⟦T1⟧']));
   }, 30000);
 });

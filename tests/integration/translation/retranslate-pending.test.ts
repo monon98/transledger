@@ -28,7 +28,7 @@ vi.mock('../../../src/infrastructure/nodes/free/google-node.js', () => ({
     async translate(req: { text: string }) {
       const mapSeg = (seg: string) => (ctl.mode === 'good'
         ? seg.replace(/Attack/g, '攻击').replace(/the /g, '').replace(/now/g, '现在')
-        : 'Attack Dragon now fast');
+        : seg.replace(/Attack/g, '攻击').replace(/now/g, '现在') + ' residual');
       const text = req.text.split('\n####\n').map(mapSeg).join('\n####\n');
       return { ok: true, text };
     }
@@ -121,7 +121,7 @@ describe('retranslate pending-selection semantics', () => {
     expect(String(row.error ?? '')).not.toBe('');
     const vers = storage.db.prepare('SELECT target,selected FROM entry_versions WHERE task_id=? AND idx=0').all('tpend-bad') as any[];
     expect(vers.length).toBeGreaterThanOrEqual(2);
-    expect(vers.some((v) => String(v.target).includes('Attack Dragon'))).toBe(true);
+    expect(vers.some((v) => String(v.target).includes('Dragon'))).toBe(true);
     expect(vers.every((v) => Number(v.selected) === 0)).toBe(true);
   }, 30000);
 });

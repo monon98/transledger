@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   applyTermPlaceholders,
   restoreTermPlaceholders,
+  validateTermPlaceholders,
   termPlaceholdersOk,
   termPlaceholdersFixedIntact,
   hasTermPlaceholders,
@@ -125,7 +126,19 @@ describe('termPlaceholdersOk / restoreTermPlaceholders', () => {
 
   it('empty expectation always passes', () => {
     expect(termPlaceholdersOk('anything ⟦T5⟧', [])).toBe(true);
+    expect(validateTermPlaceholders('anything ⟦T5⟧', [])).toEqual({ ok: true, reasons: [], missing: [], duplicated: [], unexpected: [] });
     expect(restoreTermPlaceholders('unchanged', [])).toEqual({ text: 'unchanged', ok: true });
+  });
+
+  it('validateTermPlaceholders reports missing, duplicate and unexpected details', () => {
+    const v = validateTermPlaceholders('⟦T0⟧ ⟦T0⟧ ⟦T9⟧', ph);
+    expect(v.ok).toBe(false);
+    expect(v.reasons).toEqual(['missing', 'duplicate', 'unexpected']);
+    expect(v.missing).toEqual(['⟦T1⟧']);
+    expect(v.duplicated).toEqual(['⟦T0⟧']);
+    expect(v.unexpected).toEqual(['⟦T9⟧']);
+    const ok = validateTermPlaceholders('⟦T1⟧ ⟦T0⟧', ph);
+    expect(ok).toEqual({ ok: true, reasons: [], missing: [], duplicated: [], unexpected: [] });
   });
 });
 

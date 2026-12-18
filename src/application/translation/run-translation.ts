@@ -39,7 +39,7 @@ import { iterateLedgerExportRowsSorted } from '../../infrastructure/storage/repo
 import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks } from '../../application/quality/qa-gate.js';
-import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, termPlaceholdersOk, termPlaceholdersFixedIntact, restoreTermPlaceholders, type TermPlaceholder } from './send-text.js';
+import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, validateTermPlaceholders, termPlaceholdersFixedIntact, restoreTermPlaceholders, type TermPlaceholder, type TermPlaceholderValidation } from './send-text.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { classifyEntryText } from '../../domain/text/rules.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
@@ -84,19 +84,67 @@ async function batchAdultFlags(texts: string[]): Promise<boolean[]> {
   } catch { return texts.map(() => false); }
 }
 
-// 节点耗时观测（load-aware 先行）：按任务×节点累计调用数/成功/失败/总耗时，运行结束落 info 日志供后续调度权重分析
-const nodeTiming = new Map<string, Map<string, { calls: number; ok: number; fail: number; totalMs: number }>>();
-function recordNodeTiming(taskId: string, nodeId: string, ms: number, ok: boolean): void {
+// 节点耗时与占位符观测（load-aware 先行）：按任务×节点累计调用数/成功/失败/总耗时，
+// 并累计占位符校验通过与失败及涉及的占位符字符串，运行结束落 info 日志供后续调度权重与占位符形态对比。
+type NodeTimingEntry = {
+  calls: number;
+  ok: number;
+  fail: number;
+  totalMs: number;
+  placeholderChecks: number;
+  placeholderPass: number;
+  placeholderFail: number;
+  placeholderReasons: Record<string, number>;
+  placeholderStrings: Set<string>;
+};
+const nodeTiming = new Map<string, Map<string, NodeTimingEntry>>();
+function nodeTimingFor(taskId: string, nodeId: string): NodeTimingEntry {
   let per = nodeTiming.get(taskId);
   if (!per) { per = new Map(); nodeTiming.set(taskId, per); }
-  const cur = per.get(nodeId) ?? { calls: 0, ok: 0, fail: 0, totalMs: 0 };
-  cur.calls += 1; if (ok) cur.ok += 1; else cur.fail += 1; cur.totalMs += ms;
-  per.set(nodeId, cur);
+  let cur = per.get(nodeId);
+  if (!cur) {
+    cur = { calls: 0, ok: 0, fail: 0, totalMs: 0, placeholderChecks: 0, placeholderPass: 0, placeholderFail: 0, placeholderReasons: {}, placeholderStrings: new Set() };
+    per.set(nodeId, cur);
+  }
+  return cur;
 }
-function nodeTimingSnapshot(taskId: string): { nodeId: string; calls: number; ok: number; fail: number; avgMs: number; totalMs: number }[] {
+function recordNodeTiming(taskId: string, nodeId: string, ms: number, ok: boolean): void {
+  const cur = nodeTimingFor(taskId, nodeId);
+  cur.calls += 1; if (ok) cur.ok += 1; else cur.fail += 1; cur.totalMs += ms;
+}
+function recordNodePlaceholderValidation(taskId: string, nodeId: string, placeholders: readonly TermPlaceholder[], validation: TermPlaceholderValidation): void {
+  const cur = nodeTimingFor(taskId, nodeId);
+  cur.placeholderChecks += 1;
+  if (validation.ok) cur.placeholderPass += 1; else cur.placeholderFail += 1;
+  for (const reason of validation.reasons) cur.placeholderReasons[reason] = (cur.placeholderReasons[reason] ?? 0) + 1;
+  for (const p of placeholders) cur.placeholderStrings.add(p.token);
+}
+function nodeTimingSnapshot(taskId: string): {
+  nodeId: string;
+  calls: number;
+  ok: number;
+  fail: number;
+  avgMs: number;
+  totalMs: number;
+  placeholderStats: { checks: number; passed: number; failed: number; reasons: Record<string, number>; strings: string[] };
+}[] {
   const per = nodeTiming.get(taskId);
   if (!per) return [];
-  return [...per.entries()].map(([nodeId, v]) => ({ nodeId, calls: v.calls, ok: v.ok, fail: v.fail, avgMs: v.calls ? Math.round(v.totalMs / v.calls) : 0, totalMs: v.totalMs })).sort((a, b) => b.calls - a.calls);
+  return [...per.entries()].map(([nodeId, v]) => ({
+    nodeId,
+    calls: v.calls,
+    ok: v.ok,
+    fail: v.fail,
+    avgMs: v.calls ? Math.round(v.totalMs / v.calls) : 0,
+    totalMs: v.totalMs,
+    placeholderStats: {
+      checks: v.placeholderChecks,
+      passed: v.placeholderPass,
+      failed: v.placeholderFail,
+      reasons: { ...v.placeholderReasons },
+      strings: [...v.placeholderStrings].sort(),
+    },
+  })).sort((a, b) => b.calls - a.calls);
 }
 
 export interface RunTranslationServiceDeps {
@@ -305,12 +353,26 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               const tgt = bb.hadHashEscape ? restoreHashEscape(text) : text;
               return structureChecks(src, tgt).some((c) => !c.passed);
             };
-            // 术语占位符严格计数（原始回包上判：缺失/重复/游离 ⟦T{n}⟧ 即本条失败，口径同结构失败逐条隔离）
+            // 术语占位符严格计数（原始回包上判：缺失/重复/游离 ⟦T{n}⟧ 即本条失败，口径同结构失败逐条隔离）；
+            // 校验结果同时累计到节点占位符统计；失败时跳过版本入册并标记具体失败原因。
             const entryPlaceholderFailedNodes = new Map<number, Set<string>>();
-            const entryPlaceholderFailedNow = (pos: number, text: string): boolean => {
-              const bb = batch[pos];
-              if (!bb?.termPlaceholders?.length) return false;
-              return !termPlaceholdersOk(text, bb.termPlaceholders);
+            const validateEntryPlaceholders = (bb: (typeof batch)[number], rawText: string, onNode: string): TermPlaceholderValidation | null => {
+              if (!bb.termPlaceholders?.length) return null;
+              const validation = validateTermPlaceholders(rawText ?? '', bb.termPlaceholders);
+              recordNodePlaceholderValidation(id, onNode, bb.termPlaceholders, validation);
+              if (!validation.ok) {
+                log.warn({
+                  taskId: id,
+                  idx: bb.idx,
+                  nodeId: onNode,
+                  reasons: validation.reasons,
+                  missing: validation.missing,
+                  duplicated: validation.duplicated,
+                  unexpected: validation.unexpected,
+                  placeholders: bb.termPlaceholders.map((p) => p.token),
+                }, 'term placeholder validation failed; translation not recorded');
+              }
+              return validation;
             };
             const markEntryPlaceholder = (pos: number, failed: boolean, onNode: string): void => {
               if (!failed) return;
@@ -334,15 +396,15 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               } catch (e) { logSwallowed('run-translation.ts', e); }
             };
             // 收集阶段候选门禁评估（口径同结算：还原三段 → 占位严格计数 → checkTermGate → structure/semantic checks）
-            const evaluateCollectedCandidate = async (bb: (typeof batch)[number], rawReturned: string): Promise<{ text: string; passAll: boolean; gateFailNames: string[] }> => {
+            const evaluateCollectedCandidate = async (bb: (typeof batch)[number], rawReturned: string, onNode: string): Promise<{ text: string; passAll: boolean; gateFailNames: string[]; placeholderOk: boolean }> => {
               const srcText = bb.sourceText ?? bb.text;
               let t = rawReturned ?? '';
               if (bb.protectedTags && bb.protectedTags.length > 0) t = restoreTags(t, bb.protectedTags);
               if (bb.hadHashEscape) t = restoreHashEscape(t);
-              let placeholderFailed = false;
+              const placeholderValidation = validateEntryPlaceholders(bb, rawReturned ?? '', onNode);
+              const placeholderFailed = placeholderValidation !== null && !placeholderValidation.ok;
               if (bb.termPlaceholders && bb.termPlaceholders.length > 0) {
                 const restoredPh = restoreTermPlaceholders(t, bb.termPlaceholders);
-                placeholderFailed = !restoredPh.ok;
                 t = restoredPh.text;
               }
               let termGateOk = !placeholderFailed;
@@ -371,7 +433,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 qaSemanticFailed = smr.some((c) => !c.passed);
                 names.push(...(placeholderFailed ? ['term-placeholder'] : []), ...(!termGateOk ? ['term-gate'] : []), ...[...sr, ...smr].filter((c) => !c.passed).map((c) => c.name));
               } catch (e) { logSwallowed('run-translation.ts', e); }
-              return { text: t, passAll: !placeholderFailed && termGateOk && !qaStructureFailed && !qaSemanticFailed && t.trim().length > 0, gateFailNames: names };
+              return { text: t, passAll: !placeholderFailed && termGateOk && !qaStructureFailed && !qaSemanticFailed && t.trim().length > 0, gateFailNames: names, placeholderOk: !placeholderFailed };
             };
             const failedAttempts: Array<{ nodeId: string; failureType: string; lastError: string | null }> = [];
             const fixedProxyArg = first.proxyArg ?? undefined;
@@ -426,9 +488,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                     let anyPf = false; let anySf = false;
                     results.forEach((x, pos) => {
                       if (!x.ok) return;
-                      recordAttemptVersion(pos, x.text ?? '', nodeId);
+                      const bb = batch[pos];
+                      if (!bb) return;
+                      const pv = validateEntryPlaceholders(bb, x.text ?? '', nodeId);
+                      if (!pv || pv.ok) recordAttemptVersion(pos, x.text ?? '', nodeId);
                       const sf = entryStructureFailedNow(pos, x.text ?? '');
-                      const pf = entryPlaceholderFailedNow(pos, x.text ?? '');
+                      const pf = pv !== null && !pv.ok;
                       markEntryStructure(pos, sf, nodeId);
                       markEntryPlaceholder(pos, pf, nodeId);
                       if (sf) anySf = true;
@@ -459,9 +524,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                     let anyPf = false; let anySf = false;
                     results.forEach((x, pos) => {
                       if (!x.ok) return;
-                      recordAttemptVersion(pos, x.text ?? '', nodeId);
+                      const bb = batch[pos];
+                      if (!bb) return;
+                      const pv = validateEntryPlaceholders(bb, x.text ?? '', nodeId);
+                      if (!pv || pv.ok) recordAttemptVersion(pos, x.text ?? '', nodeId);
                       const sf = entryStructureFailedNow(pos, x.text ?? '');
-                      const pf = entryPlaceholderFailedNow(pos, x.text ?? '');
+                      const pf = pv !== null && !pv.ok;
                       markEntryStructure(pos, sf, nodeId);
                       markEntryPlaceholder(pos, pf, nodeId);
                       if (sf) anySf = true;
@@ -721,8 +789,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                     else sched.recordFailure(candId, r.error ?? ft);
                     continue;
                   }
-                  recordAttemptVersion(pc.pos, r.text ?? '', candId);
-                  const ev = await evaluateCollectedCandidate(bb, r.text ?? '');
+                  const ev = await evaluateCollectedCandidate(bb, r.text ?? '', candId);
+                  if (ev.placeholderOk) recordAttemptVersion(pc.pos, r.text ?? '', candId);
                   if (ev.passAll) {
                     appendLedger(storage.db, { taskId: id, idx: bb.idx, sourceHash: bb.sourceHash, source: pc.sourceText, target: ev.text, origin: 'free', nodeId: candId, attempts: tried.size, error: '', durationMs: Date.now() - t0, state: 'translated' });
                     try { deleteEntryVersionsByIdx(storage.db, id, bb.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
@@ -1041,7 +1109,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='failed'").get(id) as { c?: unknown } | undefined)?.c));
         if (failedCnt > 0) {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
-          log.warn({ taskId: id, failed: failedCnt }, 'task run finished with failed entries');
+          const __snap = nodeTimingSnapshot(id);
+          log.warn({ taskId: id, failed: failedCnt, durationMs: Date.now() - runStartedAt, claimMs: claimMsTotal, nodeStats: __snap }, 'task run finished with failed entries');
           broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
         } else {
           storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
@@ -1049,17 +1118,17 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           const __durMs = Date.now() - runStartedAt;
           const __translateMs = __snap.reduce((s, n) => s + n.totalMs, 0);
           log.info({ taskId: id, durationMs: __durMs, claimMs: claimMsTotal, translateMs: __translateMs, otherMs: Math.max(0, __durMs - claimMsTotal - __translateMs), nodeStats: __snap }, 'task run done');
-          nodeTiming.delete(id);
           broadcast({ type: 'task-done', id });
         }
         }
       } catch (e) {
         storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
-        log.error({ taskId: id, error: errMsg(e) }, 'task run crashed');
+        log.error({ taskId: id, error: errMsg(e), nodeStats: nodeTimingSnapshot(id) }, 'task run crashed');
         broadcast({ type: 'task-failed', id, error: errMsg(e) });
       } finally {
         try { storage.db.prepare('UPDATE tasks SET run_finished_at=? WHERE id=?').run(Date.now(), id); } catch (e) { logSwallowed('run-translation.ts', e); }
         runningTasks.delete(id);
+        nodeTiming.delete(id);
       }
     })();
     return { ok: true, id };

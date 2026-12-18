@@ -123,17 +123,47 @@ function countTermPlaceholders(text: string): Map<string, number> {
   return counts;
 }
 
-/** 严格计数：每个预期 token 恰出现一次，且无计划外的游离 token。 */
-export function termPlaceholdersOk(text: string, placeholders: readonly TermPlaceholder[]): boolean {
-  if (placeholders.length === 0) return true;
+export type TermPlaceholderFailureReason = 'missing' | 'duplicate' | 'unexpected';
+
+/**
+ * 术语占位符详细校验：除整体通过/失败外，给出失败原因与涉及的占位符字符串，
+ * 供运行日志与节点统计定位（后续替换占位符形态时可直接比较）。
+ */
+export interface TermPlaceholderValidation {
+  ok: boolean;
+  reasons: TermPlaceholderFailureReason[];
+  missing: string[];
+  duplicated: string[];
+  unexpected: string[];
+}
+
+export function validateTermPlaceholders(text: string, placeholders: readonly TermPlaceholder[]): TermPlaceholderValidation {
+  if (placeholders.length === 0) {
+    return { ok: true, reasons: [], missing: [], duplicated: [], unexpected: [] };
+  }
   const counts = countTermPlaceholders(text);
   const expected = new Set<string>();
+  const missing: string[] = [];
+  const duplicated: string[] = [];
   for (const p of placeholders) {
+    if (expected.has(p.token)) continue;
     expected.add(p.token);
-    if (counts.get(p.token) !== 1) return false;
+    const n = counts.get(p.token) ?? 0;
+    if (n === 0) missing.push(p.token);
+    else if (n > 1) duplicated.push(p.token);
   }
-  for (const token of counts.keys()) if (!expected.has(token)) return false;
-  return true;
+  const unexpected: string[] = [];
+  for (const token of counts.keys()) if (!expected.has(token)) unexpected.push(token);
+  const reasons: TermPlaceholderFailureReason[] = [];
+  if (missing.length > 0) reasons.push('missing');
+  if (duplicated.length > 0) reasons.push('duplicate');
+  if (unexpected.length > 0) reasons.push('unexpected');
+  return { ok: reasons.length === 0, reasons, missing, duplicated, unexpected };
+}
+
+/** 严格计数：每个预期 token 恰出现一次，且无计划外的游离 token。 */
+export function termPlaceholdersOk(text: string, placeholders: readonly TermPlaceholder[]): boolean {
+  return validateTermPlaceholders(text, placeholders).ok;
 }
 
 /**
