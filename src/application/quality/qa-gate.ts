@@ -1,6 +1,7 @@
 /**
  * 应用层：质量门禁（QA gate），结构与语义检查。
  */
+import { containsTerm, replaceTermMatches } from '../../domain/term/term-matcher.js';
 
 /** 质量检查项。 */
 export interface QACheck { name: string; passed: boolean; detail?: string; }
@@ -217,10 +218,16 @@ export function semanticChecks(source: string, target: string, untranslatedMarke
   
   // 固定翻译术语含有检查：目标必须 CONTAINS 固定翻译文本
   // 仅对调用方喂入的真实 fixed 术语生成检查（在源中命中才查）
-  const fixedTermsInSource = Object.keys(opts.fixedTerms ?? {}).filter(term => source.includes(term));
+  // 与术语门禁同口径：统一大小写敏感/词边界匹配器；更长术语命中源文本时跳过其子术语
+  const fixedTerms = opts.fixedTerms ?? {};
+  const fixedTermNames = Object.keys(fixedTerms);
+  const fixedTermsInSource = fixedTermNames.filter(term =>
+    containsTerm(source, term) &&
+    !fixedTermNames.some(other =>
+      other !== term && other.length > term.length && other.includes(term) && containsTerm(source, other)));
   for (const term of fixedTermsInSource) {
-    const substrings = (opts.fixedTerms ?? {})[term] ?? [];
-    const containsAll = substrings.every(sub => target.includes(sub));
+    const substrings = fixedTerms[term] ?? [];
+    const containsAll = substrings.every(sub => containsTerm(target, sub));
     checks.push({
       name: `contains-fixed-${term}`,
       passed: containsAll,
@@ -244,7 +251,7 @@ function isSourceEntirelyFixedTerms(source: string, coverageTerms: string[] = []
   if (!source.trim() || !coverageTerms || coverageTerms.length === 0) return false;
   let rest = source;
   for (const term of coverageTerms.filter(Boolean).sort((a, b) => b.length - a.length)) {
-    rest = rest.split(term).join('');
+    rest = replaceTermMatches(rest, term, () => '').text;
   }
   return rest.trim().length === 0;
 }

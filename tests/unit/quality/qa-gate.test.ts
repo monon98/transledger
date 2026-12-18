@@ -162,6 +162,38 @@ describe('qa gate', () => {
     expect(sem.find(c => c.name === 'contains-fixed-example-term')).toBeUndefined();
   });
 
+  it('contains-fixed ignores a term embedded inside a longer word', () => {
+    const sem = semanticChecks('Ruksana arrived', '鲁克萨娜到了', [], { fixedTerms: { Ruk: ['拉'] } });
+    expect(sem.find(c => c.name === 'contains-fixed-Ruk')).toBeUndefined();
+  });
+
+  it('contains-fixed still checks a standalone short term', () => {
+    const sem = semanticChecks('Ruk arrived', '鲁克萨娜到了', [], { fixedTerms: { Ruk: ['拉'] } });
+    const check = sem.find(c => c.name === 'contains-fixed-Ruk');
+    expect(check).toBeDefined();
+    expect(check?.passed).toBe(false);
+  });
+
+  it('contains-fixed skips a nested term when the longer term hits source', () => {
+    const sem = semanticChecks('You made the right choice Sir Vrin.', '你做出了正确的选择，维林爵士。', [], {
+      fixedTerms: { Sir: ['先生'], 'Sir Vrin': ['维林爵士'] },
+    });
+    expect(sem.find(c => c.name === 'contains-fixed-Sir')).toBeUndefined();
+    expect(sem.find(c => c.name === 'contains-fixed-Sir Vrin')?.passed).toBe(true);
+  });
+
+  it('contains-fixed matches target renderings with term boundaries', () => {
+    const bad = semanticChecks('HP restored', 'HAPPY restored', [], { fixedTerms: { HP: ['HP'] } });
+    expect(bad.find(c => c.name === 'contains-fixed-HP')?.passed).toBe(false);
+    const good = semanticChecks('HP restored', 'HP 已恢复', [], { fixedTerms: { HP: ['HP'] } });
+    expect(good.find(c => c.name === 'contains-fixed-HP')?.passed).toBe(true);
+  });
+
+  it('translated coverage does not treat term fragments inside a word as fully fixed', () => {
+    const sem = semanticChecks('AB', 'AB', [], { coverageTerms: ['A', 'B'] });
+    expect(sem.find(c => c.name === 'translated')?.passed).toBe(false);
+  });
+
   it('no-untranslated-markers check', () => {
     const sem = semanticChecks('hello', '你好', ['HTML']);
     const noUntranslated = sem.find(c => c.name === 'no-untranslated-HTML');

@@ -145,6 +145,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 - **keep**：译文必须按统一匹配器包含该术语原文；
 - **fixed**：仅当 `translation` 非空且不等于术语原文时参与；源文命中且译文不含 `translation` 即违规；空译文 fixed 跳过不判；
 - **长术语优先**：长术语命中时，其子串短术语不单独判（防重复计罚）；
+- **语义检查同口径**：`semanticChecks` 的 `contains-fixed-*`、`isSourceEntirelyFixedTerms` 也通过统一匹配器与长术语优先判断，不再以裸字符串包含/切分判术语；
 - 完整结算与保留联动见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3/§4；自动保留原文判定 `keepOriginalHit` 同样使用统一匹配器。
 
 ## 5. 详细：术语翻译、变更重置与补译

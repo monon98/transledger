@@ -96,7 +96,7 @@ flowchart TD
 | `translated` | 译文非空且 ≠原文；除非源文被 keep/fixed 术语全覆盖（全覆盖才允许原文即译文） |
 | `english-residue` | 译文去标签后，两个以上不在标签/专名保护（源文非句首大写词、全大写缩略）与候补/保留/固定术语允许集内的英文单词（去重计数）→ 未过，需重译 |
 | `no-untranslated-<marker>` | 不含未翻译标记（当前调用方传空列表，未启用） |
-| `contains-fixed-<term>` | 源文命中的 fixed 术语，其固定译文子串必须全部出现在译文 |
+| `contains-fixed-<term>` | 源文命中的 fixed 术语，其固定译文子串必须全部出现在译文；命中与子串判定均复用统一匹配器（大小写敏感、ASCII 词边界、长术语优先），与术语门禁同口径，避免短术语在长单词内部误报 |
 
 ### 2.3 术语门禁（`checkTermGate`）
 
@@ -105,6 +105,7 @@ flowchart TD
 - keep：源文命中的保留词必须按统一匹配器原样出现在译文；
 - fixed：`translation` 非空且不等于术语原文时参与，源文命中则译文必须包含其 `translation`；空译文 fixed 跳过不判（31 号 §5 空 fixed 自动补译/待补译）；
 - 长术语优先：长术语命中时，其子串短术语不单独判（防重复计罚）。
+- 语义检查 `contains-fixed-*` 与 `isSourceEntirelyFixedTerms` 复用同一匹配器与长术语优先规则；`qa-gate.ts` 不再用裸 `includes`/`split` 判术语。
 
 ## 3. 详细：结算状态机（摘要）
 
