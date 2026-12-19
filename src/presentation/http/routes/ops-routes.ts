@@ -247,36 +247,39 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
-  app.post('/settings/logs', { schema: { body: { type: 'object', properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
-    const body = (req.body ?? null) as { retentionDays?: unknown; retention_days?: unknown } | null;
-    const n = Number(body?.retentionDays ?? body?.retention_days);
-    if (Number.isFinite(n) && n > 0) setSetting('logRetentionDays', String(Math.floor(n)));
-    return { retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) };
+  app.post('/settings/logs', { schema: { body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
+    const body = (req.body ?? null) as { retentionDays?: unknown } | null;
+    const n = body?.retentionDays;
+    if (typeof n !== 'number' || !Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+      reply.code(400);
+      return { error: 'retentionDays must be a positive integer' };
+    }
+    try { setSetting('logRetentionDays', String(n)); } catch (e) {
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to save log retention' };
+    }
+    return { ok: true, retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) };
   });
   // 日志等级：落 app_settings 并即时生效（无需重启）。开发模式选 debug 记录每个操作；
   // 生产模式默认 info 只记重要日志，可按需选 error/warn/info/debug/trace/silent
   app.get('/settings/log-level', async () => ({ level: getLogLevel(), saved: repoGetSetting(storage.db, 'logLevel') ?? null, levels: [...LOG_LEVELS] }));
-  app.post('/settings/log-level', { schema: { body: { type: 'object', properties: { level: { type: 'string' }, value: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/settings/log-level', { schema: { body: { type: 'object', properties: { level: { type: 'string' }, value: { type: 'string' } }, additionalProperties: false } } }, async (req, reply) => {
     const body = (req.body ?? null) as { level?: unknown; value?: unknown } | null;
     const raw = body?.level ?? body?.value;
-    if (!isLogLevel(raw)) return { error: 'invalid log level' };
+    if (!isLogLevel(raw)) {
+      reply.code(400);
+      return { error: 'invalid log level' };
+    }
     try { repoSetSetting(storage.db, 'logLevel', raw); } catch (e) { logSwallowed('ops-routes.ts', e); }
     setLogLevel(raw);
     try { logger.warn({ scope: 'settings', logLevel: raw }, 'log level updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
     return { ok: true, level: raw };
   });
 
-  // 日志：支持 date 查询与分批
+  // 日志：刷新确认接口保留兼容，不再为了“刷新”整文件数行；日志页直接 GET /logs 取最新数据。
   app.post('/logs/refresh', async () => {
-    try {
-      const fsMod = await import('node:fs');
-      const readline = await import('node:readline');
-      const stream = fsMod.createReadStream(env.LOG_PATH, { encoding: 'utf8' });
-      const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-      let count = 0;
-      for await (const _ of rl) count++;
-      return { ok: true, count };
-    } catch { return { ok: true, count: 0 }; }
+    return { ok: true, refreshedAt: Date.now() };
   });
 
   // /logs 查询结果缓存：键含全部参数，指纹为各文件 mtime+size，文件变化即失效；上限 32 条防内存膨胀

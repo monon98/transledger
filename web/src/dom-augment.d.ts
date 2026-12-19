@@ -12,7 +12,6 @@ declare global {
     loadTasks: (force?: unknown) => unknown;
     loadGlossary: () => unknown;
     loadAudit: () => unknown;
-    loadLogs: () => unknown;
     loadProxy: () => unknown;
     loadReview: (taskId?: unknown) => unknown;
     loadRetranslate: (taskId?: unknown) => unknown;

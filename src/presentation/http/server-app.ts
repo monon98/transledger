@@ -77,7 +77,7 @@ export async function buildServer(dbPath: string) {
   log('startup cleanup done');
   const cleanupInterval = setInterval(() => { void runCleanup(storage, broadcast, log).catch(() => {}); }, 300000);
 
-  const pushInterval = startWsPush(storage, broadcast, env);
+  const pushInterval = startWsPush(storage, broadcast);
 
   // 守护级资源监控与停滞留证：翻译运行期监控只在运行中存在，导入后/空闲期的事件循环停滞无人采样。
   // 单 tick 漂移超停滞阈值判 episode，写 process.report（JS 栈/堆/句柄）到日志同级 reports/ 目录，每 episode 一次。

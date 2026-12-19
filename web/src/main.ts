@@ -16,7 +16,6 @@ interface AppContext {
   loadTasks: (force?: unknown) => unknown;
   loadGlossary: () => unknown;
   loadAudit: () => unknown;
-  loadLogs: () => unknown;
   loadProxy: () => unknown;
   loadReview: (taskId?: unknown) => unknown;
   loadRetranslate: (taskId?: unknown) => unknown;
@@ -57,13 +56,17 @@ function renderRoute() {
     else if (r === 'audit') loadAudit();
     else if (r === 'nodes') loadNodes();
   }
-  if (r !== 'logs') { try { logsPage.stopLogsRealtime(); } catch (_) {} }
+  if (r === 'logs') {
+    if (ctxReady) logsPage.enterLogs(ctx);
+  } else {
+    logsPage.leaveLogs();
+  }
   if (r !== 'audit') { try { auditPage.stopAuditRealtime(); } catch (_) {} }
   if (r === 'retranslate') loadRetranslate();
   if (r === 'artifacts') loadArtifacts();
-  if (r === 'logs') loadLogs();
 }
 let lastRoute: string | null = null;
+let ctxReady = false;
 
 window.addEventListener('hashchange', renderRoute);
 renderRoute();
@@ -73,7 +76,6 @@ function loadNodes() { return nodesPage.loadNodes(ctx); }
 function loadTasks(force: unknown = undefined) { return tasksPage.loadTasks(ctx, force); }
 function loadGlossary() { return glossaryPage.loadGlossary(ctx); }
 function loadAudit() { return auditPage.loadAudit(ctx); }
-function loadLogs() { return logsPage.loadLogs(ctx); }
 function loadProxy() { return proxyPage.loadProxy(ctx); }
 function loadReview(taskId?: unknown) { return reviewPage.loadReview(ctx, taskId); }
 function loadRetranslate(taskId?: unknown) { return retranslatePage.loadRetranslate(ctx, taskId); }
@@ -108,7 +110,7 @@ async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
   try {
-    await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadLogs(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
+    await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -134,7 +136,6 @@ ctx = {
   loadTasks,
   loadGlossary,
   loadAudit,
-  loadLogs,
   loadProxy,
   loadReview,
   loadRetranslate,
@@ -147,7 +148,9 @@ glossaryPage.initGlossaryHandlers(ctx);
 proxyPage.initProxyHandlers(ctx);
 logsPage.initLogsHandlers(ctx);
 auditPage.initAuditHandlers(ctx);
+ctxReady = true;
 if (currentRoute() === 'audit') loadAudit();
+else if (currentRoute() === 'logs') logsPage.enterLogs(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [

@@ -352,28 +352,32 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
       <details class="help">
         <summary>日志操作说明</summary>
         <ul>
-          <li><b>刷新日志</b>：点击「刷新日志」更新日志；勾选「实时日志」后自动刷新最新一页。</li>
-          <li><b>日期筛选</b>：默认当天，可切换日期自动查询。</li>
-          <li><b>保留期</b>：默认 30 天，可在本页配置。</li>
+          <li><b>查看与刷新</b>：日志按条目展示时间、级别、消息与附加字段；点「复制原文」复制未改写的原始日志行。「刷新日志」只拉取当前筛选结果，不再要求后端重扫整个日志文件。</li>
+          <li><b>实时日志</b>：开启后停留在本页时每 3 秒拉取最新匹配记录；离开本页或切到后台标签页自动暂停，返回后继续，避免重复定时器。</li>
+          <li><b>搜索与级别</b>：「显示级别」按最低级别过滤；搜索匹配整行原始内容（含附加字段），在消息中高亮显示。点「仅错误」可快速切换错误及以上级别。</li>
+          <li><b>日期与分页</b>：手动查看默认当天，可切换日期或「全部日期」；分页大小仅影响手动查看。实时模式始终显示最新匹配记录。「全部日期」和大范围搜索可能需要更长时间。</li>
+          <li><b>日志设置</b>：保留期对运行日志与审计记录都生效（默认 30 天），调小前会二次确认；写入等级立即生效并持久化，不影响日志页的展示过滤。</li>
         </ul>
       </details>
-      <div class="row toolbar">
+      <div class="row toolbar logs-toolbar">
         <div class="toolbar-group">
           <span class="toolbar-title">日志检索</span>
-          <label>日期 <input type="date" id="logDate"/></label>
-          <label>搜索 <input type="text" id="logSearch" class="w200" placeholder="关键词（如任务 ID / 术语分析）"/></label>
+          <label title="不勾选「全部日期」且未开启实时日志时生效">日期 <input type="date" id="logDate"/></label>
+          <label class="logs-check" title="不按日期过滤；大范围查询可能较慢"><input type="checkbox" id="logAllDates"/> 全部日期</label>
+          <label>搜索 <input type="text" id="logSearch" class="logs-search" maxlength="200" placeholder="关键词（如任务 ID / 术语分析）"/></label>
           <label>显示级别
             <select id="logLevel">
-              <option value="all" selected>全部级别</option>
-              <option value="debug">调试及以上</option>
-              <option value="info">信息及以上</option>
-              <option value="warn">警告及以上</option>
-              <option value="error">错误及以上</option>
+              <option value="all" selected>全部级别（服务端）</option>
+              <option value="debug">调试及以上（≥20）</option>
+              <option value="info">信息及以上（≥30）</option>
+              <option value="warn">警告及以上（≥40）</option>
+              <option value="error">错误及以上（≥50）</option>
             </select>
           </label>
-          <button id="logRefreshBtn">刷新日志</button>
-          <label><input type="checkbox" id="logRealtime"/> 实时日志</label>
-          <label>分页大小
+          <button id="logErrorsOnlyBtn" type="button" class="logs-errors-btn">仅错误</button>
+          <button id="logRefreshBtn" type="button">刷新日志</button>
+          <label class="logs-check" title="停留在本页且标签页可见时每 3 秒拉取最新匹配记录"><input type="checkbox" id="logRealtime"/> 实时日志</label>
+          <label class="logs-pagesize-label">每页
             <select id="logPageSize">
               <option value="20" selected>20</option>
               <option value="50">50</option>
@@ -382,14 +386,15 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
           </label>
         </div>
       </div>
-      <div class="row toolbar">
+      <div class="row toolbar logs-settings-toolbar">
         <div class="toolbar-group">
-          <span class="toolbar-title">日志设置</span>
-          <label>日志保留期（天） <input type="text" inputmode="numeric" id="logRetentionDays" min="1" value="30" class="w60"/></label>
-          <button id="logRetentionSaveBtn">保存日志保留期</button>
+          <span class="toolbar-title">存储治理</span>
+          <label title="运行日志与审计记录共用的保留天数；到期后更早记录会被清理">日志保留期（天） <input type="text" inputmode="numeric" id="logRetentionDays" min="1" value="30" class="w60"/></label>
+          <button id="logRetentionSaveBtn" type="button">保存日志保留期</button>
         </div>
         <div class="toolbar-group">
-          <label title="控制后台服务写入日志的最低级别；展示过滤不影响日志写入">写入日志等级
+          <span class="toolbar-title">服务写入</span>
+          <label title="控制后台服务写入日志的最低级别，保存后立即生效并持久化；本页展示过滤不影响日志写入">写入日志等级
             <select id="logLevelSelect">
               <option value="error">错误（仅错误）</option>
               <option value="warn">警告（含错误）</option>
@@ -401,8 +406,17 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
           </label>
         </div>
       </div>
-      <pre id="logTail"></pre>
-      <div id="logsPager"></div>
+      <div class="logs-meta">
+        <div id="logsCounts" class="logs-counts" aria-label="本页级别计数"></div>
+        <div id="logsStatus" class="logs-status" role="status" aria-live="polite">尚未加载运行日志。</div>
+      </div>
+      <div id="logsError" class="logs-error" role="alert" hidden>
+        <span id="logsErrorText"></span>
+        <button id="logsRetryBtn" type="button">重试</button>
+      </div>
+      <div id="logsList" class="logs-list" role="list" aria-label="运行日志列表" hidden></div>
+      <div id="logsEmpty" class="logs-empty" hidden></div>
+      <div id="logsPager" class="logs-pager"></div>
     </section>
   </div>
   <div id="view-proxy" class="view">

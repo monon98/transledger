@@ -72,12 +72,17 @@
 - `POST /artifacts`：创建产物记录（内部/任务完成时调用），body `{ taskId, taskName, fileName?, sourceFileName, targetLang, filePath, sizeBytes }`；`fileName` 未提供时默认 `{sourceFileName}.{lang}`（默认 `zh`）
 - `GET /settings/artifacts` / `POST /settings/artifacts`：`{ retentionDays }`（默认 7）
 
-## 日志（v2）
-- `GET /logs?date=YYYY-MM-DD&limit=&offset=`：按日过滤；无 date 返回最近分批（按日期分组）
-- `POST /logs/refresh`：手动刷新
+## 运行日志
+- `GET /logs`：无 `limit`/`offset`/`date`/`q`/`level`/`tail` 任一参数时保持旧契约，返回最近最多 100 条原始日志行数组（不返回 `total`）。带任一上述参数时返回 `{ date: string|null, lines: string[], total: number, offset: number, limit: number }`。
+  - `limit` 默认 100，范围 1–1000；`offset` 默认 0（非负页偏移由客户端传入）；`date=YYYY-MM-DD` 筛选本地日界内或行文本包含该日期的记录；`q` 为整行字面、不区分大小写的关键词；`level` 为最低写入级别门槛（`debug`/`info`/`warn`/`error`，也接受 pino 数字/trace/fatal，`all` 等同不过滤）。
+  - `tail=1`（或 `true`）只读主日志文件，返回末尾最多 `limit` 条匹配记录，忽略 `offset`；从末尾 4MB 窗口起按需扩展，超 64MB 时为避免全量扫描，`total` 仅为窗口内计数下界。非 tail 的日期或关键词查询会纳入匹配的轮转文件（`.gz` 流式解压）；单文件读取失败跳过其余仍尽量返回。
+  - 查询结果带文件 mtime/size 指纹缓存，最多 32 个参数组合；读取异常时有分页时返回空页结构（`total:0`），旧模式返回空数组。
+- `POST /logs/refresh`：仅返回刷新确认 `{ ok: true, refreshedAt: number }`，不读文件、不执行清理。
 
 ## 设置（v2）
-- `GET /settings/logs` / `POST /settings/logs`：`{ retentionDays }`（默认 30）
+- `GET /settings/logs`：`{ retentionDays }`（默认 30，运行日志与审计记录共用）。
+- `POST /settings/logs`：body `{ retentionDays: number }`，必须为正整数（Fastify 默认会把数字字符串等可转换值做强转）；不合法返回 400 `{ error: 'retentionDays must be a positive integer' }`，保存失败 500 `{ error: 'failed to save log retention' }`；成功返回 `{ ok: true, retentionDays }` 并持久化到设置。
+- `GET /settings/log-level`：返回 `{ level, saved, levels }`（当前生效级别、已保存值或 null、可选项）；`POST /settings/log-level`：body `{ level }` 或 `{ value }` 取合法级别，400 `{ error: 'invalid log level' }`；成功持久化并即时生效，返回 `{ ok: true, level }`。
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询
@@ -87,7 +92,7 @@
 - `POST /ledger/batch-retranslate`：批量设为需重译（body `{entries:[{taskId/task_id, idx}], includeManual?}`）；默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`），仅显式 `includeManual:true` 时强制处理，返回 `{ok, affected, skippedManual, includeManual}`
 - `GET /audit`：审计日志分页查询。query：`limit`（默认 50，最大 200）、`offset`（默认 0）、`actor`（`user` 人工；`system` 含空串与 NULL 的历史系统记录）、`action`、`result`、`taskId`（别名 `task_id`）、`from`/`to`（毫秒时间戳，`from` 含、`to` 不含）、`q`（对 id/task_id/actor/action/target/result/meta/ts 做字面 `LIKE` 搜索，转义 `%`/`_`，最长 200 字符）。返回 `{ items, total, limit, offset, hasMore, retentionDays }`；排序 `ts DESC, id DESC`；无 `date` 参数。
 - `GET /audit/export`：按与 `/audit` 相同的筛选参数导出全部匹配记录（忽略 `limit`/`offset`）；`text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="audit.csv"`、`Cache-Control: no-store`；带 UTF-8 BOM，列为 `id,ts,task_id,actor,action,target,result,meta`，RFC 4180 引号转义与 CRLF，对以 `=`/`+`/`-`/`@` 开头的文本前置 `'` 防表格公式注入（纯数字 `ts` 保持原值）。
-- `GET /logs`：日志
+- `GET /logs`：结构化运行日志查询与尾随，契约见上文「运行日志」。
 
 ## 术语表（glossary）
 - `GET /glossary`、`GET /glossary/conflicts`：分页/去重列表（支持 `q` 关键词搜索）、冲突检测（只读）
@@ -98,7 +103,7 @@
 - `POST /glossary/:term/translate`、`/translate-single`、`/translate-all`、`/translate-pending`：术语翻译/补译/异步补译队列；写审计 `glossary.translate` / `glossary.translate-single` / `glossary.translate-all` / `glossary.translate-pending`（补译任务完成时由 `system` 写审计）
 
 ## WebSocket
-- `GET /ws`：WebSocket 连接（实时推送 tasks/nodes/logs）
+- `GET /ws`：WebSocket 连接，实时推送任务、翻译节点与进度状态（不再推送日志流）。
 
 ## 未实现/规划（旧文档提及但无路由）
 - `/tasks/:id/incremental/preview`、`/tasks/:id/incremental/apply`

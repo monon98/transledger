@@ -9,16 +9,6 @@ export async function loadArtifacts(ctx: AppContext) {
     const el = document.getElementById('artifactRetentionDays')!;
     if (el && r && r.retentionDays != null) el.value = r.retentionDays;
   } catch {}
-  try {
-    const r2 = await api('/settings/logs');
-    const el2 = document.getElementById('logRetentionDays')!;
-    if (el2 && r2 && r2.retentionDays != null) el2.value = r2.retentionDays;
-  } catch {}
-  try {
-    const rl = await api('/settings/log-level');
-    const els = document.getElementById('logLevelSelect') as HTMLSelectElement | null;
-    if (els && rl && rl.level) els.value = String(rl.level);
-  } catch {}
   const page = state.pageState.artifacts;
   const pageSize = state.PAGE_SIZE;
   const offset = (page - 1) * pageSize;
