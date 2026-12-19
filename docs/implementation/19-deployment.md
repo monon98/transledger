@@ -32,8 +32,8 @@
 
 ## 性能
 - SQLite WAL + busy_timeout 5000ms
-- 批量翻译：节点 maxChars ~80% 阈值拼接
-- QBS 默认 1，防止单节点过载
+- 批量翻译：翻译节点 maxChars ~80% 阈值拼接
+- QBS 默认 1，防止单翻译节点过载
 
 ## 备份
 - 定期备份 `data/translate.sqlite`（WAL 模式下需 checkpoint 或复制时停止写入）

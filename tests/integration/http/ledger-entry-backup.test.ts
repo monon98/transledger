@@ -10,7 +10,7 @@ import { registerTasksRoutes } from '../../../src/presentation/http/routes/tasks
 import { sanitizeName, errMsg, rowCount, getRetentionDays } from '../../../src/presentation/http/http-helpers.js';
 
 /**
- * G1：手动保留原文前旧译文备份到 entry_backups（独立于候选版本），
+ * G1：人工保留原文前旧译文备份到 entry_backups（独立于候选版本），
  * 重译标记/校验不删除备份，可经 restore-backup 找回并消耗；/tasks/:id/versions 暴露 backupTarget。
  */
 describe('manual keep-original backup and restore', () => {

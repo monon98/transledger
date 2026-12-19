@@ -34,7 +34,7 @@ describe('task import inheritance and auto validation', () => {
     await ctx.whenImportSettled(baseId);
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES ('InheritedTerm','fixed','继承术语',?,0,5,?,'inheritedterm','manual','manual','node-inherit',1700000000123)").run(baseId, Date.now());
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('InheritedKeep','keep',NULL,?,0,2,?,'inheritedkeep')").run(baseId, Date.now());
-    // 基任务条目重译标记应透传到复用行，而不是清零（idx0 待重译、idx1 已采纳翻译完成）
+    // 基任务条目重译标记应透传到复用行，而不是清零（idx0 需重译、idx1 已采纳翻译完成）
     db.prepare("UPDATE ledger SET state='needs_retranslate', state_reason='term' WHERE task_id=? AND idx=0").run(baseId);
     db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx=1").run(baseId);
     // 基任务原词条状态：翻译节点/次数/耗时与历史版本应透传到复用行
@@ -56,7 +56,7 @@ describe('task import inheritance and auto validation', () => {
     // 增量复用仍生效：相同 source_hash 的条目复用基任务译文
     const reused = db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND origin='reused'").get(id).c;
     expect(reused).toBe(3);
-    // 复用行须带原文（检查翻译/导出按原文展示，否则原文为空）
+    // 复用行须带原文（翻译审校/导出按原文展示，否则原文为空）
     const reusedRow0 = db.prepare("SELECT source, node_id, attempts, duration_ms FROM ledger WHERE task_id=? AND idx=0").get(id);
     expect(reusedRow0.source).toBe('base entry 0 InheritedKeep');
     // 原词条状态透传：翻译节点/次数/耗时与历史版本一并继承
@@ -67,7 +67,7 @@ describe('task import inheritance and auto validation', () => {
     expect(copiedVers.length).toBe(1);
     expect(copiedVers[0].node_id).toBe('bing');
     // 重译标记透传：需重译状态与基任务一致
-    // 基于旧任务导入走增量校验：3 条全部复用不重验，保留基任务终态（idx0 需重译为基任务标记，idx1/idx2 已译）
+    // 基于旧任务导入走增量校验：3 条全部复用不重验，保留基任务终态（idx0 需重译为基任务标记，idx1/idx2 翻译完成）
     await vi.waitFor(() => {
       const r0 = db.prepare('SELECT state, state_reason FROM ledger WHERE task_id=? AND idx=0').get(id);
       expect(r0.state).toBe('needs_retranslate');
@@ -176,7 +176,7 @@ describe('task import inheritance and auto validation', () => {
     trackFile(baseId);
     trackFile(id);
     const db = storage.db as any;
-    // 基任务 idx0 将被手工改成"已译但译文为英文残留"的存量行（全量校验下应判需重译）
+    // 基任务 idx0 将被人工改成"翻译完成但译文为英文残留"的存量行（全量校验下应判需重译）
     await callPost({ id: baseId, skipTermAnalysis: true, entries: [
       { idx: 0, source: 'Shared hello world', target: '共享译文零' },
       { idx: 1, source: 'Base only line', target: '基线译文一' },

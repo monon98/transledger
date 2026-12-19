@@ -1,6 +1,6 @@
 /**
  * 同批同 hash 去重（19 号清单 #13）集成测试：
- * 同一任务两条原文相同（同 source_hash）的待译词条同批认领时只送节点一份，
+ * 同一任务两条原文相同（同 source_hash）的未翻译词条同批认领时只送节点一份，
  * 另一条留队列，下一批由运行复用缓存/兄弟行直接复用，不再送节点。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';

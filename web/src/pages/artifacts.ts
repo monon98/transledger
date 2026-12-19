@@ -46,9 +46,9 @@ export async function loadArtifacts(ctx: AppContext) {
   });
   tbody.querySelectorAll('button[data-action=delete-artifact]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      if (!confirm('确认删除该产物？')) return;
+      if (!confirm('确认删除该产物？删除后无法恢复。')) return;
       await api('/artifacts/' + encodeURIComponent(String(btn.dataset.id as string)), { method: 'DELETE' }).catch(() => {});
-      showToast('已删除', 'ok');
+      showToast('产物已删除', 'ok');
       ctx.loadArtifacts();
     });
   });

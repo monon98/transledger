@@ -41,7 +41,7 @@ export function countLedgerDoneByTask(db: DatabaseSync, taskId: string): number 
 
 export function countLedgerDoneAltByTask(db: DatabaseSync, taskId: string): number {
   // 已结算口径（与 countLedgerAggregatesByTasks 的 done 一致）：translated/no_translation/kept_original 且译文非空；
-  // needs_retranslate（待重译）与 retranslated（待选择）不计完成。
+  // needs_retranslate（需重译）与 retranslated（待选择）不计完成。
   return countOf(db, "SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state IN ('translated','no_translation','kept_original') AND target IS NOT NULL AND target <> ''", taskId);
 }
 
@@ -69,7 +69,7 @@ export interface TaskStateAggregate {
 /**
  * 批量聚合多任务台账计数：单条 GROUP BY 查询替代逐任务多次 COUNT。
  * 口径：total=全部行；done=已结算终态（translated/no_translation/kept_original）且译文非空
- * （needs_retranslate 待重译、retranslated 待选择均不计完成）；
+ * （needs_retranslate 需重译、retranslated 待选择均不计完成）；
  * needsRetranslate=needs_retranslate 行数；pendingSelection=retranslated 行数；
  * retranslateTotal=有重译历史（版本数>=2 或需重译/待选择）；retranslateDone=历史词条中已 translated 数；stateCounts 仅含 ENTRY_STATES 键。
  */
@@ -156,7 +156,7 @@ function attachBackupTargets(db: DatabaseSync, taskId: string, rows: LedgerRow[]
 
 /**
  * 台账服务端分页查询（状态/关键词下推 SQL；正则模式在 SQL 过滤结果上再做 JS 正则过滤后切片）。
- * counts 为该任务全量按状态分组计数（不带过滤条件），供复核页汇总展示。
+ * counts 为该任务全量按状态分组计数（不带过滤条件），供审校页汇总展示。
  */
 export function listLedgerPage(db: DatabaseSync, q: LedgerPageQuery): LedgerPageResult {
   const where: string[] = ['task_id=?'];
@@ -342,10 +342,10 @@ function ensureQueuePendingFromLedger(db: DatabaseSync, taskId: string, idx: num
 }
 
 export function markLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number, stateReason = 'manual', options?: { includeNoTranslation?: boolean }): number {
-  // 设计§3：translated/retranslated/failed/kept_original 可置重译；
-  // no_translation 默认拒绝置重译（避免自动联动绕过 no_translation 边界），
+  // 设计§3：translated/retranslated/failed/kept_original 可设为需重译；
+  // no_translation 默认拒绝设为需重译（避免自动联动绕过 no_translation 边界），
   // 仅显式强制入口传 includeNoTranslation 时允许改为需重译并入队。
-  // untranslated 已待译不变、needs_retranslate 已标记不变（均 changes=0）。
+  // untranslated 已未翻译不变、needs_retranslate 已标记不变（均 changes=0）。
   const stateFilter = options?.includeNoTranslation
     ? "('translated','retranslated','failed','kept_original','no_translation')"
     : "('translated','retranslated','failed','kept_original')";
@@ -376,7 +376,7 @@ export function markLedgerNeedsRetranslate(db: DatabaseSync, taskId: string, idx
   return n;
 }
 
-/** 全量校验复核通过后把需重译条目恢复为已译/已重译（译文不变），并删除其队列行。 */
+/** 全量校验审校通过后把需重译条目恢复为翻译完成（translated）或待选择（retranslated，译文不变），并删除其队列行。 */
 export function restoreLedgerTranslated(db: DatabaseSync, taskId: string, idx: number, state: 'translated' | 'retranslated'): number {
   const info = cachedPrepare(db, "UPDATE ledger SET state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(state, taskId, idx);
   const n = Number(info?.changes ?? 0);
@@ -410,7 +410,7 @@ export function clearLedgerRetranslate(db: DatabaseSync, taskId: string, idx: nu
   cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
 }
 
-/** 批量置为翻译完成专用：与逐行取消重译标记同语义（仅 needs_retranslate 生效，空译文降 untranslated），并清失败原因与队列行。 */
+/** 批量置为翻译完成专用：与逐行设为翻译完成的语义相同（仅 needs_retranslate 生效，空译文降 untranslated），并清失败原因与队列行。 */
 export function markLedgerTranslated(db: DatabaseSync, taskId: string, idx: number): number {
   const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL, error=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
   const n = Number(info?.changes ?? 0);
@@ -418,7 +418,7 @@ export function markLedgerTranslated(db: DatabaseSync, taskId: string, idx: numb
   return n;
 }
 
-/** 复核释放：把条目结算为 no_translation（target=源文 trim），并删除其队列行（幂等）。 */
+/** 审校释放：把条目结算为 no_translation（target=源文 trim），并删除其队列行（幂等）。 */
 export function settleNoTranslationEntry(db: DatabaseSync, taskId: string, idx: number, reason: string): void {
   cachedPrepare(db, 'UPDATE ledger SET state=?, state_reason=?, target=TRIM(source) WHERE task_id=? AND idx=?').run('no_translation', reason, taskId, idx);
   cachedPrepare(db, 'DELETE FROM queue WHERE task_id=? AND idx=?').run(taskId, idx);
@@ -437,7 +437,7 @@ export function updateLedgerNeedsRetranslateReason(db: DatabaseSync, taskId: str
 }
 
 export function keepOriginalLedgerEntry(db: DatabaseSync, taskId: string, idx: number): number {
-  // no_translation 除外（幂等不变更）；origin 仅做人工标记，手动保留统一落 manual + manual_keep。
+  // no_translation 除外（幂等不变更）；origin 仅做人工标记，人工保留统一落 manual + manual_keep。
   const info = cachedPrepare(db, "UPDATE ledger SET target=source, origin='manual', state='kept_original', state_reason='manual_keep', error=NULL WHERE task_id=? AND idx=? AND state<>'no_translation'").run(taskId, idx);
   return Number(info?.changes ?? 0);
 }
@@ -453,7 +453,7 @@ export function resetLedgerTargetForRetry(db: DatabaseSync, taskId: string, idx:
 }
 
 export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, idx: number, target: string | null, state: EntryState, nodeId?: string | null): void {
-  // 手动选择版本采纳：origin 记 manual（人工标记），node_id 保留所选版本节点（真实来源）。
+  // 人工选择版本采纳：origin 记 manual（人工标记），node_id 保留所选版本翻译节点（真实来源）。
   cachedPrepare(db, "UPDATE ledger SET target=?, origin='manual', node_id=?, state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=?").run(target, nodeId ?? 'manual', state, taskId, idx);
 }
 

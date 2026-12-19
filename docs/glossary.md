@@ -18,28 +18,28 @@
 | `audit_log` | 审计日志 | 导入与校验等关键动作的记录表 |
 | `glossary` | 术语库 | 术语表（`glossary` 表）；`keep` 保留原文术语、`fixed` 固定译文术语（存量 `candidate` 按 `keep` 处理） |
 | `target_source` | 术语译文来源 | `manual` 人工确认 / `auto` 自动翻译；默认自动流程不得覆盖 `manual` |
-| `target_node_id` | 术语译文节点 | 产生当前术语译文的节点 id（人工确认与自动翻译均保留真实来源节点）；无则 NULL |
+| `target_node_id` | 术语译文翻译节点 | 产生当前术语译文的翻译节点 id（人工确认与自动翻译均保留真实来源翻译节点）；无则 NULL |
 | `reviewed_at` | 术语人工确认时间 | 人工写入或确认术语译文的时间戳（毫秒）；未确认为 NULL |
 | `overwriteManual` | 一键翻译覆盖人工译文 | `POST /glossary/translate-all` 显式布尔选项；默认跳过 `target_source='manual'` 行，仅 `true` 时纳入 |
-| `includeManual` | 强制处理人工条目 | `retranslate-affected`、术语删除异步标记、按术语标记重译与 `POST /ledger/batch-retranslate` 的显式选项；默认跳过的台账人工条目指 `origin='manual'` 或 `state_reason='manual_keep'`；需覆盖 `target_source='manual'` 的术语译文仍由 `overwriteManual` 控制 |
+| `includeManual` | 强制处理人工条目 | `retranslate-affected`、术语删除异步标记、按术语设为需重译与 `POST /ledger/batch-retranslate` 的显式选项；默认跳过的台账人工条目指 `origin='manual'` 或 `state_reason='manual_keep'`；需覆盖 `target_source='manual'` 的术语译文仍由 `overwriteManual` 控制 |
 | `skippedManual` | 人工跳过计数 | 默认跳过的人工台账条目/人工术语数量；响应与异步任务进度中返回，显式 `includeManual=true` / `overwriteManual=true` 后不再跳过 |
 | `targetSource` | 术语译文来源筛选 | `GET /glossary` 查询参数 `targetSource=manual` 或 `auto`（别名 `target_source`）：只返回译文非空的人工/自动来源术语，省略或 `all` 不过滤 |
 | `pendingTranslation` | 待补译标记 | 新增/改为空 `fixed` 术语时服务端自动补译失败，行保留空译文并返回该标记，页面显示“待补译” |
 | `translate-pending` | 批量补译队列 | `POST /glossary/translate-pending` 异步补译范围内空 `fixed` 术语；`GET /glossary/translate-jobs/:jobId` 查询进度，同作用域运行中复用同一任务 |
 | `translate-all` | 一键翻译队列 | `POST /glossary/translate-all` 异步翻译当前作用域全部 `fixed` 术语；返回 `jobId`，复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消 |
-| `translateTermConsensus` | 术语多节点共识 | 单条/一键/自动/批量补译对最多 3 个已启用节点并行直译并投票，最高票胜出；`votes*2 > sampled` 为一致，并列按节点顺序取先出现者 |
+| `translateTermConsensus` | 术语多翻译节点共识 | 单条/一键/自动/批量补译对最多 3 个已启用翻译节点并行直译并投票，最高票胜出；`votes*2 > sampled` 为一致，并列按翻译节点顺序取先出现者 |
 | `detectGlossaryConflicts` | 术语冲突检测 | `GET /glossary/conflicts` 只读返回 `kind`（同词跨作用域类型冲突）、`target`（同词多个非空 fixed 译文）、`case`（仅大小写不同的拼写提醒） |
 | `channel` | 来源渠道 | `imported` 导入 / `reused` 复用 / `manual` 人工 / `retranslated` 重译恢复 |
-| `state` | 条目状态 | `translated` 已译 / `untranslated` 未译 / `needs_retranslate` 需重译 / `no_translation` 无需翻译 / `kept_original` 保留原文 / `retranslated` 待选择（门禁未过、候选保留供挑选） |
-| `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `keep_original`、`manual_keep`、`skipReason` 值等 |
+| `state` | 条目状态 | `translated` 翻译完成 / `untranslated` 未翻译 / `needs_retranslate` 需重译 / `retranslated` 待选择（门禁未过、候选保留供挑选）/ `failed` 翻译失败（翻译节点或传输失败终态）/ `no_translation` 无需翻译 / `kept_original` 保留原文 |
+| `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `manual` 人工设为需重译 / `revalidate` 审校释放 / `keep_original`、`manual_keep`、`skipReason` 值等 |
 | `skipReason` | 跳过原因 | 文本分流命中项：`code` 代码 / `numeric` 纯数字 / `id` 标识 / `command` 命令形态 |
 | `classifyEntryText` | 文本分流分类 | 按注册表（R1）判定条目是否属于无需翻译形态 |
 | `isUntranslatableShape` | 无可译形态判定 | R2：译文与原文相同且源文无可译形态 |
 | `checkTermGate` | 术语门禁 | R3：保留术语与固定译法校验（仅 `keep`/`fixed` 参与） |
 | `structureChecks` | 结构检查 | R4：空译文、占位符、长度比、特殊字符串、标签序列、含下划线词等 6 项 |
-| `semanticChecks` | 语义检查 | R5：`translated` 已译、`english-residue` 英文残留、固定术语命中等 |
+| `semanticChecks` | 语义检查 | R5：`translated` 翻译完成、`english-residue` 英文残留、固定术语命中等 |
 | `validate-all` | 全量校验 | 对整任务全部条目逐条复判的动作（接口 `POST /ledger/validate-all`） |
-| `queue` | 待译队列 | `untranslated` / `needs_retranslate` 条目入队待译 |
+| `queue` | 翻译队列 | `untranslated` / `needs_retranslate` 等条目入队等待翻译（队列行不等于状态） |
 | `idx` | 词条序号 | 条目在导入包中的序号 |
 | `byReason` | 按原因分组 | 校验结果的 `term`/`qa`/`term+qa` 三维计数（兼容口径） |
 | `byCheck` | 按检查项分组 | 校验结果按失败检查项名计数（可重叠、不可与条目数相加） |

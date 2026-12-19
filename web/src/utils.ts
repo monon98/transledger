@@ -59,7 +59,7 @@ function importStageZh(stage: unknown) {
 function failureTypeZh(err: unknown) {
   const s = String(err || '');
   const low = s.toLowerCase();
-  if (s.startsWith('node_error') || low.includes('node_error')) return '节点报错';
+  if (s.startsWith('node_error') || low.includes('node_error')) return '翻译节点报错';
   if (s.startsWith('rejected') || low.includes('rejected')) return '拒绝翻译';
   if (s.startsWith('rate_limited') || low.includes('rate limit') || low.includes('too many')) return '限流';
   if (s.startsWith('quota_exhausted') || low.includes('quota')) return '配额耗尽';
@@ -78,7 +78,7 @@ const CHECK_NAME_ZH: Record<string, string> = {
   'length-ratio': '译文长度异常',
   'special-char-runs': '特殊字符不一致',
   'tag-sequence': '标签序列不一致',
-  '&/underscore-words': '& 或下划线开头单词数量不一致',
+  '&/underscore-words': '以 & 或下划线开头的单词数量不一致',
 };
 
 function checkNameZh(name: unknown): string {

@@ -32,8 +32,8 @@
 
 | Port | 职责 | 实现 |
 |---|---|---|
-| `TranslationNode` | 单节点翻译能力 | 本地/付费/免费适配器 |
-| `NodeRegistry` | 节点注册/发现/健康 | 内存+持久化 |
+| `TranslationNode` | 单翻译节点翻译能力 | 本地/付费/免费适配器 |
+| `NodeRegistry` | 翻译节点注册/发现/健康 | 内存+持久化 |
 | `Storage` | KV/文档/账本持久化 | SQLite/JSONL/FS |
 | `Queue` | 任务队列 | 内存+持久化 |
 | `EventBus` | 事件发布订阅 | in-process / Redis |
@@ -120,7 +120,7 @@ flowchart LR
   K --> L[Final Audit]
 ```
 
-## 节点路由图
+## 翻译节点路由图
 
 ```mermaid
 flowchart TB
@@ -147,4 +147,4 @@ flowchart TB
 
 - **事件循环隔离**：本地模型等 CPU/IO 密集车道使用 worker threads 或独立进程，避免饿死 API 回调。
 - **正则约定**：避免复用带 `g` 标志的 RegExp 调用 `.test()`；遮罩 token 校验使用严格匹配而非位置修复。
-- **术语/节点映射数据驱动**：不硬编码；profile 作用域可配置。
+- **术语/翻译节点映射数据驱动**：不硬编码；profile 作用域可配置。

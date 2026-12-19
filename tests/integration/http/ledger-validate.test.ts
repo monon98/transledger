@@ -66,7 +66,7 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(body).toMatchObject({ ok: true, affected: 2 });
     const row1 = storage.db.prepare("SELECT target, state, state_reason FROM ledger WHERE task_id='T' AND idx=1").get() as { target: string; state: string; state_reason: string | null };
     expect(row1).toMatchObject({ target: 'You have 10 mana', state: 'kept_original', state_reason: 'manual_keep' });
-    // 统一口径：手动保留原文清空候选版本，旧译文写入单条备份表并审计
+    // 统一口径：人工保留原文清空候选版本，旧译文写入单条备份表并审计
     const vers1 = storage.db.prepare("SELECT target, selected FROM entry_versions WHERE task_id='T' AND idx=1").all() as Array<{ target: string; selected: number }>;
     expect(vers1).toEqual([]);
     const backup1 = storage.db.prepare("SELECT target FROM entry_backups WHERE task_id='T' AND idx=1").get() as { target: string } | undefined;

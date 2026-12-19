@@ -7,11 +7,11 @@
 ### 1.1 目标
 
 1. **翻译失败分类处理**
-   - 节点报错（网络/超时/5xx/空响应）→ 换代理重试；
-   - 拒绝翻译/无效结果 → 自动切换其他翻译商（节点）；
-   - 重译时优先选择与上次不同的节点。
+   - 翻译节点报错（网络/超时/5xx/空响应）→ 换代理重试；
+   - 拒绝翻译/无效结果 → 自动切换其他翻译服务（翻译节点）；
+   - 重译时优先选择与上次不同的翻译节点。
 2. **代理池全池持久化缓存**：所有端点、订阅、设置、统计重启不丢失，写穿缓存。
-3. **代理池与订阅链接关系增强**：订阅计数、定时/手动刷新、失败自动移除+日志、删除订阅不删代理仅置无上游、刷新去重保留状态、多次 ping 失败降优先级+移除前兜底 ping、ping 成功重置统计、按延迟排序。
+3. **代理池与订阅链接关系增强**：订阅计数、定时/手动刷新、失败自动移除+日志、删除订阅不删代理端点仅置无上游、刷新去重保留状态、多次 ping 失败降优先级+移除前兜底 ping、ping 成功重置统计、按延迟排序。
 4. **UI 与文档同步更新**。
 
 ### 1.2 范围内
@@ -34,8 +34,8 @@
 | 删除订阅 | 仅移除 URL | 需保留代理并置无上游 |
 | ping | 3 次直接移除 | 需降优先级 + 兜底 ping + 成功重置 |
 | 排序 | pick 按延迟 | 全池/候选池需按延迟排序展示 |
-| 翻译失败 | 重试同节点 3 次 | 需分类：换代理 vs 切换节点 |
-| 重译选节点 | 无避免上次 | 需排除上次节点 |
+| 翻译失败 | 重试同翻译节点 3 次 | 需分类：换代理 vs 切换翻译节点 |
+| 重译选翻译节点 | 无避免上次 | 需排除上次翻译节点 |
 
 ---
 
@@ -110,14 +110,14 @@ ALTER TABLE proxy_subscriptions ADD COLUMN removed_at INTEGER;
 
 ### 3.4 翻译失败相关
 
-- `TranslateRequest` 扩展可选 `proxy?: { host; port; protocol }`，供节点适配器注入代理 agent。
+- `TranslateRequest` 扩展可选 `proxy?: { host; port; protocol }`，供翻译节点适配器注入代理 agent。
 - `TranslationErrorType = 'node_error' | 'rejected' | 'rate_limited' | 'quota_exhausted' | 'invalid_result' | 'unknown'`。
 - `ledger.error` 建议前缀类型：`"node_error: timeout"`，便于 UI/审计分类。
-- `queue` 不新增列；重译时通过 `ledger.node_id` + `ledger.retranslate` 判断避免节点。可选新增 `avoid_node TEXT`（建议新增，便于显式传递），迁移 `ALTER TABLE queue ADD COLUMN avoid_node TEXT`。
+- `queue` 不新增列；重译时通过 `ledger.node_id` + `ledger.retranslate` 判断避免翻译节点。可选新增 `avoid_node TEXT`（建议新增，便于显式传递），迁移 `ALTER TABLE queue ADD COLUMN avoid_node TEXT`。
 
-### 3.5 节点（nodes 表）
+### 3.5 翻译节点（nodes 表）
 
-节点表字段、失败计数与 `last_failure_type`、冷却列口径见 [33-node-management.md](33-node-management.md) §1.1，选节点与冷却分流见 33 号 §3。
+翻译节点表字段、失败计数与 `last_failure_type`、冷却列口径见 [33-node-management.md](33-node-management.md) §1.1，选翻译节点与冷却分流见 33 号 §3。
 
 ---
 
@@ -231,21 +231,21 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 在 `processOne` 中：
 
-1. 初始节点选择：`sched.pickNode(item, failedSources, avoidNodeId)`（avoidNodeId 为上次节点）。
+1. 初始翻译节点选择：`sched.pickNode(item, failedSources, avoidNodeId)`（avoidNodeId 为上次翻译节点）。
 2. 若 `node_error` 且代理池启用：
    - 使用 `proxyPool.pick()` 获取代理，注入 `TranslateRequest.proxy`；
-   - 同一节点最多重试 `maxProxyRetries`（默认 2）次，每次使用不同代理；
-   - 代理耗尽或仍失败 → 标记节点失败（`sched.recordFailure`、`nodes.failure_count++`），加入 `failedSources`，切换节点。
+   - 同一翻译节点最多重试 `maxProxyRetries`（默认 2）次，每次使用不同代理；
+   - 代理端点耗尽或仍失败 → 标记翻译节点失败（`sched.recordFailure`、`nodes.failure_count++`），加入 `failedSources`，切换翻译节点。
 3. 若 `rejected` / `invalid_result` / `rate_limited` / `quota_exhausted` / `unknown`：
-   - 不换代理重试；直接切换节点（`failedSources.add(nodeId)`，`pickNode` 下一个）；
-   - `rate_limited`/`quota_exhausted` 额外触发节点冷却（30s；quota 12h）。
-4. 单条目最大节点切换次数：3；耗尽则条目失败，`queue.status='failed'`，`failed_source` 记录最后节点，`ledger.error` 记录类型与消息。
+   - 不换代理重试；直接切换翻译节点（`failedSources.add(nodeId)`，`pickNode` 下一个）；
+   - `rate_limited`/`quota_exhausted` 额外触发翻译节点冷却（30s；quota 12h）。
+4. 单条目最大翻译节点切换次数：3；耗尽则条目失败，`queue.status='failed'`，`failed_source` 记录最后翻译节点，`ledger.error` 记录类型与消息。
 5. 成功时 `sched.recordSuccess(nodeId)`，`nodes.failure_count=0`。
 
 ### 7.3 代理注入适配器
 
 - `TranslateRequest` 增加 `proxy?: { host; port; protocol }`。
-- 节点适配器在发起 HTTP 请求时，若提供 proxy，使用对应 agent；不支持代理的节点忽略该字段（不报错）。
+- 翻译节点适配器在发起 HTTP 请求时，若提供 proxy，使用对应 agent；不支持代理的翻译节点忽略该字段（不报错）。
 - 代理池 `pick()` 按延迟排序 + round-robin；无可用代理返回 `undefined`，此时回退直连。
 
 ---
@@ -254,9 +254,9 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 门禁判据、失败记录口径与结算状态统一见 [30-filtering-and-gates.md](30-filtering-and-gates.md)（§1–§3）；本节旧表述删除，不再维护。本文其余章节（失败分类/代理/调度）不受影响。
 
-## 8. 重译节点选择
+## 8. 重译翻译节点选择
 
-重译避开上次节点的数据来源、`avoidNodeId` 传法与兜底复用规则见 [33-node-management.md](33-node-management.md) §3.2。
+重译避开上次翻译节点的数据来源、`avoidNodeId` 传法与兜底复用规则见 [33-node-management.md](33-node-management.md) §3.2。
 
 ---
 
@@ -310,8 +310,8 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 ### 10.2 任务/翻译页
 
-- 失败条目展示失败类型（节点报错/拒绝翻译/限流/配额）。
-- 重译操作提示“将优先使用与上次不同的节点”。
+- 失败条目展示失败类型（翻译节点报错/拒绝翻译/限流/配额）。
+- 重译操作提示“将优先使用与上次不同的翻译节点”。
 
 ### 10.3 兼容
 
@@ -319,9 +319,9 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 
 ---
 
-## 11. 调度与节点
+## 11. 调度与翻译节点
 
-调度器选节点、失败换节点与冷却已统一收敛到 [33-node-management.md](33-node-management.md) §3；节点失败类型落库口径见 33 号 §1.1/§3.3。失败分类本身仍以本文 §7 为准。
+调度器选翻译节点、失败换翻译节点与冷却已统一收敛到 [33-node-management.md](33-node-management.md) §3；翻译节点失败类型落库口径见 33 号 §1.1/§3.3。失败分类本身仍以本文 §7 为准。
 
 ---
 
@@ -345,15 +345,15 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 | `pingUnhealthyThreshold` | 5 | 不健康阈值 |
 | `pingRemoveThreshold` | 7 | 兜底移除阈值 |
 | `subscriptionFailRemoveThreshold` | 3 | 订阅自动移除阈值 |
-| `maxProxyRetries` | 2 | 节点报错换代理重试次数 |
+| `maxProxyRetries` | 2 | 翻译节点报错换代理重试次数 |
 
 ---
 
 ## 14. 验收标准
 
-1. 翻译节点报错时，系统使用不同代理重试；代理耗尽后切换节点。
-2. 拒绝翻译/无效结果时，系统切换到其他翻译商，不重试同节点代理。
-3. 重译时首选节点与上次不同（有可选节点时）。
+1. 翻译节点报错时，系统使用不同代理重试；代理端点耗尽后切换翻译节点。
+2. 拒绝翻译/无效结果时，系统切换到其他翻译商，不重试同翻译节点代理。
+3. 重译时首选翻译节点与上次不同（有可选翻译节点时）。
 4. 代理池重启后全池数据不丢失（端点/订阅/设置/统计）。
 5. 删除订阅后代理端点保留，`upstreamSubscription` 置 null，订阅列表移除。
 6. 刷新订阅去重，已有端点状态不被重置，计数正确。
@@ -371,14 +371,14 @@ export function classifyTranslationFailure(resp: TranslateResponse, httpStatus?:
 1. **后端**：storage 迁移 → proxy-pool 数据模型/持久化 → 订阅管理/刷新/删除 → ping 降级 → 失败分类器 → 调度 avoidNodeId → run loop 重试/切换 → API。
 2. **前端**：代理页订阅表/全池排序/设置面板 → 失败类型展示。
 3. **文档**：更新 12-api、33-node-management、32-proxy-pool、11-web-ui。
-4. **测试**：单元（分类器、ping 降级、刷新去重、避免节点）+ 集成（持久化、删除订阅）。
+4. **测试**：单元（分类器、ping 降级、刷新去重、避免翻译节点）+ 集成（持久化、删除订阅）。
 5. **评审/集成**：构建 + E2E。
 
 ---
 
 ## 16. 风险与开放问题
 
-- 代理注入需要节点适配器支持 proxy 字段；不支持的节点忽略，可能导致“换代理重试”对部分节点无效。建议优先在 google-free/mymemory 等免费节点实现。
+- 代理注入需要翻译节点适配器支持 proxy 字段；不支持的翻译节点忽略，可能导致“换代理重试”对部分翻译节点无效。建议优先在 google-free/mymemory 等免费翻译节点实现。
 - 候选池 ping 频率与全池规模：大池时 ping 开销需控制；当前仅 ping 候选 + 补齐，可接受。
 - 订阅计数为派生值，若手动修改端点 upstream，计数自动变化；需 UI 提示。
 - 失败类型分类依赖启发式，可能误判；建议记录原始错误供审计。

@@ -49,13 +49,13 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
     const rtDone = Number(t.retranslateDone ?? 0) || 0;
     const keptOriginal = Number(sc.kept_original ?? 0) || 0;
     const progressText = ((t.progress && t.progress !== '-') ? '已结算 ' + t.progress : (t.progress || '-'))
-      + (noTr > 0 ? ` <span class="status-badge status-no_translation" title="纯数字/纯代码/命令词等规则跳过条目（已结算）">无需翻译 ${noTr}</span>` : '')
-      + (keptOriginal > 0 ? ` <span class="status-badge status-kept_original" title="保留原文条目（已结算）">保留原文 ${keptOriginal}</span>` : '')
+      + (noTr > 0 ? ` <span class="status-badge status-no_translation" title="纯数字/纯代码/命令词等规则跳过的词条（已结算）">无需翻译 ${noTr}</span>` : '')
+      + (keptOriginal > 0 ? ` <span class="status-badge status-kept_original" title="保留原文的词条（已结算）">保留原文 ${keptOriginal}</span>` : '')
       + (importing ? ' <span class="status-badge status-needs_retranslate">导入中</span>' : '')
-      + (rtNeeds > 0 ? ` <span class="status-badge status-needs_retranslate" title="译文被判失效、待重新翻译的条目（旧译文仅作参照）">待重译 ${rtNeeds}</span>` : '')
-      + (rtPending > 0 ? ` <span class="status-badge status-retranslated" title="重译已产生新译文、待选择版本的条目">待选择 ${rtPending}</span>` : '')
-      + (rtDone > 0 ? ` <span class="status-badge status-translated" title="有重译历史的词条中已采纳译文的条目数">历史已采纳 ${rtDone}</span>` : '')
-      + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="翻译中使用的条数（并行 ${esc(t.inFlight)}/${esc(t.cap)}）与各节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '节点：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');
+      + (rtNeeds > 0 ? ` <span class="status-badge status-needs_retranslate" title="译文被判失效、需重新翻译的词条（旧译文仅作参照）">需重译 ${rtNeeds}</span>` : '')
+      + (rtPending > 0 ? ` <span class="status-badge status-retranslated" title="重译已产生新译文、待选择版本的词条">待选择 ${rtPending}</span>` : '')
+      + (rtDone > 0 ? ` <span class="status-badge status-translated" title="有重译历史的词条中已采纳译文的词条数">历史已采纳 ${rtDone}</span>` : '')
+      + (Number(t.inFlight ?? 0) > 0 ? ` <span class="status-badge" title="并行占用 ${esc(t.inFlight)}/${esc(t.cap)}，后为各翻译节点条数">${(() => { const nc = Object.entries(t.nodeCounts || {}).filter(([, c]) => Number(c) > 0); const s = nc.length ? nc.map(([n, c]) => esc(n) + '：' + c).join('、') : esc((t.activeNodes || []).join('、')); return s ? ('（' + s + '）') : ''; })()}</span>` : '');
     const durMs = Number(t.runDurationMs ?? 0) || 0;
     const durText = durMs > 0 ? (() => { const s = Math.floor(durMs / 1000); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const ss = s % 60; return (h > 0 ? `${h}小时${m}分` : `${m}:${String(ss).padStart(2, '0')}`) + (t.status === 'running' ? '（进行中）' : ''); })() : '-';
     tr.innerHTML = `
@@ -63,8 +63,8 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
       <td class="col-actions">
         <div><span class="actions-label">跳转：</span>
         <button data-action="terms" data-id="${esc(t.id)}">术语管理</button>
-        <button data-action="review" data-id="${esc(t.id)}">检查翻译管理</button>
-        <button data-action="retranslate-mgmt" data-id="${esc(t.id)}">重译词条管理</button></div>
+        <button data-action="review" data-id="${esc(t.id)}">翻译审校</button>
+        <button data-action="retranslate-mgmt" data-id="${esc(t.id)}">重译管理</button></div>
         <div><span class="actions-label">状态变更：</span>
         <button data-action="run" data-id="${esc(t.id)}" ${importing ? 'disabled title="导入完成后可开始翻译"' : ''}>开始翻译</button>
         <button data-action="export-download" data-id="${esc(t.id)}">下载产物</button>
@@ -94,7 +94,7 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
        if (action === 'retranslate-mgmt') { location.hash = '#/retranslate'; ctx.loadRetranslate(id); return; }
        if (action === 'progress') {
          const p = await api('/tasks/' + id + '/progress').catch(()=>null);
-         showToast('进度：' + (p && p.stage ? p.stage : '未知'), 'ok');
+          showToast('当前阶段：' + (p && p.stage ? p.stage : '未知'), 'ok');
          return;
        }
        if (action === 'export') {
@@ -127,12 +127,12 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
           try {
             const rf = await api('/tasks/' + id + '/retry-failed', { method: 'POST' });
             if (rf && rf.error === 'importing') { showToast('任务正在导入，请等待导入完成后再操作', 'error'); ctx.scheduleLoadAll(); return; }
-            if (rf && rf.error) { showToast('重置失败：' + (rf.message || rf.error), 'error'); ctx.scheduleLoadAll(); return; }
+            if (rf && rf.error) { showToast('重试失败：' + (rf.message || rf.error), 'error'); ctx.scheduleLoadAll(); return; }
             const rr = await api('/tasks/' + id + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
             if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); ctx.scheduleLoadAll(); return; }
             if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); ctx.scheduleLoadAll(); return; }
             state.notifyTaskId = String(id); state.notifyKind = '重试';
-            showToast('已开始重译失败条目', 'ok');
+            showToast('已开始重试翻译失败词条', 'ok');
           } catch (e) { showToast('操作失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
           ctx.scheduleLoadAll();
           return;
@@ -147,9 +147,9 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
                if (rr && rr.error === 'importing') { showToast('任务正在导入，请等待导入完成后再运行', 'error'); ctx.scheduleLoadAll(); return; }
                if (rr && rr.error) { showToast('启动失败：' + (rr.message || rr.error), 'error'); ctx.scheduleLoadAll(); return; }
                state.notifyTaskId = String(id); state.notifyKind = '重译';
-               showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
+                showToast('已开始重译 ' + r.count + ' 条词条', 'ok');
              } else {
-               showToast((r && (r.message||r.error)) || '无标记词条', r && r.error ? 'error' : 'ok');
+                showToast((r && (r.message||r.error)) || '没有需重译的词条', r && r.error ? 'error' : 'ok');
              }
            } catch (e) { showToast('操作失败：' + (e && (e as { message?: string })?.message ? (e as { message?: string })?.message : e), 'error'); }
            ctx.scheduleLoadAll();
@@ -163,7 +163,7 @@ export async function loadTasks(ctx: AppContext, force: unknown) {
          ctx.scheduleLoadAll();
          return;
        }
-       if (action === 'delete' && !confirm('确认删除任务？')) return;
+       if (action === 'delete' && !confirm('确认删除该任务？删除后约 5 分钟内自动清理数据。')) return;
        const path = action === 'delete' ? '/tasks/' + id : '/tasks/' + id + '/' + action;
       const method = action === 'delete' ? 'DELETE' : 'POST';
       await api(path, { method }).catch(()=>{});

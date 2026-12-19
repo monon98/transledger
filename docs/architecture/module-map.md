@@ -10,9 +10,9 @@
 | HTTP 装配 | `src/presentation/http/server-app.ts` | `buildServer`：Fastify 实例、插件、路由注册、WS 挂载 | [design/12-api.md](../design/12-api.md) |
 | 任务路由 | `src/presentation/http/routes/tasks-routes.ts` | 任务 CRUD、进度、版本、重译、暂停/继续/取消（模板循环） | [design/12-api.md](../design/12-api.md)、[product/07-incremental-tasks.md](../product/07-incremental-tasks.md) |
 | 任务导入路由 | `src/presentation/http/routes/task-import-routes.ts` | 文件导入、zip 一层导入、术语抽取触发 | [design/31-glossary-rules.md](../design/31-glossary-rules.md)、[design/29-zip-import-export.md](../design/29-zip-import-export.md) |
-| 术语路由 | `src/presentation/http/routes/glossary-routes.ts` | 术语表查询/删除、受影响条目重译（经 factory 取节点） | [design/31-glossary-rules.md](../design/31-glossary-rules.md) |
-| 账本路由 | `src/presentation/http/routes/ledger-routes.ts` | 条目查询、候选翻译（经 factory 取节点子集） | [design/12-api.md](../design/12-api.md) |
-| 节点路由 | `src/presentation/http/routes/nodes-routes.ts` | 节点列表与管理（04 号设计） | [design/33-node-management.md](../design/33-node-management.md) |
+| 术语路由 | `src/presentation/http/routes/glossary-routes.ts` | 术语表查询/删除、受影响条目重译（经 factory 取翻译节点） | [design/31-glossary-rules.md](../design/31-glossary-rules.md) |
+| 账本路由 | `src/presentation/http/routes/ledger-routes.ts` | 条目查询、候选翻译（经 factory 取翻译节点子集） | [design/12-api.md](../design/12-api.md) |
+| 翻译节点路由 | `src/presentation/http/routes/nodes-routes.ts` | 翻译节点列表与管理（04 号设计） | [design/33-node-management.md](../design/33-node-management.md) |
 | 代理路由 | `src/presentation/http/routes/proxy-routes.ts` | 代理池设置、健康检查、代理挑选 | [design/32-proxy-pool.md](../design/32-proxy-pool.md)、[design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
 | 运维路由 | `src/presentation/http/routes/ops-routes.ts` | 审计、产物、设置（并发条数/日志/产物）、日志 | [design/10-logging-audit.md](../design/10-logging-audit.md) |
 | 认证 | `src/presentation/http/routes/auth.ts` | 登录与鉴权前置钩子 | [design/11-web-ui.md](../design/11-web-ui.md) |
@@ -25,13 +25,13 @@
 
 | 模块 | 代码路径 | 职责 | 设计文档 |
 |---|---|---|---|
-| 翻译运行引擎 | `src/application/translation/run-translation.ts` | 批次派发、节点轮换、失败换节点、冷却 | [design/33-node-management.md](../design/33-node-management.md)、[design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
+| 翻译运行引擎 | `src/application/translation/run-translation.ts` | 批次派发、翻译节点轮换、失败换翻译节点、冷却 | [design/33-node-management.md](../design/33-node-management.md)、[design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
 | 任务导入服务 | `src/application/task/task-import-service.ts` | 导入解析、分片进度、状态机 | [design/31-glossary-rules.md](../design/31-glossary-rules.md) |
 | 任务服务 | `src/application/task/`（其余） | 任务生命周期、版本、继承 | [design/12-api.md](../design/12-api.md) |
-| 调度器 | `src/application/scheduler/` | 全局条数批派发（先代理后节点） | [design/33-node-management.md](../design/33-node-management.md)、[design/33-node-management.md](../design/33-node-management.md) |
+| 调度器 | `src/application/scheduler/` | 全局条数批派发（先代理后翻译节点） | [design/33-node-management.md](../design/33-node-management.md)、[design/33-node-management.md](../design/33-node-management.md) |
 | 术语规范化 | `src/application/term/term-normalizer.ts` 等 | 术语归一/聚类入口（调用 domain 纯函数） | [design/31-glossary-rules.md](../design/31-glossary-rules.md) |
 | QA 门禁 | `src/application/quality/` | 译文质量门禁（替代已删除的 domain/quality/gate） | [design/30-filtering-and-gates.md](../design/30-filtering-and-gates.md) |
-| 节点服务 | `src/application/node/node-service.ts` 等 | 节点配置与可用性 | [design/33-node-management.md](../design/33-node-management.md)、[design/33-node-management.md](../design/33-node-management.md) |
+| 翻译节点服务 | `src/application/node/node-service.ts` 等 | 翻译节点配置与可用性 | [design/33-node-management.md](../design/33-node-management.md)、[design/33-node-management.md](../design/33-node-management.md) |
 | 代理池服务 | `src/application/proxy/proxy-pool.ts` | 代理池快照下发、订阅刷新 | [design/32-proxy-pool.md](../design/32-proxy-pool.md) |
 | 审计服务 | `src/application/audit/audit-service.ts` 等 | 审计记录写入/查询 | [design/10-logging-audit.md](../design/10-logging-audit.md)、[design/10-logging-audit.md](../design/10-logging-audit.md) |
 | 增量匹配 | `src/application/incremental/` | 增量继承与匹配 | [product/07-incremental-tasks.md](../product/07-incremental-tasks.md) |
@@ -42,7 +42,7 @@
 
 | 模块 | 代码路径 | 职责 | 设计文档 |
 |---|---|---|---|
-| 节点端口契约 | `src/domain/translation/node-port.ts` | 节点适配器接口（infra 实现、application 消费） | [design/33-node-management.md](../design/33-node-management.md) |
+| 翻译节点端口契约 | `src/domain/translation/node-port.ts` | 翻译节点适配器接口（infra 实现、application 消费） | [design/33-node-management.md](../design/33-node-management.md) |
 | API 模式校验 | `src/domain/translation/api-schemas.ts` | 外部 API 响应的运行时校验边界（Rule B 豁免） | [design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
 | 术语纯函数 | `src/domain/term/`（`normalize`、`cluster`） | 术语归一与聚类（539 行级纯逻辑） | [design/31-glossary-rules.md](../design/31-glossary-rules.md)、[design/31-glossary-rules.md](../design/31-glossary-rules.md) |
 | 文本纯函数 | `src/domain/text/special.ts` | 特殊文本（纯数字/编号等）判定 | [design/05-special-text.md](../design/05-special-text.md) |
@@ -57,10 +57,10 @@ Round 4（t3）另删除零生产引用、仅被自身测试引用的 `translati
 
 | 模块 | 代码路径 | 职责 | 设计文档 |
 |---|---|---|---|
-| 节点注册表 | `src/infrastructure/nodes/registry.ts` | 节点登记、启用过滤、按 id 查询 | [design/33-node-management.md](../design/33-node-management.md) |
-| 节点工厂 | `src/infrastructure/nodes/factory.ts` | `createNodeById`/`buildNodeAdapterMap`：presentation 取节点的唯一通道（Rule C） | [design/33-node-management.md](../design/33-node-management.md) |
-| 免费节点 | `src/infrastructure/nodes/free/`（8 个） | google-free/google-internal/mymemory/bing/alibaba/lara/lingvanex/bilibili | [design/33-node-management.md](../design/33-node-management.md) |
-| 本地/付费节点 | `src/infrastructure/nodes/local/`、`paid/` | local-llama 等 | [design/33-node-management.md](../design/33-node-management.md) |
+| 翻译节点注册表 | `src/infrastructure/nodes/registry.ts` | 翻译节点登记、启用过滤、按 id 查询 | [design/33-node-management.md](../design/33-node-management.md) |
+| 翻译节点工厂 | `src/infrastructure/nodes/factory.ts` | `createNodeById`/`buildNodeAdapterMap`：presentation 取翻译节点的唯一通道（Rule C） | [design/33-node-management.md](../design/33-node-management.md) |
+| 免费翻译节点 | `src/infrastructure/nodes/free/`（8 个） | google-free/google-internal/mymemory/bing/alibaba/lara/lingvanex/bilibili | [design/33-node-management.md](../design/33-node-management.md) |
+| 本地/付费翻译节点 | `src/infrastructure/nodes/local/`、`paid/` | local-llama 等 | [design/33-node-management.md](../design/33-node-management.md) |
 | 存储层 | `src/infrastructure/storage/`（`ledger`、`queue`、`migrations`、`seeds`、`statement-cache`）+ `repositories/`（11） | SQLite 账本、队列、迁移、仓储 | [architecture/06-storage-scale.md](06-storage-scale.md)、[architecture/06-storage-scale.md](06-storage-scale.md) |
 | 代理请求 | `src/infrastructure/proxy/proxy-fetch.ts` | 经代理池的外部请求 | [design/32-proxy-pool.md](../design/32-proxy-pool.md) |
 | 日志 | `src/infrastructure/logging/logger.ts` | 结构化日志 | [design/10-logging-audit.md](../design/10-logging-audit.md) |

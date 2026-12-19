@@ -28,10 +28,10 @@ function bindStartButton(ctx: AppContext, tid: string): void {
         else {
           state.notifyTaskId = String(tid);
           state.notifyKind = '重译';
-          showToast('已重置 ' + r.count + ' 条标记词条并开始重译', 'ok');
+          showToast('已开始重译 ' + r.count + ' 条词条', 'ok');
         }
       } else {
-        showToast((r && (r.message || r.error)) || '无标记词条', r && r.error ? 'error' : 'ok');
+        showToast((r && (r.message || r.error)) || '没有需重译的词条', r && r.error ? 'error' : 'ok');
       }
     } catch (e) {
       showToast('操作失败：' + errorMessage(e), 'error');
@@ -48,14 +48,14 @@ function buildVersionListHtml(entry: Record<string, unknown>, group: string, tid
     const full = String(v.target || '-');
     const label = esc(full.length > 120 ? full.slice(0, 120) + '…' : full);
     if (group === 'retranslate') {
-      // 待重译组：版本仅只读参照，不给选择/对比入口（标记时版本已清空，旧译文保留在 entry_backups 备份中可找回）
+      // 需重译组：版本仅只读参照，不给选择/对比入口（标记时版本已清空，旧译文保留在 entry_backups 备份中可找回）
       return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span></div>`;
     }
-    return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span> <button class="small-btn" data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">${v.selected ? '已选' : '选择'}</button> <button class="small-btn" data-action="compare-version" data-version="${esc(v.id)}" data-idx="${esc(entry.idx)}">对比</button></div>`;
+    return `<div class="ver-row"><span class="ver-num">v${i + 1}</span> <span class="ver-target" title="${esc(full)}">${label}</span> <button class="small-btn" data-action="select-version" data-version="${esc(v.id)}" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">${v.selected ? '已选' : '采用'}</button> <button class="small-btn" data-action="compare-version" data-version="${esc(v.id)}" data-idx="${esc(entry.idx)}">对比</button></div>`;
   }).join('');
   if (html) return html;
   return group === 'retranslate'
-    ? '<span class="empty-note">无历史版本（标记时已清除；旧译文备份用「找回旧译文」恢复）</span>'
+    ? '<span class="empty-note">无历史版本（设为需重译时已清除；旧译文可通过「找回旧译文」恢复）</span>'
     : '<span class="empty-note">无历史版本</span>';
 }
 
@@ -65,19 +65,19 @@ function buildTargetCells(entry: Record<string, unknown>, group: string, tid: st
   if (group === 'retranslate') {
     const reasonParts: string[] = [];
     const reasonLabel = retranslateReasonZh(entry.stateReason);
-    if (reasonLabel) reasonParts.push('标记原因：' + reasonLabel);
+    if (reasonLabel) reasonParts.push('原因：' + reasonLabel);
     if (entry.error) {
       const checkList = formatCheckErrorList(entry.error);
-      if (checkList) reasonParts.push('失败检查：' + checkList);
+      if (checkList) reasonParts.push('未过检查：' + checkList);
     }
-    const targetCell = `${esc(entry.currentTarget || '-')} <span class="note-faint">(旧译文参照${reasonParts.length ? ' · ' + esc(reasonParts.join(' · ')) : ''})</span>`;
-    const actionsCell = `<button class="small-btn" data-action="run-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">开始重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保持原文</button>${backupBtn}`;
+    const targetCell = `${esc(entry.currentTarget || '-')} <span class="note-faint">（旧译文，仅参照${reasonParts.length ? ' · ' + esc(reasonParts.join(' · ')) : ''}）</span>`;
+    const actionsCell = `<button class="small-btn" data-action="run-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">开始重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保留原文</button>${backupBtn}`;
     return { targetCell, actionsCell };
   }
   const st = reviewStatusOf(entry);
   const statusLabel = reviewStatusZh(st);
-  const targetCell = `${esc(entry.currentTarget || '-')} <span class="note-faint">(${esc(statusLabel)})</span>`;
-  const actionsCell = `<button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">需重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保持原文</button>${backupBtn}`;
+  const targetCell = `${esc(entry.currentTarget || '-')} <span class="note-faint">（${esc(statusLabel)}）</span>`;
+  const actionsCell = `<button class="small-btn" data-action="mark-retranslate" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">设为需重译</button> <button class="small-btn" data-action="keep-original" data-task="${esc(tid)}" data-idx="${esc(entry.idx)}">保留原文</button>${backupBtn}`;
   return { targetCell, actionsCell };
 }
 
@@ -106,8 +106,8 @@ function toggleVersionCompare(button: HTMLButtonElement, entries: Record<string,
 async function applyPageSelectionBulk(ctx: AppContext, tid: string, button: HTMLButtonElement, selectionIdxs: number[], keepOriginal: boolean): Promise<void> {
   if (!tid || selectionIdxs.length === 0) return;
   const confirmText = keepOriginal
-    ? '将本页 ' + selectionIdxs.length + ' 条待选择全部保留原文？版本行将被删除，旧译文会备份，可在「找回旧译文」中恢复。'
-    : '将本页 ' + selectionIdxs.length + ' 条待选择全部置为需重译？候选版本将清除，随后可开始重译生成新译文。';
+    ? '将本页 ' + selectionIdxs.length + ' 条待选择词条全部保留原文？版本行将被删除，旧译文会备份，可在「找回旧译文」中恢复。'
+    : '将本页 ' + selectionIdxs.length + ' 条待选择全部设为需重译？候选版本将清除，随后可开始重译生成新译文。';
   if (!confirm(confirmText)) return;
   button.disabled = true;
   let okCount = 0;
@@ -122,7 +122,8 @@ async function applyPageSelectionBulk(ctx: AppContext, tid: string, button: HTML
       failCount++;
     }
   }
-  showToast('已将 ' + okCount + ' 条' + (keepOriginal ? '保留原文' : '待选择置为需重译') + (failCount > 0 ? '，' + failCount + ' 条失败' : ''), failCount > 0 ? 'error' : 'ok');
+  const doneText = keepOriginal ? '已保留 ' + okCount + ' 条词条的原文' : '已将 ' + okCount + ' 条词条设为需重译';
+  showToast(doneText + (failCount > 0 ? '，' + failCount + ' 条失败' : ''), failCount > 0 ? 'error' : 'ok');
   ctx.loadRetranslate(String(tid));
   ctx.loadReview();
 }
@@ -134,9 +135,9 @@ async function handleRetranslateAction(ctx: AppContext, tid: string, button: HTM
       const vid = button.dataset.version;
       try {
         await api('/tasks/' + encodeURIComponent(String(t)) + '/versions/' + vid + '/select', { method: 'POST' });
-        showToast('已替换当前译文', 'ok');
+        showToast('已采用选中的译文', 'ok');
       } catch {
-        showToast('选择失败', 'error');
+        showToast('采用译文失败，请稍后重试', 'error');
       }
       ctx.loadRetranslate(t);
       ctx.loadReview();
@@ -155,9 +156,9 @@ async function handleRetranslateAction(ctx: AppContext, tid: string, button: HTM
       const idx = button.dataset.idx;
       try {
         await postJson(ledgerEntryPath(t, idx, 'retranslate'), { retranslate: true });
-        showToast('已标记需重译', 'ok');
+        showToast('已设为需重译', 'ok');
       } catch {
-        showToast('标记失败', 'error');
+        showToast('设为需重译失败，请稍后重试', 'error');
       }
       ctx.loadRetranslate(t);
       ctx.loadReview();
@@ -172,7 +173,7 @@ async function handleRetranslateAction(ctx: AppContext, tid: string, button: HTM
         else {
           state.notifyTaskId = String(t);
           state.notifyKind = '重译';
-          showToast('已开始重译队列中的待重译条目', 'ok');
+          showToast('已开始重译该词条', 'ok');
         }
       } catch (e) {
         showToast('操作失败：' + errorMessage(e), 'error');
@@ -189,7 +190,7 @@ async function handleRetranslateAction(ctx: AppContext, tid: string, button: HTM
         if (r && r.error) throw new Error(String(r.error));
         showToast(r && r.backupSaved ? '已保留原文（旧译文已备份，可用「找回旧译文」恢复）' : '已保留原文', 'ok');
       } catch {
-        showToast('保持原文失败', 'error');
+        showToast('保留原文失败，请稍后重试', 'error');
       }
       ctx.loadRetranslate(t);
       ctx.loadReview();
@@ -234,7 +235,7 @@ function renderRetranslateRows(
       const gr = document.createElement('tr');
       gr.className = 'rt-group-row';
       const bulkBtn = group === 'selection' && selectionIdxs.length > 0
-        ? ' <button class="small-btn" data-action="mark-page-selection">本页全部置为需重译（' + selectionIdxs.length + ' 条）</button> <button class="small-btn" data-action="keep-page-selection">本页全部保留原文（' + selectionIdxs.length + ' 条）</button>'
+        ? ' <button class="small-btn" data-action="mark-page-selection">本页全部设为需重译（' + selectionIdxs.length + ' 条）</button> <button class="small-btn" data-action="keep-page-selection">本页全部保留原文（' + selectionIdxs.length + ' 条）</button>'
         : '';
       gr.innerHTML = '<td colspan="5">' + esc(groupTitles[group]) + bulkBtn + '</td>';
       tbody.appendChild(gr);
@@ -248,7 +249,7 @@ function renderRetranslateRows(
   });
   if (entries.length === 0) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="5"><span class="empty-note">无待选择或待重译词条</span></td>';
+    tr.innerHTML = '<td colspan="5"><span class="empty-note">暂无待选择或需重译词条</span></td>';
     tbody.appendChild(tr);
   }
   tbody.onclick = (event) => {
@@ -277,7 +278,7 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
     return;
   }
   // 分两组展示：待选择（retranslated：新译文已生成、版本可选择/对比）
-  // 与待重译（needs_retranslate：旧译文被判失效，仅作参照、不可回退选版）
+  // 与需重译（needs_retranslate：旧译文被判失效，仅作参照、不可回退选版）
   const data = tid ? await api('/tasks/' + encodeURIComponent(String(tid)) + '/versions?managed=1').catch(() => ({ entries: [] })) : { entries: [] };
   const allEntries = (Array.isArray(data.entries) ? data.entries : []) as Array<Record<string, unknown>>;
   const selectionEntries = allEntries.filter((e) => e.state === 'retranslated');
@@ -289,8 +290,8 @@ export async function loadRetranslate(ctx: AppContext, taskId: unknown) {
   const rtPs = pageSizeFor('retranslate');
   const start = (pg - 1) * rtPs;
   const groupTitles: Record<string, string> = {
-    selection: '待选择版本（' + selectionEntries.length + ' 条）：新译文已生成，点「选择」采纳该版本',
-    retranslate: '待重译（' + retranslateEntries.length + ' 条）：旧译文被判失效，仅作参照、不能回退选版，点「开始重译」生成新译文',
+    selection: '待选择（' + selectionEntries.length + ' 条）：已生成候选译文，点「采用」使用该译文',
+    retranslate: '需重译（' + retranslateEntries.length + ' 条）：原译文未过校验，仅供参照，不能选为译文；点「开始重译」重新翻译',
   };
   const pageEntries = entries.slice(start, start + rtPs);
   const selectionIdxs = pageEntries.filter((e) => e.state === 'retranslated').map((e) => Number(e.idx));

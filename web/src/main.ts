@@ -57,7 +57,7 @@ function renderRoute() {
     else if (r === 'audit') loadAudit();
     else if (r === 'nodes') loadNodes();
   }
-  if (r !== 'logs') { try { stopLogsRealtime(); } catch (_) {} }
+  if (r !== 'logs') { try { logsPage.stopLogsRealtime(); } catch (_) {} }
   if (r === 'retranslate') loadRetranslate();
   if (r === 'artifacts') loadArtifacts();
   if (r === 'logs') loadLogs();
@@ -80,386 +80,6 @@ function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
 
 
 
-
-document.getElementById('termScopeSelect')!.addEventListener('change', (e) => { state.termScopeFilter = (e.target as HTMLSelectElement).value; state.pageState.terms = 1; loadGlossary(); });
-document.getElementById('termKindFilter')!.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
-document.getElementById('termPendingOnly')?.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
-document.getElementById('termTargetSource')?.addEventListener('change', () => { state.pageState.terms = 1; loadGlossary(); });
-// 术语搜索：输入防抖自动过滤，回车/按钮立即检索，清除后恢复完整列表
-let termSearchTimer: ReturnType<typeof setTimeout> | null = null;
-const runTermSearch = () => { state.pageState.terms = 1; loadGlossary(); };
-const termSearchInput = document.getElementById('termSearchInput') as HTMLInputElement | null;
-termSearchInput?.addEventListener('input', () => {
-  if (termSearchTimer) clearTimeout(termSearchTimer);
-  termSearchTimer = setTimeout(() => { termSearchTimer = null; runTermSearch(); }, 300);
-});
-termSearchInput?.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' || e.isComposing) return;
-  if (termSearchTimer) { clearTimeout(termSearchTimer); termSearchTimer = null; }
-  e.preventDefault();
-  runTermSearch();
-});
-document.getElementById('termSearchBtn')?.addEventListener('click', () => {
-  if (termSearchTimer) { clearTimeout(termSearchTimer); termSearchTimer = null; }
-  runTermSearch();
-});
-document.getElementById('termSearchClearBtn')?.addEventListener('click', () => {
-  if (termSearchInput) { termSearchInput.value = ''; termSearchInput.focus(); }
-  if (termSearchTimer) { clearTimeout(termSearchTimer); termSearchTimer = null; }
-  runTermSearch();
-});
-// 手动加入术语（写入当前范围）：复用 POST /glossary/:term 的 upsert，术语不存在时即新建
-// 译文输入框仅 fixed 类型出现；fixed 未填译文时加入后自动翻译补齐
-const syncNewTermTargetVisibility = () => {
-  const kindSel = document.getElementById('newTermKind') as HTMLSelectElement | null;
-  const targetInputEl = document.getElementById('newTermTarget') as HTMLInputElement | null;
-  if (targetInputEl) targetInputEl.style.display = kindSel?.value === 'fixed' ? '' : 'none';
-};
-document.getElementById('newTermKind')?.addEventListener('change', syncNewTermTargetVisibility);
-syncNewTermTargetVisibility();
-document.getElementById('addTermBtn')?.addEventListener('click', async () => {
-  const input = document.getElementById('newTermText') as HTMLInputElement | null;
-  const term = (input?.value || '').trim();
-  if (!term) { showToast('请输入术语', 'error'); return; }
-  const btn = document.getElementById('addTermBtn') as HTMLButtonElement | null;
-  if (btn?.disabled) return;
-  if (btn) btn.disabled = true;
-  try {
-    const kind = document.getElementById('newTermKind')?.value || 'keep';
-    const targetInput = document.getElementById('newTermTarget') as HTMLInputElement | null;
-    const targetVal = kind === 'fixed' ? (targetInput?.value || '').trim() : '';
-    const taskId = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-    const scopeLabel = taskId ? '当前任务范围' : '全局范围';
-    // 手动添加术语前先做存在性与频次预检：已有术语禁止重复添加（少于 5 次时提示确认）；
-    // 预检失败不阻断，后端 createOnly 仍会兜底拦截并发重复提交。
-    try {
-      const freq = await api('/glossary/' + encodeURIComponent(String(term)) + '/frequency' + (taskId ? ('?taskId=' + encodeURIComponent(String(taskId))) : '')) as { count?: unknown; lowFrequency?: unknown; exists?: unknown } | null;
-      if (freq?.exists) { showToast(`术语「${term}」在${scopeLabel}已存在，请直接编辑列表中已有行`, 'error'); return; }
-      const count = Number(freq?.count ?? 0);
-      if (freq?.lowFrequency && !confirm(`术语「${term}」在当前范围仅出现 ${count} 次（少于 5 次），仍要加入术语表吗？`)) return;
-    } catch { /* 预览失败不阻断 */ }
-    const r = await api('/glossary/' + encodeURIComponent(String(term)), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, target: kind === 'fixed' ? (targetVal || null) : null, taskId, source: 'manual', confirmLowFrequency: true, createOnly: true }) }).catch(()=>null) as { ok?: boolean; error?: string; message?: string; reset?: number; skippedManual?: number; pendingTranslation?: boolean; translationError?: string; translated?: string } | null;
-    if (r && r.ok) {
-      let autoNote = '';
-      if (r.pendingTranslation) {
-        autoNote = '，自动翻译失败（' + String(r.translationError || '无可用节点') + '），已标记待补译，可在列表中重试';
-      } else if (kind === 'fixed' && !targetVal && r.translated) {
-        autoNote = '，已自动翻译：' + String(r.translated);
-      }
-      showToast('已加入术语：' + term + (r.reset && r.reset > 0 ? '，联动重置 ' + r.reset + ' 条' : '') + (r.skippedManual && r.skippedManual > 0 ? '，人工词条跳过 ' + r.skippedManual + ' 条' : '') + autoNote, r.pendingTranslation ? 'error' : 'ok'); if (input) input.value = ''; if (targetInput) targetInput.value = ''; state.pageState.terms = 1; loadGlossary();
-    } else if (r && r.error === 'exists') {
-      showToast(String(r.message || ('术语「' + term + '」已存在，无需重复添加')), 'error');
-    } else {
-      showToast('加入术语失败' + (r && r.message ? '：' + String(r.message) : ''), 'error');
-    }
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-});
-type TranslateJobView = { status?: string; processed?: number; total?: number; okCount?: number; failCount?: number; reset?: number; skippedManual?: number; currentTerm?: string | null; error?: string };
-const termJobStatusEl = () => document.getElementById('termJobStatus');
-const termJobProgressEl = () => document.getElementById('termJobProgress') as HTMLProgressElement | null;
-const termJobButtons = () => ({
-  all: document.getElementById('translateAllTermsBtn') as HTMLButtonElement | null,
-  pending: document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null,
-  cancel: document.getElementById('translateCancelJobBtn') as HTMLButtonElement | null,
-});
-const hideTermJobProgress = () => {
-  const el = termJobProgressEl();
-  if (el) el.style.display = 'none';
-};
-const setTermJobBusy = (busy: boolean) => {
-  const { all, pending, cancel } = termJobButtons();
-  if (all) all.disabled = busy;
-  if (pending) pending.disabled = busy;
-  if (cancel && !busy) {
-    cancel.style.display = 'none';
-    cancel.disabled = false;
-    cancel.textContent = '取消补译';
-  }
-};
-const beginTermJobUi = (label: string) => {
-  setTermJobBusy(true);
-  const statusEl = termJobStatusEl();
-  if (statusEl) statusEl.textContent = label + '启动中…';
-  const progressEl = termJobProgressEl();
-  if (progressEl) {
-    progressEl.max = 1;
-    progressEl.value = 0;
-    progressEl.style.display = '';
-  }
-};
-const renderTermJobStatus = (label: string, job: TranslateJobView) => {
-  const total = Math.max(0, Number(job.total) || 0);
-  const processed = Math.max(0, Number(job.processed) || 0);
-  const statusLabel = job.status === 'running' ? '中' : (job.status === 'done' ? '完成' : (job.status === 'cancelled' ? '已取消' : '失败'));
-  const current = job.currentTerm ? `（当前：${job.currentTerm}）` : '';
-  const statusEl = termJobStatusEl();
-  if (statusEl) statusEl.textContent = `${label}${statusLabel}：${processed}/${total}（成功 ${Number(job.okCount) || 0}，失败 ${Number(job.failCount) || 0}，联动重置 ${Number(job.reset) || 0}，人工词条跳过 ${Number(job.skippedManual) || 0}）${current}`;
-  const progressEl = termJobProgressEl();
-  if (progressEl) {
-    progressEl.max = Math.max(1, total);
-    progressEl.value = Math.min(processed, total);
-    progressEl.style.display = '';
-  }
-};
-const watchTermJob = async (jobId: string, label: string): Promise<void> => {
-  const { cancel } = termJobButtons();
-  if (cancel) {
-    cancel.style.display = '';
-    cancel.disabled = false;
-    cancel.textContent = '取消' + label;
-    cancel.onclick = async () => {
-      cancel.disabled = true;
-      cancel.textContent = '取消中…';
-      const r = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' }).catch(() => null);
-      if (!r || !r.ok) {
-        showToast('取消失败：' + String(r?.error || 'unknown'), 'error');
-        cancel.disabled = false;
-        cancel.textContent = '取消' + label;
-      }
-    };
-  }
-  await new Promise<void>((resolve) => {
-    const poll = async (): Promise<void> => {
-      const res = await api('/glossary/translate-jobs/' + encodeURIComponent(jobId)).catch(() => null);
-      const job = res?.job as TranslateJobView | undefined;
-      if (!job) {
-        const statusEl = termJobStatusEl();
-        if (statusEl) statusEl.textContent = label + '状态查询失败';
-        hideTermJobProgress();
-        setTermJobBusy(false);
-        showToast(label + '状态查询失败', 'error');
-        resolve();
-        return;
-      }
-      renderTermJobStatus(label, job);
-      if (job.status === 'running') {
-        setTimeout(() => { void poll(); }, 1000);
-        return;
-      }
-      hideTermJobProgress();
-      setTermJobBusy(false);
-      const okCount = Number(job.okCount) || 0;
-      const failCount = Number(job.failCount) || 0;
-      const skippedNote = Number(job.skippedManual) > 0 ? `，人工词条跳过 ${Number(job.skippedManual)} 条` : '';
-      if (job.status === 'done') {
-        showToast(`${label}完成：成功 ${okCount} / 失败 ${failCount}${skippedNote}`, 'ok');
-      } else if (job.status === 'cancelled') {
-        showToast(`${label}已取消：已处理 ${Number(job.processed) || 0}/${Number(job.total) || 0}（成功 ${okCount}${skippedNote}）`, 'ok');
-      } else {
-        showToast(`${label}失败：` + String(job.error || 'unknown'), 'error');
-      }
-      loadGlossary();
-      resolve();
-    };
-    void poll();
-  });
-};
-document.getElementById('translateAllTermsBtn')!.addEventListener('click', async () => {
-  const btn = document.getElementById('translateAllTermsBtn') as HTMLButtonElement | null;
-  if (btn?.disabled) return;
-  const scope = (state.termScopeFilter && state.termScopeFilter !== 'all' && state.termScopeFilter !== 'global') ? state.termScopeFilter : null;
-  const overwriteBox = document.getElementById('termOverwriteManual') as HTMLInputElement | null;
-  const overwriteManual = !!overwriteBox?.checked;
-  if (overwriteManual && !confirm('将覆盖当前范围内人工确认或手动输入的固定译文术语，是否继续？')) return;
-  beginTermJobUi('一键翻译');
-  try {
-    const payload: Record<string, unknown> = scope ? { taskId: scope } : {};
-    if (overwriteManual) payload.overwriteManual = true;
-    const start = await api('/glossary/translate-all', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).catch(() => null);
-    if (!start || !start.ok) {
-      showToast('一键翻译启动失败：' + String(start?.error || 'unknown'), 'error');
-      hideTermJobProgress();
-      setTermJobBusy(false);
-      return;
-    }
-    if (!start.jobId) {
-      const msg = String(start.message || '没有可一键翻译的 fixed 术语');
-      const statusEl = termJobStatusEl();
-      if (statusEl) statusEl.textContent = msg;
-      hideTermJobProgress();
-      showToast(msg, 'ok');
-      setTermJobBusy(false);
-      return;
-    }
-    const skippedTermRows = Number((start as { skippedManual?: unknown }).skippedManual ?? 0);
-    if (skippedTermRows > 0) showToast(`人工译文术语已跳过 ${skippedTermRows} 个；如需覆盖请勾选「覆盖人工译文」后重试`, 'ok');
-    await watchTermJob(String(start.jobId), '一键翻译');
-  } catch {
-    hideTermJobProgress();
-    setTermJobBusy(false);
-    showToast('一键翻译失败', 'error');
-  }
-});
-document.getElementById('translatePendingTermsBtn')?.addEventListener('click', async () => {
-  const btn = document.getElementById('translatePendingTermsBtn') as HTMLButtonElement | null;
-  if (btn?.disabled) return;
-  const scope = state.termScopeFilter === 'global' ? 'global' : (state.termScopeFilter || 'global');
-  beginTermJobUi('补译');
-  try {
-    const start = await api('/glossary/translate-pending', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) }).catch(() => null);
-    if (!start || !start.ok) {
-      showToast('补译启动失败：' + String(start?.error || 'unknown'), 'error');
-      hideTermJobProgress();
-      setTermJobBusy(false);
-      return;
-    }
-    if (!start.jobId) {
-      const msg = String(start.message || '没有待补译术语');
-      const statusEl = termJobStatusEl();
-      if (statusEl) statusEl.textContent = msg;
-      hideTermJobProgress();
-      showToast(msg, 'ok');
-      setTermJobBusy(false);
-      return;
-    }
-    await watchTermJob(String(start.jobId), '补译');
-  } catch {
-    hideTermJobProgress();
-    setTermJobBusy(false);
-    showToast('补译失败', 'error');
-  }
-});
-
-
-let logsRealtimeTimer: ReturnType<typeof setTimeout> | null = null;
-function stopLogsRealtime() {
-  if (logsRealtimeTimer) { clearInterval(logsRealtimeTimer); logsRealtimeTimer = null; }
-}
-function logsRealtimeOn() {
-  const el = document.getElementById('logRealtime')!;
-  return !!(el && (el as HTMLInputElement).checked);
-}
-
-document.getElementById('proxyImportUrlBtn')!.addEventListener('click', async () => {
-  const url = (document.getElementById('proxyUrl') as HTMLInputElement).value.trim();
-  const status = document.getElementById('proxyStatus')!;
-  if (!url) { status.textContent = '请输入订阅 URL'; showToast('请输入订阅 URL', 'error'); return; }
-  status.textContent = '导入中…';
-  try {
-    const r = await api('/proxy/import-url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
-    if (r.error) throw new Error(r.error);
-    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
-    showToast(`导入 ${r.imported} 个节点`, 'ok');
-    await loadProxy();
-  } catch (e) {
-    status.textContent = '导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e));
-    showToast('导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
-    await loadProxy().catch(() => {});
-  }
-});
-let proxyRefreshRunning = false;
-document.getElementById('proxyRefreshBtn')!.addEventListener('click', async () => {
-  if (proxyRefreshRunning) return;
-  const btn = document.getElementById('proxyRefreshBtn') as HTMLButtonElement | null;
-  const status = document.getElementById('proxyStatus')!;
-  proxyRefreshRunning = true;
-  if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
-  status.textContent = '刷新中…';
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-  const pollProgress = async () => {
-    try {
-      const p = await api('/proxy');
-      const rp = p?.refreshProgress;
-      if (rp?.active) {
-        status.textContent = `正在刷新全部订阅（${rp.completed ?? 0}/${rp.total ?? 0}）${rp.currentUrl ? '：' + String(rp.currentUrl) : ''}`;
-        if (btn) btn.textContent = `刷新中 ${rp.completed ?? 0}/${rp.total ?? 0}`;
-      }
-    } catch { /* 进度轮询失败不打断正在进行的刷新 */ }
-  };
-  pollTimer = setInterval(() => { void pollProgress(); }, 700);
-  try {
-    await pollProgress();
-    const r = await api('/proxy/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
-    if (r.error) throw new Error(r.error);
-    const failures = Array.isArray(r.failures) ? r.failures : [];
-    const removed = Array.isArray(r.removedSubscriptions) ? r.removedSubscriptions : [];
-    let summary = `刷新完成：导入 ${r.imported} 个，共 ${r.total} 个`;
-    if (failures.length) summary += `；${failures.length} 个订阅刷新失败`;
-    if (removed.length) summary += `；已自动移除 ${removed.length} 个订阅`;
-    await loadProxy();
-    status.textContent = summary;
-    if (failures.length) {
-      const detail = failures.slice(0, 3).map((f: { url?: unknown; error?: unknown; removed?: unknown }) => `${String(f.url ?? '')}${f.removed ? '（已移除）' : ''}：${String(f.error ?? '')}`).join('；');
-      showToast(`刷新完成，但有 ${failures.length} 个订阅失败：${detail}`, 'error');
-    } else {
-      showToast(`刷新：${r.imported} 个节点${removed.length ? `，自动移除 ${removed.length} 个订阅` : ''}`, 'ok');
-    }
-  } catch (e) {
-    const msg = '刷新失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e));
-    await loadProxy();
-    status.textContent = msg;
-    showToast(msg, 'error');
-  } finally {
-    if (pollTimer) clearInterval(pollTimer);
-    proxyRefreshRunning = false;
-    if (btn) { btn.disabled = false; btn.textContent = '刷新全部订阅'; }
-  }
-});
-const _autoRefreshSave = document.getElementById('proxyAutoRefreshSaveBtn')!;
-if (_autoRefreshSave) _autoRefreshSave.addEventListener('click', async () => {
-  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin')!.value) || 1440) * 60 * 1000);
-  const autoRefresh = !!document.getElementById('proxyAutoRefresh')?.checked;
-  try {
-    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, autoRefresh }) });
-    if (r.error) throw new Error(r.error);
-    showToast('自动刷新设置已保存，下次开始翻译时生效', 'ok');
-  } catch (e) { showToast('保存失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error'); }
-});
-
-document.getElementById('proxyToggle')!.addEventListener('change', async (e) => {
-  const status = document.getElementById('proxyStatus')!;
-  try {
-    const r = await api('/proxy/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target!.checked }) });
-    status.textContent = r.enabled ? '代理已启用' : '代理已关闭';
-    showToast(r.enabled ? '代理已启用' : '代理已关闭', 'ok');
-  } catch (err) {
-    const _e = err instanceof Error ? err : new Error(String(err));
-    status.textContent = '切换失败：' + (err instanceof Error ? (err as { message?: string })?.message : String(err)) + '（请确认 daemon 已重启为最新构建）';
-    showToast('切换失败：' + (err instanceof Error ? (err as { message?: string })?.message : String(err)), 'error');
-    e.target!.checked = !e.target!.checked;
-  }
-  loadProxy();
-});
-document.getElementById('proxyMaxActive')!.addEventListener('change', async (e) => {
-  const v = Number(e.target!.value);
-  if (!Number.isFinite(v) || v < 1) { showToast('备选池大小需 ≥1', 'error'); loadProxy(); return; }
-  try {
-    const r = await api('/proxy/max-active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxActive: v }) });
-    if (r.error) throw new Error(r.error);
-    showToast(`备选池大小已保存（${r.maxActive}），下次开始翻译时生效`, 'ok');
-  } catch (err) {
-    showToast('设置失败：' + (err instanceof Error ? (err as { message?: string })?.message : String(err)), 'error');
-    loadProxy();
-  }
-});
-
-document.getElementById('proxyImportBtn')!.addEventListener('click', async () => {
-  const yaml = (document.getElementById('proxyYaml') as HTMLTextAreaElement).value;
-  const status = document.getElementById('proxyStatus')!;
-  if (!yaml.trim()) { status.textContent = '请先粘贴订阅内容'; showToast('请先粘贴订阅内容', 'error'); return; }
-  status.textContent = '导入中…';
-  try {
-    const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) });
-    status.textContent = `导入 ${r.imported} 个，共 ${r.total} 个`;
-    showToast(`导入 ${r.imported} 个节点`, 'ok');
-    await loadProxy();
-  } catch (e) {
-    status.textContent = '导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)) + '（请确认 daemon 已重启为最新构建）';
-    alert('导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)));
-  }
-});
-document.getElementById('proxyHealthBtn')!.addEventListener('click', async () => {
-  try {
-    const r = await api('/proxy/health', { method: 'POST' });
-    const healthy = (r.endpoints || []).filter((e: Record<string, unknown>) => e.healthy).length;
-    showToast(`健康检查：${healthy}/${(r.endpoints||[]).length} 可用`, 'ok');
-    loadProxy();
-  } catch (e) {
-    showToast('健康检查失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
-  }
-});
 
 document.getElementById('reviewLoadBtn')!.addEventListener('click', () => { state.pageState.review = 1; loadReview(); });
 for (const _id of ['reviewSourceKeyword', 'reviewTargetKeyword']) document.getElementById(_id)!.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.review = 1; loadReview(); } });
@@ -522,6 +142,10 @@ ctx = {
   loadAll,
   scheduleLoadAll,
 };
+
+glossaryPage.initGlossaryHandlers(ctx);
+proxyPage.initProxyHandlers(ctx);
+logsPage.initLogsHandlers(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
@@ -683,7 +307,7 @@ async function parseFileToEntries(file: File) {
         if (e && e.source && String(e.source).trim().length > 0) entries.push(e);
       }
       const pct = 35 + (normalized.length ? (Math.min(i + chunk, normalized.length) / normalized.length * 45) : 45);
-      setImportProgress({ stage: '解析文件', pct, detail: '正在解析条目：' + Math.min(i + chunk, normalized.length) + ' / ' + normalized.length });
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析词条：' + Math.min(i + chunk, normalized.length) + ' / ' + normalized.length });
       if (i + chunk < normalized.length) await nextTick();
     }
     // 保形导出：记录原始 JSON 文本与形态，词条按可用条目顺序重排 idx（与模板回填计数一致）
@@ -715,7 +339,7 @@ async function parseFileToEntries(file: File) {
         entries.push({ idx: entryIdx, source, ...(target !== undefined ? { target } : {}), ...(inGame ? { inGame: true } : {}) });
       }
       const pct = 35 + (rawLines.length ? (end / rawLines.length * 45) : 45);
-      setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + rawLines.length + '（有效条目 ' + entries.length + '）' });
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + rawLines.length + '（有效词条 ' + entries.length + '）' });
       if (end < rawLines.length) await nextTick();
     }
     pendingRvpackerTemplate = { format: 'txt', separator: txtSeparator, eol, lines: tplLines };
@@ -738,7 +362,7 @@ async function parseFileToEntries(file: File) {
         }
       }
       const pct = 35 + (lines.length ? (end / lines.length * 45) : 45);
-      setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + lines.length + '（有效条目 ' + entries.length + '）' });
+      setImportProgress({ stage: '解析文件', pct, detail: '正在解析行：' + end + ' / ' + lines.length + '（有效词条 ' + entries.length + '）' });
       if (end < lines.length) await nextTick();
     }
   }
@@ -746,7 +370,7 @@ async function parseFileToEntries(file: File) {
 }
 
 async function submitImportPayload(payload: Record<string, unknown>) {
-  setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交到后端（条目 ' + (payload.entries ? (payload.entries as { length?: number }).length || 0 : 0) + '）…' });
+  setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交到后端（词条 ' + (payload.entries ? (payload.entries as { length?: number }).length || 0 : 0) + '）…' });
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   if (!res || res.error) {
     const err = (res && res.error) ? res.error : '未知错误';
@@ -796,7 +420,7 @@ async function waitForImportCompletion(taskId: unknown, opts: unknown) {
     }
     await new Promise(r => setTimeout(r, 1200));
   }
-  throw new Error('等待导入完成超时（可稍后在任务列表确认状态后手动运行）');
+  throw new Error('等待导入完成超时（可稍后在任务列表确认状态后自行开始翻译）');
 }
 
 async function runTaskAfterImport(taskId: unknown) {
@@ -826,7 +450,7 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
       entries = entries.filter(e => e && e.source && String(e.source).trim().length > 0);
     }
     if (entries.length === 0) throw new Error('未解析到有效词条');
-    // 基于基任务创建时后端先继承基任务术语再补跑一轮提取；全部已带译文时导入后自动开始翻译（无待译条目时为无操作）
+    // 基于基任务创建时后端先继承基任务术语再补跑一轮提取；全部已带译文时导入后自动开始翻译（无未翻译条目时为无操作）
     const allTarget = entries.every((e: Record<string, unknown>) => !!e.target);
     // 基于基任务但带新模板时同步告知后端强制重分析（不继承基任务术语行、只重新分析）
     const forceReanalyzeTerms = !!base && !!pendingRvpackerTemplate;
@@ -842,7 +466,7 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
     if (base) payload.baseTaskId = base;
     state.importJob.payload = payload;
     state.importJob.skipTerm = false;
-    state.importJob.autoRun = allTarget && !base; // 全部已译时导入后自动开始翻译；基于已有任务创建不自动开始，等用户手动点开始翻译
+    state.importJob.autoRun = allTarget && !base; // 全部翻译完成时导入后自动开始翻译；基于已有任务创建不自动开始，等用户手动点开始翻译
     setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交任务（' + entries.length + ' 条）…', termStatus: termStatusHtml('started', false, false) });
     const res = await submitImportPayload(payload);
     state.importJob.taskId = res.id;
@@ -860,7 +484,7 @@ async function startImportFlow(file: File | null, existingPayload: Record<string
       } catch (e) {
         // import itself succeeded; run failed separately
         showToast((e as { message?: string })?.message ? (e as { message: string }).message : '启动翻译失败', 'error');
-        setImportProgress({ stage: '导入完成', pct: 100, detail: '导入完成，但自动启动翻译失败：' + (((e as { message?: string })?.message) || e) + '。可在任务列表手动点击“开始翻译”。', termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
+        setImportProgress({ stage: '导入完成', pct: 100, detail: '导入完成，但自动启动翻译失败：' + (((e as { message?: string })?.message) || e) + '。可在任务列表点击「开始翻译」。', termStatus: termStatusHtml('done', true, false), done: true, failed: false, showRetry: false });
       }
     } else {
       showToast('任务 ' + res.id + ' 导入完成，可在任务列表点击「开始翻译」', 'ok');
@@ -951,39 +575,6 @@ const _importDismiss = document.getElementById('importDismissBtn')!;
 if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); if (state.importJob) { state.importJob.dismissed = true; if (state.importJob.done || state.importJob.failed) state.importJob = null; } });
 document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
 
-document.getElementById('proxyEditBtn')!.addEventListener('click', () => {
-  state.proxyEditing = !state.proxyEditing;
-  const btn = document.getElementById('proxyEditBtn')!;
-  if (btn) btn.textContent = state.proxyEditing ? '取消编辑' : '编辑';
-  loadProxy();
-});
-
-const _proxySaveBtn = document.getElementById('proxySaveSettingsBtn')!;
-if (_proxySaveBtn) _proxySaveBtn.addEventListener('click', async () => {
-  const refreshIntervalMs = Math.max(60000, (Number(document.getElementById('proxyRefreshIntervalMin')!.value) || 60) * 60 * 1000);
-  const pingIntervalMs = Number(document.getElementById('proxyPingIntervalMs')!.value);
-  const maxProxyRetries = Number(document.getElementById('proxyMaxProxyRetries')!.value);
-  const thresholds = {
-    pingDegraded: Number(document.getElementById('pingDegradedThreshold')!.value),
-    pingUnhealthy: Number(document.getElementById('pingUnhealthyThreshold')!.value),
-    pingRemove: Number(document.getElementById('pingRemoveThreshold')!.value),
-    subscriptionFailRemove: Number(document.getElementById('subscriptionFailRemoveThreshold')!.value),
-  };
-  const maxActive = Number(document.getElementById('proxyMaxActive')!.value);
-  const pickStrategy = (document.getElementById('proxyPickStrategy') as HTMLSelectElement | null)?.value ?? 'latency_rr';
-  const _proxyNums = [pingIntervalMs, maxProxyRetries, maxActive, thresholds.pingDegraded, thresholds.pingUnhealthy, thresholds.pingRemove, thresholds.subscriptionFailRemove];
-  if (_proxyNums.some((v) => !Number.isFinite(v))) { showToast('代理参数必须是数字', 'error'); return; }
-  try {
-    const r = await api('/proxy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshIntervalMs, pingIntervalMs, maxProxyRetries, thresholds, maxActive, pickStrategy }) });
-    if (r.error) throw new Error(r.error);
-    showToast('设置已保存，下次开始翻译时生效', 'ok');
-  } catch (e) { showToast('保存失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error'); }
-  state.proxyEditing = false;
-  const eb = document.getElementById('proxyEditBtn')!;
-  if (eb) eb.textContent = '编辑';
-  await loadProxy();
-});
-
 document.getElementById('entryConcurrencySaveBtn')?.addEventListener('click', async () => {
   const v = Number(document.getElementById('entryConcurrency')?.value);
   if (!Number.isFinite(v) || v < 1) { showToast('全局并发数必须是数字', 'error'); return; }
@@ -998,61 +589,6 @@ if (_artSave) _artSave.addEventListener('click', async () => {
   showToast('产物保留期已保存', 'ok');
   loadArtifacts();
 });
-const _logSave = document.getElementById('logRetentionSaveBtn')!;
-if (_logSave) _logSave.addEventListener('click', async () => {
-  const n = Number(document.getElementById('logRetentionDays')!.value);
-  if (!Number.isFinite(n) || n < 1) { showToast('日志保留期必须是数字（天）', 'error'); return; }
-  await api('/settings/logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
-  showToast('日志保留期已保存', 'ok');
-});
-const _logLevelSel = document.getElementById('logLevelSelect');
-_logLevelSel?.addEventListener('change', async () => {
-  const level = (_logLevelSel as HTMLSelectElement).value;
-  const r = await api('/settings/log-level', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ level }) }).catch(() => null);
-  if (r && r.ok) showToast('日志等级已切换为：' + r.level + (r.level === 'debug' ? '（开发模式：每个操作均记录）' : r.level === 'info' ? '（生产默认：仅记重要日志，轻量化）' : ''), 'ok');
-  else showToast('保存失败', 'error');
-});
-const _logRefresh = document.getElementById('logRefreshBtn')!;
-if (_logRefresh) _logRefresh.addEventListener('click', async () => {
-  await api('/logs/refresh', { method: 'POST' }).catch(() => {});
-  state.pageState.logs = 1;
-  loadLogs();
-});
-const _logLoad = document.getElementById('logLoadBtn')!;
-if (_logLoad) _logLoad.addEventListener('click', () => { state.pageState.logs = 1; loadLogs(); });
-const _logDate = document.getElementById('logDate')!;
-if (_logDate) _logDate.addEventListener('change', () => { state.pageState.logs = 1; loadLogs(); });
-const _logSearch = document.getElementById('logSearch')!;
-if (_logSearch) {
-  const savedSearch = localStorage.getItem('logSearch');
-  if (savedSearch) (_logSearch as HTMLInputElement).value = savedSearch;
-  _logSearch.addEventListener('change', () => { try { localStorage.setItem('logSearch', (_logSearch as HTMLInputElement).value); } catch (_) {} state.pageState.logs = 1; loadLogs(); });
-  _logSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') { try { localStorage.setItem('logSearch', (_logSearch as HTMLInputElement).value); } catch (_) {} state.pageState.logs = 1; loadLogs(); } });
-}
-const _logLevel = document.getElementById('logLevel') as HTMLSelectElement | null;
-if (_logLevel) {
-  const savedLevel = localStorage.getItem('logLevel');
-  if (savedLevel) _logLevel.value = savedLevel;
-  _logLevel.addEventListener('change', () => { try { localStorage.setItem('logLevel', _logLevel.value); } catch (_) {} state.pageState.logs = 1; loadLogs(); });
-}
-const _logRealtime = document.getElementById('logRealtime')!;
-if (_logRealtime) _logRealtime.addEventListener('change', () => {
-  stopLogsRealtime();
-  if (_logRealtime.checked) {
-    state.pageState.logs = 1;
-    loadLogs();
-    logsRealtimeTimer = setInterval(() => { if (logsRealtimeOn()) loadLogs(); else stopLogsRealtime(); }, 3000);
-  } else {
-    loadLogs();
-  }
-});
-const _logPageSize = document.getElementById('logPageSize')!;
-if (_logPageSize) _logPageSize.addEventListener('change', () => {
-  state.logsPageSize = Number(_logPageSize.value) || 20;
-  state.pageState.logs = 1;
-  loadLogs();
-});
-
 // WebSocket 实时推送：接收 progress 消息并刷新视图
 (async () => {
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1119,7 +655,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
             if (state.notifyTaskId && String(msg.id) === String(state.notifyTaskId)) {
               const kindLabel = state.notifyKind === '重试' ? '重试' : '重译';
               state.notifyTaskId = null; state.notifyKind = '';
-              showToast('任务 ' + String(msg.id ?? '') + ' ' + kindLabel + '完成，可在重译/复核页查看最新版本', 'ok');
+              showToast('任务 ' + String(msg.id ?? '') + ' ' + kindLabel + '完成，可在重译管理或翻译审校页查看最新版本', 'ok');
             } else {
               showToast('任务 ' + String(msg.id ?? '') + ' 翻译完成', 'ok');
             }
@@ -1145,12 +681,12 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
               const vErr = (msg as { validationError?: unknown }).validationError;
               const checkText = formatCheckCounts(v?.byCheck);
               const validationMsg = v
-                ? '；自动质量校验完成：通过 ' + (v.passed ?? 0) + '/' + (v.checked ?? 0) + ' 条，新置为需重译 ' + (v.needsRetranslate ?? 0) + ' 条'
+                ? '；自动质量校验完成：通过 ' + (v.passed ?? 0) + '/' + (v.checked ?? 0) + ' 条，新设为需重译 ' + (v.needsRetranslate ?? 0) + ' 条'
                   + ((v.existingNeedsRetranslate ?? 0) > 0 ? '；复检仍未过 ' + (v.existingNeedsRetranslate ?? 0) + ' 条' : '')
-                  + ((v.releasedZeroCandidate ?? 0) > 0 ? '；无候选待选择转需重译 ' + (v.releasedZeroCandidate ?? 0) + ' 条' : '')
+                  + ((v.releasedZeroCandidate ?? 0) > 0 ? '；无候选的待选择词条改为需重译 ' + (v.releasedZeroCandidate ?? 0) + ' 条' : '')
                   + (checkText ? '；未过检查项（同一条可能多项失败）：' + esc(checkText) : '')
-                  + (((v.byDisposition?.toNoTranslation ?? 0) + (v.byDisposition?.toKeptOriginal ?? 0)) > 0 ? '；翻译完成条目改判：无需翻译 ' + (v.byDisposition?.toNoTranslation ?? 0) + ' 条、保留原文 ' + (v.byDisposition?.toKeptOriginal ?? 0) + ' 条' : '')
-                : (vErr ? '；自动质量校验失败（' + esc(String(vErr)) + '），任务数据已导入，请手动全量校验' : '');
+                  + (((v.byDisposition?.toNoTranslation ?? 0) + (v.byDisposition?.toKeptOriginal ?? 0)) > 0 ? '；翻译完成词条改判：无需翻译 ' + (v.byDisposition?.toNoTranslation ?? 0) + ' 条、保留原文 ' + (v.byDisposition?.toKeptOriginal ?? 0) + ' 条' : '')
+                : (vErr ? '；自动质量校验失败（' + esc(String(vErr)) + '），任务数据已导入，请在翻译审校页执行全量校验' : '');
               setImportProgress({
                 stage: '导入完成',
                 pct: 100,
@@ -1166,7 +702,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
             }
             scheduleLoadAll();
           } else if (msg.type === 'validate-done') {
-            // 手动全量校验后台任务结束通知：停留在复核页时由轮询收尾提示，此处只补切页场景并刷新列表
+            // 手动全量校验后台任务结束通知：停留在审校页时由轮询收尾提示，此处只补切页场景并刷新列表
             if (currentRoute() !== 'review') {
               if (msg.status === 'done') showToast('全量校验完成：任务 ' + String(msg.taskId ?? ''), 'ok');
               else if (msg.status === 'cancelled') showToast('全量校验已取消：任务 ' + String(msg.taskId ?? ''), 'error');
@@ -1192,7 +728,7 @@ if (_logPageSize) _logPageSize.addEventListener('change', () => {
             scheduleLoadAll();
           } else if (msg.type === 'glossary-retranslate-done') {
             const skipped = Number(msg.skippedManual) || 0;
-            showToast('已标记 ' + (msg.count ?? 0) + ' 条受影响词条需重译（术语：' + (msg.term || '') + '）' + (skipped > 0 ? `；跳过 ${skipped} 条人工词条` : ''), 'ok');
+            showToast('已将 ' + (msg.count ?? 0) + ' 条受影响词条设为需重译（术语：' + (msg.term || '') + '）' + (skipped > 0 ? `；跳过 ${skipped} 条人工词条` : ''), 'ok');
           } else if (msg.type === 'task-term-done') {
             // t3 合同：task-term-done (含 terms=0; 纯中文源 candidates 为 0 系用户拍板不做CJK提取)
             if (state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId)) {

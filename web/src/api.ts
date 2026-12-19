@@ -47,7 +47,7 @@ export async function api(path: string, opts?: RequestInit & { timeoutMs?: numbe
     return ct.includes('json') ? r.json() : r.text();
   } catch (e) {
     if (controller && e instanceof DOMException && e.name === 'AbortError') {
-      throw new Error(`请求超时：${Math.round((timeoutMs ?? 0) / 1000)} 秒内未响应（守护进程可能仍在处理或已重启，请查看日志中的 validate-all started 记录）`, { cause: e });
+      throw new Error(`请求超时：${Math.round((timeoutMs ?? 0) / 1000)} 秒内未响应（后台服务可能仍在处理或已重启，请查看运行日志）`, { cause: e });
     }
     throw e;
   } finally {

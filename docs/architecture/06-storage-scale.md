@@ -8,7 +8,7 @@
 
 | 层 | 技术 | 用途 |
 |---|---|---|
-| 元数据/状态 | SQLite (WAL) | 任务、checkpoint、节点、审计、索引 |
+| 元数据/状态 | SQLite (WAL) | 任务、checkpoint、翻译节点、审计、索引 |
 | 账本 | SQLite 表 `ledger` + 索引 | 追加写、按 idx/id 查询、幂等 |
 | 队列 | SQLite 表 `queue` | 状态机、批量 claim |
 | 大文本/源文件 | FS (分片) + 内容寻址 | 避免 DB 膨胀 |

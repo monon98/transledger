@@ -13,7 +13,7 @@ export function getEntryBackup(db: DatabaseSync, taskId: string, idx: number): E
   return cachedGet<EntryBackupRow>(db, 'SELECT task_id, idx, target, node_id, created_at FROM entry_backups WHERE task_id=? AND idx=?', taskId, idx);
 }
 
-/** 单条备份：一个词条只保留最近一次手动保留原文前的旧译文。 */
+/** 单条备份：一个词条只保留最近一次人工保留原文前的旧译文。 */
 export function saveEntryBackup(db: DatabaseSync, b: { taskId: string; idx: number; target: string; nodeId: string | null; createdAt: number }): void {
   cachedPrepare(db, 'INSERT INTO entry_backups (task_id, idx, target, node_id, created_at) VALUES (?,?,?,?,?) ON CONFLICT(task_id, idx) DO UPDATE SET target=excluded.target, node_id=excluded.node_id, created_at=excluded.created_at')
     .run(b.taskId, b.idx, b.target, b.nodeId, b.createdAt);

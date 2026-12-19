@@ -11,7 +11,7 @@ import { GoogleInternalTranslateResponseSchema, type GoogleInternalTranslateResp
 export class GoogleInternalNode implements TranslationNode {
   id = 'google-internal';
   type = 'free';
-  enabled = false; // 默认关闭，需用户手动启用
+  enabled = false; // 默认关闭，需用户自行启用
   maxChars = 4000;
   adult = false;
 

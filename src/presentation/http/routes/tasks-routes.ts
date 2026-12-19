@@ -356,10 +356,10 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       for (const r of rows) {
         // 重译标记只清候选版本行，旧译文备份保存在 entry_backups（保留原文路径生成），不重复保存
         // 保留 source 字段，仅重置 target，避免原文丢失
-        // 复用/导入已译词条从未入队，先补 queue 行（否则 UPDATE 影响0行、/run 无 pending 可领直接停止）
+        // 复用/导入翻译完成词条从未入队，先补 queue 行（否则 UPDATE 影响0行、/run 无 pending 可领直接停止）
         try { insertQueueOrIgnoreForRetranslate(storage.db, { taskId: id, idx: r.idx, sourceHash: String(r.source_hash ?? ''), avoidNode: r.node_id != null ? String(r.node_id) : null }); } catch (e) { logSwallowed('tasks-routes.ts', e); }
          updateQueuePendingAvoid(storage.db, { taskId: id, idx: r.idx, avoidNode: r.node_id != null ? String(r.node_id) : null });
-        // 置需重译状态
+        // 设为需重译状态
         try { markLedgerRetranslate(storage.db, id, r.idx); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       }
       setTaskStatus(storage.db, id, 'pending', Date.now());
@@ -406,7 +406,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           backupTarget: backups.get(Number(r.idx))?.target ?? null,
         };
       });
-      // 重译词条管理：只展示待选择（retranslated）与需重译词条；已采纳的translated不再出现
+      // 重译管理：只展示待选择（retranslated）与需重译词条；已采纳的translated不再出现
       if (managed) {
         entries = entries.filter((e) => e.state === 'retranslated' || e.state === 'needs_retranslate');
       }
@@ -414,7 +414,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return { entries };
     });
 
-    // 重译词条管理：仅返回待选择（retranslated）与需重译词条
+    // 重译管理：仅返回待选择（retranslated）与需重译词条
     app.get('/tasks/:id/retranslate-entries', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { includePendingDelete: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { includePendingDelete?: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const includePendingDelete = req.query?.includePendingDelete === 'true' || req.query?.includePendingDelete === '1';
@@ -474,7 +474,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       try { deleteQueueEntry(storage.db, id, v.idx); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // 统一口径：采纳即清除全部版本记录（所选译文已落 ledger，版本行只为待选择候选存在）
       deleteEntryVersionsByIdx(storage.db, id, v.idx);
-      // 手动选版审计：版本行已删，出处只存审计（所选版本节点/译文摘要）
+      // 人工选版审计：版本行已删，出处只存审计（所选版本翻译节点/译文摘要）
       try { insertAudit(storage.db, { id: randomUUID(), taskId: id, actor: 'user', action: 'ledger.select-version', target: `${id}#${v.idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ versionId: Number(versionId), nodeId: v.node_id ?? null, target: v.target != null ? String(v.target).slice(0, 120) : null, backup: backupSaved }) }); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       return { ok: true, nodeId: selectedNodeId, backupSaved };
     });

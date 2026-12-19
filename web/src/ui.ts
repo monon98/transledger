@@ -50,13 +50,13 @@ export function pager(id: string, total: number, page: number, onChange: (p: num
   const pages = Math.max(1, Math.ceil(total / ps));
   const el = document.getElementById(id);
   if (!el) return;
-  let html = '第 ' + page + '/' + pages + ' 页 ';
+  let html = '第 ' + page + ' / ' + pages + ' 页 ';
   if (pages > 1) {
     html += '<button data-p="first"' + (page <= 1 ? ' disabled' : '') + '>首页</button> <button data-p="prev"' + (page <= 1 ? ' disabled' : '') + '>上一页</button> ';
     html += '<button data-p="next"' + (page >= pages ? ' disabled' : '') + '>下一页</button> <button data-p="last"' + (page >= pages ? ' disabled' : '') + '>尾页</button> ';
   }
   if (pages > 1) {
-    html += '<span class="pager-jump">跳转到 <input type="text" inputmode="numeric" value="' + page + '" data-jump="1"/> <button data-p="jump">GO</button></span>';
+    html += '<span class="pager-jump">跳转到 <input type="text" inputmode="numeric" value="' + page + '" data-jump="1"/> <button data-p="jump">前往</button></span>';
     if (sizeKey) {
       html += ' 每页 <select data-pagesize="1">' + [10, 20, 50, 100].map(v => '<option value="' + v + '"' + (v === ps ? ' selected' : '') + '>' + v + '</option>').join('') + '</select>';
     }

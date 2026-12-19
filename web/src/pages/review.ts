@@ -46,23 +46,23 @@ const BATCH_ACTIONS: BatchAction[] = [
   {
     buttonId: 'reviewMarkPageBtn',
     endpoint: '/ledger/batch-retranslate',
-    confirmText: (n) => '将当前分页 ' + n + ' 条全部置为需重译？（默认跳过人工条目）',
-    successText: (affected) => '已置为需重译 ' + affected + ' 条',
-    failToast: '批量标记失败',
+    confirmText: (n) => '将本页 ' + n + ' 条词条全部设为需重译？（默认跳过人工词条）',
+    successText: (affected) => '已设为需重译 ' + affected + ' 条',
+    failToast: '批量设为需重译失败',
   },
   {
     buttonId: 'reviewKeepPageBtn',
     endpoint: '/ledger/batch-keep-original',
-    confirmText: (n) => '将当前分页 ' + n + ' 条全部保留原文（译文回退原文）？',
+    confirmText: (n) => '将本页 ' + n + ' 条全部保留原文（译文回退为原文）？',
     successText: (affected) => '已保留原文 ' + affected + ' 条',
     failToast: '批量保留原文失败',
   },
   {
     buttonId: 'reviewTranslatedPageBtn',
     endpoint: '/ledger/batch-translated',
-    confirmText: (n) => '将当前分页 ' + n + ' 条全部置为翻译完成（仅对需重译条目生效）？',
-    successText: (affected) => '已置为翻译完成 ' + affected + ' 条',
-    failToast: '批量置为翻译完成失败',
+    confirmText: (n) => '将本页 ' + n + ' 条词条全部设为翻译完成（仅对需重译词条生效）？',
+    successText: (affected) => '已设为翻译完成 ' + affected + ' 条',
+    failToast: '批量设为翻译完成失败',
   },
 ];
 
@@ -77,21 +77,21 @@ function formatValidateProgress(job: ValidateJob | null): string {
 
 function buildValidateDetail(res: ValidateSummary): string {
   const br = res.byReason || {};
-  let detail = '校验完成：共校验 ' + (res.checked ?? 0) + ' 条，其中通过 ' + (res.passed ?? 0) + ' 条、新置为需重译 ' + (res.needsRetranslate ?? 0) + ' 条（术语原因 ' + (br.term || 0) + ' 条、质量原因 ' + (br.qa || 0) + ' 条、两者都有 ' + (br.term_qa || 0) + ' 条）';
+  let detail = '校验完成：共校验 ' + (res.checked ?? 0) + ' 条，通过 ' + (res.passed ?? 0) + ' 条，新设为需重译 ' + (res.needsRetranslate ?? 0) + ' 条（术语原因 ' + (br.term || 0) + ' 条、质量原因 ' + (br.qa || 0) + ' 条、两者都有 ' + (br.term_qa || 0) + ' 条）';
   if ((res.existingNeedsRetranslate || 0) > 0) detail += '；复检仍未过 ' + res.existingNeedsRetranslate + ' 条';
   const adjusted: string[] = [];
-  if (res.releasedKept) adjusted.push('原保留原文转需重译 ' + res.releasedKept + ' 条');
-  if (res.releasedNoTranslation) adjusted.push('原无需翻译转待译 ' + res.releasedNoTranslation + ' 条');
-  if (res.releasedToNoTranslation) adjusted.push('复核改判无需翻译 ' + res.releasedToNoTranslation + ' 条');
+  if (res.releasedKept) adjusted.push('原「保留原文」转为需重译 ' + res.releasedKept + ' 条');
+  if (res.releasedNoTranslation) adjusted.push('原「无需翻译」转为未翻译 ' + res.releasedNoTranslation + ' 条');
+  if (res.releasedToNoTranslation) adjusted.push('审校改判为「无需翻译」 ' + res.releasedToNoTranslation + ' 条');
   if (res.releasedZeroCandidate) adjusted.push('无候选待选择转需重译 ' + res.releasedZeroCandidate + ' 条');
-  if (res.restoredNeeds) adjusted.push('复核恢复已译 ' + res.restoredNeeds + ' 条');
+  if (res.restoredNeeds) adjusted.push('审校恢复为翻译完成 ' + res.restoredNeeds + ' 条');
   if (res.resetUntranslated) adjusted.push('空译文降为未翻译 ' + res.resetUntranslated + ' 条');
-  if (adjusted.length) detail += '；复核调整：' + adjusted.join('、');
+  if (adjusted.length) detail += '；审校调整：' + adjusted.join('、');
   const checkText = formatCheckCounts(res.byCheck);
   if (checkText) detail += '；未过检查项（同一条可能多项失败）：' + checkText;
   const byDisposition = res.byDisposition;
   if (byDisposition && ((byDisposition.toNoTranslation || 0) + (byDisposition.toKeptOriginal || 0)) > 0) {
-    detail += '；翻译完成条目改判：无需翻译 ' + (byDisposition.toNoTranslation || 0) + ' 条、保留原文 ' + (byDisposition.toKeptOriginal || 0) + ' 条';
+    detail += '；翻译完成词条改判：无需翻译 ' + (byDisposition.toNoTranslation || 0) + ' 条、保留原文 ' + (byDisposition.toKeptOriginal || 0) + ' 条';
   }
   const current: string[] = [];
   if ((res.currentNeedsRetranslate || 0) > 0) current.push('需重译 ' + res.currentNeedsRetranslate + ' 条');
@@ -118,8 +118,8 @@ function bindBatchActions(ctx: AppContext, pageEntries: Record<string, unknown>[
       if (!pageEntries.length) return;
       const forceManual = action.endpoint === '/ledger/batch-retranslate'
         && !!(document.getElementById('reviewIncludeManual') as HTMLInputElement | null)?.checked;
-      if (forceManual && !confirm('已勾选「含人工条目」：将包含人工确认/手动保留的条目强制置为需重译，是否继续？')) return;
-      if (!confirm(action.confirmText(pageEntries.length) + (forceManual ? '（含人工条目）' : ''))) return;
+      if (forceManual && !confirm('已勾选「含人工词条」：将强制包含人工确认或人工保留的词条并设为需重译，是否继续？')) return;
+      if (!confirm(action.confirmText(pageEntries.length) + (forceManual ? '（含人工词条）' : ''))) return;
       btn.disabled = true;
       try {
         const payload: Record<string, unknown> = { entries };
@@ -127,15 +127,15 @@ function bindBatchActions(ctx: AppContext, pageEntries: Record<string, unknown>[
         const res = await postJson(action.endpoint, payload);
         const affected = Number((res && res.affected) ?? pageEntries.length);
         const skippedManual = Number((res && res.skippedManual) ?? 0);
-        showToast(action.successText(affected) + (skippedManual > 0 ? `，跳过人工条目 ${skippedManual} 条` : ''), 'ok');
+        showToast(action.successText(affected) + (skippedManual > 0 ? `，跳过人工词条 ${skippedManual} 条` : ''), 'ok');
         if (action.endpoint === '/ledger/batch-retranslate' && skippedManual > 0 && !forceManual
-          && confirm(`已跳过 ${skippedManual} 条人工条目；是否强制包含这些人工条目并再次置为需重译？`)) {
+          && confirm(`已跳过 ${skippedManual} 条人工词条；是否强制包含这些人工词条并再次设为需重译？`)) {
           try {
             const forced = await postJson(action.endpoint, { entries, includeManual: true });
             const fSkipped = Number((forced && forced.skippedManual) ?? 0);
-            showToast(action.successText(Number((forced && forced.affected) ?? 0)) + (fSkipped > 0 ? `，仍跳过人工条目 ${fSkipped} 条` : ''), 'ok');
+            showToast(action.successText(Number((forced && forced.affected) ?? 0)) + (fSkipped > 0 ? `，仍跳过人工词条 ${fSkipped} 条` : ''), 'ok');
           } catch {
-            showToast('强制包含人工条目失败', 'error');
+            showToast('强制包含人工词条失败', 'error');
           }
         }
       } catch {
@@ -153,7 +153,7 @@ function bindValidateActions(ctx: AppContext, tid: string): void {
   if (validateCancelBtn) {
     validateCancelBtn.onclick = async () => {
       if (!activeValidateJobId) return;
-      if (!confirm('取消正在运行的全量校验？已校验条目的结果保留，未校验部分不变。')) return;
+      if (!confirm('取消正在运行的全量校验？已校验词条的结果保留，未校验部分不变。')) return;
       try {
         await api('/ledger/validate-all/' + encodeURIComponent(activeValidateJobId) + '/cancel', { method: 'POST' });
         showToast('已请求取消校验', 'ok');
@@ -168,7 +168,7 @@ function bindValidateActions(ctx: AppContext, tid: string): void {
   validateBtn.disabled = !tid;
   validateBtn.onclick = async () => {
     if (!tid) return;
-    if (!confirm('将对当前任务全部条目跑一遍全量校验（手动调整到最终状态的条目除外；未过门禁的置为需重译，复检通过的需重译条目恢复已译）；同时复核释放误保留原文/门禁未过/误跳过条目？')) return;
+    if (!confirm('将对当前任务全部词条执行全量校验（人工调整到最终状态的词条除外；未过检查的词条将设为需重译，复检通过的需重译词条恢复为翻译完成）；同时审校并纠正误保留原文、误判为无需翻译或误跳过的词条？')) return;
     validateBtn.disabled = true;
     const origLabel = validateBtn.textContent;
     try {
@@ -255,7 +255,7 @@ function bindTaskControls(ctx: AppContext, tid: string, curTaskStatus: unknown):
           return;
         }
         if (rf && rf.error) {
-          showToast('重置失败：' + (rf.message || rf.error), 'error');
+          showToast('重试失败：' + (rf.message || rf.error), 'error');
           ctx.loadReview();
           return;
         }
@@ -265,7 +265,7 @@ function bindTaskControls(ctx: AppContext, tid: string, curTaskStatus: unknown):
         else {
           state.notifyTaskId = String(tid);
           state.notifyKind = '重试';
-          showToast('已开始重译失败条目', 'ok');
+          showToast('已开始重试翻译失败词条', 'ok');
         }
       } catch (e) {
         showToast('操作失败：' + errorMessage(e), 'error');
@@ -281,9 +281,9 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
     case 'mark': {
       try {
         await postJson(ledgerEntryPath(tid, idx, 'retranslate'), { retranslate: true });
-        showToast('已标记需重译', 'ok');
+        showToast('已设为需重译', 'ok');
       } catch {
-        showToast('标记失败，请稍后重试', 'error');
+        showToast('设为需重译失败，请稍后重试', 'error');
       }
       ctx.loadReview();
       ctx.loadRetranslate();
@@ -292,7 +292,7 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
     case 'unmark': {
       try {
         await postJson(ledgerEntryPath(tid, idx, 'retranslate'), { retranslate: false });
-        showToast('已置为翻译完成', 'ok');
+        showToast('已设为翻译完成', 'ok');
       } catch {
         showToast('操作失败，请稍后重试', 'error');
       }
@@ -301,11 +301,11 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
       return;
     }
     case 'mark-no-translation': {
-      if (!confirm('该条目当前为「无需翻译」。强制重译会将其置为需重译并入队；若仍命中代码/数字等跳过规则，全量校验可能再次判回无需翻译，确定？')) return;
+      if (!confirm('该词条当前为「无需翻译」。强制重译会将其设为需重译并加入队列；若仍命中代码、数字等跳过规则，全量校验可能再次判回无需翻译，确定？')) return;
       try {
         const r = await postJson(ledgerEntryPath(tid, idx, 'retranslate'), { retranslate: true, includeNoTranslation: true }) as { changed?: number } | null;
         const changed = Number(r?.changed ?? 0);
-        showToast(changed > 0 ? '已置为需重译' : '条目状态已变化，未重置', changed > 0 ? 'ok' : 'error');
+        showToast(changed > 0 ? '已设为需重译' : '词条状态已变化，未修改', changed > 0 ? 'ok' : 'error');
       } catch {
         showToast('操作失败，请稍后重试', 'error');
       }
@@ -314,7 +314,7 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
       return;
     }
     case 'manual-target': {
-      const text = prompt('请输入译文');
+      const text = prompt('请输入译文：');
       if (text === null) return;
       if (!text.trim()) {
         showToast('译文不能为空', 'error');
@@ -338,31 +338,31 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
         const cands = (r && Array.isArray(r.candidates)) ? r.candidates as Array<Record<string, unknown>> : [];
         const missing = (r && Array.isArray(r.missingNodes)) ? r.missingNodes : [];
         if (missing.length) {
-          showToast('未全部输出译文，缺失节点：' + missing.join('、') + '（保持原文）', 'error');
+          showToast('翻译节点未全部返回有效译文，缺失的翻译节点：' + missing.join('、') + '（词条未修改）', 'error');
           ctx.loadReview();
           return;
         }
         if (!cands.length) {
-          showToast('无可用翻译候选（保持原文）', 'error');
+          showToast('无可用翻译候选（词条未修改）', 'error');
           ctx.loadReview();
           return;
         }
         const lines = cands.map((c, i) => (i + 1) + '. [' + c.nodeId + '] ' + c.text);
-        const pick = prompt('请选择译文（输入序号，取消则保持原文）：\n' + lines.join('\n'));
+        const pick = prompt('请选择译文（输入序号，取消则不修改）：\n' + lines.join('\n'));
         if (pick === null || !pick.trim()) {
-          showToast('已取消，保持原文', 'ok');
+          showToast('已取消，未修改词条', 'ok');
           ctx.loadReview();
           return;
         }
         const n = parseInt(pick, 10);
         if (!Number.isFinite(n) || n < 1 || n > cands.length) {
-          showToast('序号无效，保持原文', 'error');
+          showToast('序号无效，未修改词条', 'error');
           ctx.loadReview();
           return;
         }
         const chosen = cands[n - 1];
         await postJson(ledgerEntryPath(tid, idx, 'apply-translation'), { text: chosen.text, nodeId: chosen.nodeId });
-        showToast('已选用 ' + chosen.nodeId + ' 译文', 'ok');
+        showToast('已采用翻译节点 ' + chosen.nodeId + ' 的译文', 'ok');
       } catch (e) {
         showToast('翻译失败：' + errorMessage(e), 'error');
       }
@@ -374,7 +374,7 @@ async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, actio
       try {
         const r = await postJson(ledgerEntryPath(tid, idx, 'retranslate'), { keepOriginal: true });
         if (r && r.error) throw new Error(String(r.error));
-        showToast(r && r.backupSaved ? '已保留原文（旧译文已备份，可用“找回旧译文”恢复）' : '已保留原文', 'ok');
+        showToast(r && r.backupSaved ? '已保留原文（旧译文已备份，可用「找回旧译文」恢复）' : '已保留原文', 'ok');
       } catch {
         showToast('保留原文失败，请稍后重试', 'error');
       }
@@ -411,16 +411,16 @@ function renderReviewRows(ctx: AppContext, tbody: HTMLElement, pageEntries: Reco
     const label = st === 'failed' && failType ? `${reviewStatusZh(st)}（${failType}）` : nrReason ? `${reviewStatusZh(st)}（${nrReason}）` : reviewStatusZh(st);
     const canMark = st !== 'no_translation' && st !== 'untranslated';
     const canKeepOriginal = st !== 'no_translation';
-    const manualBadge = (String(r.origin || '') === 'manual' || String(r.state_reason || '') === 'manual_keep') ? ' <span class="manual-badge" title="手动录入/手动选择，豁免自动校验与术语联动重置">手动</span>' : '';
+    const manualBadge = (String(r.origin || '') === 'manual' || String(r.state_reason || '') === 'manual_keep') ? ' <span class="manual-badge" title="人工来源或人工选择，不参与自动校验与术语联动">人工</span>' : '';
     const backupTarget = r.backup_target != null ? String(r.backup_target) : '';
     const backupBtn = backupTarget ? ` <button data-action="restore-backup" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" title="${esc(backupTarget)}">找回旧译文</button>` : '';
     tr.innerHTML = `<td>${esc(r.idx)}</td><td class="cell-wrap">${esc(r.source || '-')}</td><td class="cell-wrap">${esc(r.target || '-')}</td><td>${statusBadge(st, label)}${manualBadge}</td>
       <td>
-        ${canKeepOriginal ? `<button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">不翻译</button>` : ''}
+        ${canKeepOriginal ? `<button data-action="keep-original" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">保留原文</button>` : ''}
         ${backupBtn}
-        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>置为需重译</button>` : ''}
-        <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>置为翻译完成</button>
-        ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">手动译文</button> <button data-action="mark-no-translation" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">置为需重译</button>` : ''}
+        ${canMark ? `<button data-action="mark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${st !== 'needs_retranslate' ? '' : 'disabled'}>设为需重译</button>` : ''}
+        <button data-action="unmark" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}" ${canMark ? '' : 'disabled'}>设为翻译完成</button>
+        ${st === 'no_translation' ? `<button data-action="manual-translate" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">翻译</button> <button data-action="manual-target" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">修改译文</button> <button data-action="mark-no-translation" data-task="${esc(r.task_id)}" data-idx="${esc(r.idx)}">设为需重译</button>` : ''}
       </td>`;
     tbody.appendChild(tr);
   });

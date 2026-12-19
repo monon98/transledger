@@ -6,7 +6,7 @@
 
 - 引擎与项目配置分离（profile 驱动）。
 - 账本追加式 + "最后成功为准"，支持重试与迁移。
-- 按敏感度的内容路由（adult 不送审查型节点）。
+- 按敏感度的内容路由（adult 不送审查型翻译节点）。
 - 批量编号请求 `[i] text` 提升吞吐，配合保真校验。
 - 术语闸门作为 provider 补充，提升准确率。
 - Keep-English 遮罩 token 保护专有名词。
@@ -34,8 +34,8 @@
 12. **UTF-8 损坏**：批量拼接可能切分多字节字符；保留防御层 + per-entry fallback。
 13. **遮罩 regex 的 lastIndex 风险**：避免复用带 `g` 标志的 regex 的 `.test()`。
 
-### 节点与调度
-14. **避免把已禁用节点混入 scheduler 顺序**；仅启用节点参与路由。
+### 翻译节点与调度
+14. **避免把已禁用翻译节点混入 scheduler 顺序**；仅启用翻译节点参与路由。
 15. **避免顺序执行 `/translate/batch`**：必须真正批量。
 16. **避免 MyMemory 配额耗尽后仍反复调用**：12h 禁用 + 记录。
 17. **避免 Google lock 串行化 batch 与 scheduler**：按 per-IP 限流而非全局锁。
@@ -47,7 +47,7 @@
 
 ### 成人内容
 21. **避免模糊词导致误判**（come/back/kill/hit）；成人关键词需精确并可配置/可审计。
-22. **Bilibili/index-translate 实为聊天模型**：会改写/拒翻；成人内容必须路由到 capable 节点。
+22. **Bilibili/index-translate 实为聊天模型**：会改写/拒翻；成人内容必须路由到 capable 翻译节点。
 
 ### 日志与审计
 23. **日志同步写入技术债**：当前 `logger.ts` 使用 `pino.destination({ sync: true })`，`server.ts`/`routes.ts` 本身不再直接写日志文件（统一走 pino）；与"避免 appendFileSync 阻塞"经验冲突。建议改为异步写入 + rotation（未实现）。

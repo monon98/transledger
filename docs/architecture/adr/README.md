@@ -6,7 +6,7 @@
 ## ADR-0001 · 保留 domain 纯逻辑层但收缩（删死代码）
 
 - 背景：`src/domain/` 共 11 文件、864 行、零外部 import；其中 5 个文件在 src+tests 中零引用。
-- 决策：保留有真实消费者的纯逻辑内核——`translation/node-port.ts`（节点端口契约）、
+- 决策：保留有真实消费者的纯逻辑内核——`translation/node-port.ts`（翻译节点端口契约）、
   `term/{normalize,cluster}`、`text/special`、`translation/{entry,classify}`、
   `translation/api-schemas.ts`；删除零引用文件 `glossary/glossary.ts`、
   `translation/mask.ts`、`translation/validate.ts`、`quality/gate.ts`（已被
@@ -41,15 +41,15 @@
 - 决策：`declaration: false` 并加注记；`sourceMap: true` 保留（调试/日志定位需要 `*.js.map`）。
 - 后果：干净重建产物 0 个 `.d.ts`、86 个 `.js.map`；若未来对外发布类型再行加回。
 
-## ADR-0005 · 节点创建收口到 factory（Rule C）
+## ADR-0005 · 翻译节点创建收口到 factory（Rule C）
 
-- 背景：glossary/ledger 路由各维护一份动态 import 具体节点类的映射（27 处 Rule C 违规），
+- 背景：glossary/ledger 路由各维护一份动态 import 具体翻译节点类的映射（27 处 Rule C 违规），
   与 `NodeRegistry` 并行。
 - 决策：新增 `src/infrastructure/nodes/factory.ts`
   （`createNodeById`/`listNodeIds`/`createNodeRegistry`/`buildNodeAdapterMap`），
   路由层经 `buildNodeAdapterMap()` 按规范顺序取适配器（google-free 优先），
-  ledger 取显式 8 节点子集；每次请求新建实例。
-- 后果：ESLint Rule C 在该两文件的违规清零；新增节点只需在 factory/注册表登记一处。
+  ledger 取显式 8 翻译节点子集；每次请求新建实例。
+- 后果：ESLint Rule C 在该两文件的违规清零；新增翻译节点只需在 factory/注册表登记一处。
 
 ## ADR-0006 · HTTP 层归位 presentation/http，daemon 仅保留引导
 
@@ -71,11 +71,11 @@
 
 1. ✅ 技术栈：TypeScript + Fastify + 原生 HTML/JS（前端 web/ 改为 TypeScript + Vite 构建）
 2. ✅ 存储：SQLite (WAL) 主存储，保留 JSONL 导出；node:sqlite，Node ≥22.5
-3. ✅ 本地模型节点默认关闭
-4. ✅ 付费节点优先级放低（免费节点跑通后再开始）
+3. ✅ 本地模型翻译节点默认关闭
+4. ✅ 付费翻译节点优先级放低（免费翻译节点跑通后再开始）
 5. ✅ 成人内容分类仅关键词（低成本）；基础词表选用 `google-profanity-words`，不作为可配置项管理
 6. ✅ 简单认证：AUTH_ENABLED env-gated，默认关闭，单用户口令；生产必须显式开启
-7. ✅ 节点管理：节点 CRUD 通过 API；NodeRegistry 为内存列表（无健康检查）
+7. ✅ 翻译节点管理：翻译节点 CRUD 通过 API；NodeRegistry 为内存列表（无健康检查）
 8. ✅ 任务三种创建场景 + 完成清理/强制导出
 
 ### 已确认事项（追加）

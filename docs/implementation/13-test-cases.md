@@ -19,9 +19,9 @@
 - `NodeRegistry`：注册/启停/健康检查/熔断。
 - 多任务隔离：并发两任务，数据不串。
 
-## 节点测试（Infrastructure）
+## 翻译节点测试（Infrastructure）
 
-- 每节点：5 样本翻译、超时重试、限流、批量、字符上限分片。
+- 每翻译节点：5 样本翻译、超时重试、限流、批量、字符上限分片。
 - 成人内容：adult 标志正确性。
 - 健康检查：失败计数→降级→恢复。
 
@@ -39,7 +39,7 @@
 
 
 ## 限制与约束
-- 无独立 E2E 测试目录；API/集成测试在 `tests/integration/`（见文首现行结构）；节点验证为手工报告（`tests/results/verification-*.md`）。
+- 无独立 E2E 测试目录；API/集成测试在 `tests/integration/`（见文首现行结构）；翻译节点验证为手工报告（`tests/results/verification-*.md`）。
 - `promoteTerm`/跨任务提升未实现，对应测试不适用。
 
 - SQLite 写入吞吐（批大小 vs fsync）。
@@ -67,4 +67,4 @@ tests/
 └── perf/ (basic, bench)
 ```
 
-> 旧文档中的 `unit/domain`、`integration/application`、`nodes/`、`api/`、`e2e/` 目录不存在；节点验证报告在 `tests/results/verification-*.md`。
+> 旧文档中的 `unit/domain`、`integration/application`、`nodes/`、`api/`、`e2e/` 目录不存在；翻译节点验证报告在 `tests/results/verification-*.md`。

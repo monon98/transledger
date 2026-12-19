@@ -1,6 +1,6 @@
 /**
- * 运行复用接线测试：同任务同 source_hash 已有已译兄弟行时，
- * 待译条目直接复用兄弟译文结算（origin=reused）、不调用节点适配器；
+ * 运行复用接线测试：同任务同 source_hash 已有翻译完成兄弟行时，
+ * 未翻译条目直接复用兄弟译文结算（origin=reused）、不调用节点适配器；
  * 无兄弟条目照常发送翻译。兄弟行本身不被改写。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';
@@ -54,7 +54,7 @@ describe('runTask sibling reuse (same source_hash)', () => {
     db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?, ?, ?)')
       .run(TASK_ID, 'txt', 'pending', now, now, TASK_ID, TASK_ID);
     const insL = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, error, state, state_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
-    // idx0：已译兄弟行（不被触碰）；idx1/idx2：同 hash 待译；idx3：无兄弟待译
+    // idx0：翻译完成兄弟行（不被触碰）；idx1/idx2：同 hash 未翻译；idx3：无兄弟未翻译
     insL.run(TASK_ID, 0, 'hdup', 'Hello dup', '兄弟译文', 'free', 'google-free', 1, null, 'translated', null, now);
     insL.run(TASK_ID, 1, 'hdup', 'Hello dup', null, null, null, 0, null, 'untranslated', null, now);
     insL.run(TASK_ID, 2, 'hdup', 'Hello dup', null, null, null, 0, null, 'untranslated', null, now);

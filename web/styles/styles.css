@@ -68,6 +68,23 @@ nav .brand small {
   color: #7e93b0;
   margin-top: 3px;
 }
+nav .nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+nav .nav-group + .nav-group {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, .08);
+}
+nav .nav-group-label {
+  color: #6f86a5;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .12em;
+  padding: 2px 12px 4px;
+}
 nav a {
   color: var(--rail-text);
   text-decoration: none;
@@ -126,8 +143,36 @@ h3 { font-size: 15px; color: var(--ink); }
   border-radius: var(--radius-s);
   padding: 10px 12px;
   margin-bottom: 12px;
+  gap: 8px 14px;
+  align-items: flex-start;
 }
 .toolbar + .toolbar { margin-top: -4px; }
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 30px;
+}
+.toolbar-group + .toolbar-group {
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+.toolbar-title {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  white-space: nowrap;
+}
+.toolbar .hint {
+  margin: 0;
+  width: auto;
+}
+.toolbar .toolbar-note {
+  flex-basis: 100%;
+  padding: 0 2px;
+}
 .help {
   background: #f7f9fb;
   border: 1px dashed var(--line);
@@ -139,8 +184,11 @@ h3 { font-size: 15px; color: var(--ink); }
 }
 .help summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 .help ul { line-height: 1.75; margin: 6px 0 4px 18px; padding: 0; }
+.help-body { padding: 8px 2px 0; line-height: 1.75; }
 .hint { font-size: 12.5px; color: var(--text-2); line-height: 1.65; margin: 2px 0 12px; width: 100%; }
-.fmt-example { background:#fff; color:var(--text-1); border:1px solid var(--line-soft); border-radius:var(--radius-s); padding:10px 14px; overflow-x:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; line-height:1.7; margin:8px 0; }
+.inline-status { margin: 0; width: auto; }
+.field-label { display: block; margin: 8px 0 6px; color: var(--text-2); font-size: 13px; }
+.fmt-example { background:#fff; color:var(--text); border:1px solid var(--line-soft); border-radius:var(--radius-s); padding:10px 14px; overflow-x:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; line-height:1.7; margin:8px 0; }
 .muted { color: var(--text-2); font-size: 12.5px; }
 .actions-label { font-size: 11px; color: var(--text-3); margin-right: 2px; }
 .col-actions { min-width: 340px; }
@@ -219,6 +267,14 @@ table {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-s);
+  background: #fff;
+}
+.table-wrap > table { margin: 0; }
 th, td { padding: 8px 10px; text-align: left; vertical-align: top; }
 th {
   background: #f7f9fb;
@@ -275,8 +331,11 @@ pre {
 #logTail { max-height: none; overflow: visible; white-space: pre-wrap; word-break: break-all; }
 #auditLog { white-space: pre-wrap; word-break: break-all; }
 #reviewSummary { margin: 8px 0; padding: 10px 14px; background: #f7f9fb; border: 1px solid var(--line-soft); border-radius: var(--radius-s); }
-#view-proxy .row { margin: 6px 0; }
-#view-proxy h3 { margin: 10px 0; }
+#view-proxy .row { margin: 0; }
+#view-proxy .row.toolbar { margin-bottom: 12px; }
+#view-proxy .panel-block { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+#view-proxy .panel-block > summary { margin-bottom: 10px; }
+#view-proxy h3 { margin: 0; display: inline; }
 #proxyYaml { width: 100%; font-family: var(--mono); font-size: 12px; }
 #proxyUrl { flex: 1; min-width: 220px; }
 
@@ -378,10 +437,22 @@ div[id$="Pager"] { margin-top: 10px; color: var(--text-2); font-size: 13px; }
   }
   nav .brand { border-bottom: none; margin-bottom: 0; padding: 2px 8px 2px 2px; }
   nav .brand small { display: inline; margin: 0 0 0 8px; }
+  nav .nav-group {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  nav .nav-group + .nav-group { margin-top: 0; padding-top: 0; border-top: none; }
+  nav .nav-group-label { display: none; }
   nav a { border-left: none; }
   nav a.active { border-left: none; }
   main { margin-left: 0; padding: 14px 14px 36px; }
   .ws-banner { margin: 10px 14px 0; }
+  .toolbar-group + .toolbar-group {
+    padding-left: 0;
+    border-left: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

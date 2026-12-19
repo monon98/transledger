@@ -13,12 +13,12 @@ const nullableNumber = z.union([z.string(), z.number(), z.null()]).transform(v =
 /** 统一词条状态枚举（snake_case，与前端 CSS 类名、status-* 约定一致） */
 export const ENTRY_STATES = [
   'untranslated',     // 从未译成功（待首次翻译）
-  'translated',       // 首次翻译成功（或导入/复用带入、手动应用，门禁通过）
-  'needs_retranslate',// 有译文但被标记需重译（手动/术语变更/门禁未过）
-  'retranslated',     // 待选择：全节点串行遍历仍未过门禁，候选版本保留在 entry_versions 待用户选择（首译/重译同一终态；导出按未采纳用源文）
+  'translated',       // 首次翻译成功（或导入/复用带入、人工应用，门禁通过）
+  'needs_retranslate',// 有译文但被设为需重译（人工/术语变更/门禁未过）
+  'retranslated',     // 待选择：全部翻译节点串行遍历仍未过门禁，候选版本保留在 entry_versions 待用户选择（首译/重译同一终态；导出按未采纳用源文）
   'no_translation',   // 系统确定性判定无需翻译：纯数字/纯代码/命令词（规则注册表，导入时分类）
-  'kept_original',    // 主动保留原文：keep 术语命中或手动「不翻译」决定不译（target=原文，可手动重译改译）
-  'failed',           // 节点/传输失败（可经 retry-failed 重试）
+  'kept_original',    // 主动保留原文：keep 术语命中或人工「不翻译」决定不译（target=原文，可人工设为需重译）
+  'failed',           // 翻译节点/传输失败（可经 retry-failed 重试）
 ] as const;
 
 type EntryState = typeof ENTRY_STATES[number];

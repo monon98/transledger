@@ -1,18 +1,20 @@
-# 24 · TransLedger v2：节点排序、产物管理、日志分批、代理池 UI 与自动重译条件改进
+# 24 · TransLedger v2：翻译节点排序、产物管理、运行日志分批、代理池 UI 与自动需重译条件改进
 
 > 本文档是 `translate-ui-proxy-artifacts-v2` 团队任务 t1 的需求与技术方案，作为后续实现（前端/后端/文档）的唯一依据。  
-> 对应团队目标：节点优先级排序；重译词条仅展示两个版本；术语/检查/重译管理隐藏已删除或删除中任务；最终产物管理；任务/产物默认命名；日志手动刷新/分批/按日/保留期；代理池查看-编辑-保存与导航折叠；自动需重译条件改进。
+> 对应团队目标：翻译节点优先级排序；重译管理仅展示两个版本；术语管理/翻译审校/重译管理隐藏已删除或删除中任务；产物管理；任务/产物默认命名；运行日志手动刷新/分批/按日/保留期；代理池查看-编辑-保存与导航折叠；自动需重译条件改进。
+>
+> 命名说明（2026-12-19）：页面与动作名称已按现行 Web 文案统一（翻译节点、翻译审校、重译管理、产物管理、运行日志、审计日志、代理端点、设为需重译等）。F2、F3 等行为属 v2 历史验收口径，现行状态值与重译管理展示范围以 [34-entry-state-management.md](34-entry-state-management.md) 与现行实现为准。
 
 ## 1. 目标与范围
 
 ### 1.1 目标
 - 提升任务生命周期与产物可管理性：任务删除不再自动导出弹窗，改为仅提示；最终产物独立管理并可下载/删除/配置保留期。
 - 提升可追溯性：日志手动刷新、按日期分批与按日查询，默认保留 30 天可配置。
-- 提升术语/代理体验：节点按优先级排序；代理池默认查看、点击进入编辑、统一保存；增加导航/折叠。
+- 提升术语/代理体验：翻译节点按优先级排序；代理池默认查看、点击进入编辑、统一保存；增加导航/折叠。
 - 降低误标记：改进自动需重译判断条件，避免 York 子串、CJK 长度、候选术语与噪声重复导致的误判。
 
 ### 1.2 范围
-- 后端：SQLite schema、路由、自动重译判定、日志查询、产物清理、保留期配置。
+- 后端：SQLite schema、路由、自动需重译判定、日志查询、产物清理、保留期配置。
 - 前端：`web/src/main.ts` 页面/交互。
 - 文档：本文件及必要交叉引用。
 
@@ -26,19 +28,19 @@
 ## 2. 功能需求
 
 ### F1 · 翻译节点管理按优先级排序
-本条已统一收敛到 [33-node-management.md](33-node-management.md) §3/§6（节点按 `priority DESC, id ASC` 排序、`priority` 可编辑，禁用节点与页面字段口径以 33 号 §6 现行实现为准）。
+本条已统一收敛到 [33-node-management.md](33-node-management.md) §3/§6（翻译节点按 `priority DESC, id ASC` 排序、`priority` 可编辑，禁用的翻译节点与页面字段口径以 33 号 §6 现行实现为准）。
 
-### F2 · 重译词条管理仅展示具有两个版本的词条
+### F2 · 重译管理仅展示具有两个版本的词条（v2 历史口径）
 - 重译管理页 (`#/retranslate`) 只展示 `entry_versions` 计数 >= 2 的 idx；不再展示仅 `retranslate=1` 但无历史版本的词条。
 - API `GET /tasks/:id/retranslate-entries`（或现有等价接口）返回条件：`COUNT(entry_versions) >= 2`。
-- 验收：首次翻译标记需重译但未产生第二版本的词条不出现在管理页；重译完成后产生第二版本的词条出现。
+- 验收：首次翻译设为需重译但未产生第二版本的词条不出现在管理页；重译完成后产生第二版本的词条出现。
 
-### F3 · 术语/检查翻译/重译管理不展示已删除或删除中的任务
+### F3 · 术语管理/翻译审校/重译管理不展示已删除或删除中的任务
 - 任务列表与各管理页过滤 `status NOT IN ('pending_delete')` 且任务记录存在（未被物理删除）。
-- `pending_delete` 任务在术语管理、检查翻译管理、重译词条管理中不可见；任务管理页仍可见并显示状态。
-- 验收：删除中的任务不出现在术语/检查/重译管理的任务选择器与列表中。
+- `pending_delete` 任务在术语管理、翻译审校、重译管理中不可见；任务列表仍可见并显示状态。
+- 验收：删除中的任务不出现在术语管理/翻译审校/重译管理的任务选择器与列表中。
 
-### F4 · 最终产物管理页面
+### F4 · 产物管理页面
 - 新增页面 `#/artifacts`（或 `#/products`），列出所有最终产物。
 - 产物字段：id、taskId、taskName、fileName、sizeBytes、targetLang、createdAt、expiresAt、downloadUrl、deletedAt。
 - 操作：下载（`GET /artifacts/:id/download`）、删除（`DELETE /artifacts/:id`）。
@@ -51,7 +53,7 @@
 - 产物名默认：`{原始文件名}.{语言后缀}`，语言后缀默认 `zh`（如 `report.txt.zh`）。用户可覆盖。
 - 验收：未输入任务名时使用默认；产物默认文件名符合规则。
 
-### F6 · 日志页
+### F6 · 运行日志页
 - 手动刷新按钮；不自动轮询。
 - 按日期自动分批：前端按 `date` 分组展示，支持展开/折叠。
 - 按日查询：`GET /logs?date=YYYY-MM-DD` 或 `/audit?date=...`，只返回该日日志。
@@ -64,7 +66,7 @@
 - 验收：默认不可编辑；编辑后保存才生效；取消恢复原值。
 
 ### F8 · 代理池导航/折叠
-- 代理池页增加左侧/顶部导航：订阅、端点、设置、健康；各区块可折叠；折叠状态本地持久化。
+- 代理池页增加左侧/顶部导航：订阅、代理端点、设置、健康；各区块可折叠；折叠状态本地持久化。
 - 验收：导航切换区块；折叠状态刷新后保留。
 
 ### F9 · 自动需重译判断条件改进
@@ -127,11 +129,11 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 根因分析：
 - **idx0** `Hello world, welcome to DeepSeek Translate.` → 译文 `你好世界，欢迎使用 DeepSeek Translate。`。  
-  固定术语 gate 要求 `DeepSeek -> 深度搜索` 出现在译文，但译文保留 `DeepSeek`，因此 gate 失败并标记重译。这是**术语策略冲突**（fixed 要求替换，但实际保留）导致的误标记。
+  固定术语 gate 要求 `DeepSeek -> 深度搜索` 出现在译文，但译文保留 `DeepSeek`，因此 gate 失败并设为需重译。这是**术语策略冲突**（fixed 要求替换，但实际保留）导致的误标记。
 - **idx3** `Alice lives in New York, Bob lives in London.` → 译文 `爱丽丝住在纽约，鲍勃住在伦敦。`。  
   keep 术语 `York` 要求译文保留 `York`，但 `New York -> 纽约` 不含 `York`，gate 失败。这是 **York 子串误判**：`York` 作为 `New York` 的子词/组成部分被当作独立 keep 术语，导致整句被标记。
 - **idx4/6/7/13/20** 均因 `DeepSeek` fixed 术语未被替换（译文保留 DeepSeek）而标记；其中 idx6 明确要求“keep term DeepSeek untranslated”，与 fixed 术语冲突，属于策略冲突而非翻译质量问题。
-- 候选术语提取产生噪声：`Repeat DeepSeek`、`DeepSeek DeepSeek DeepSeek`、`DeepSeek DeepSeek ...`（10 次）等重复短语，且候选术语被当作自动重译依据时造成噪声。
+- 候选术语提取产生噪声：`Repeat DeepSeek`、`DeepSeek DeepSeek DeepSeek`、`DeepSeek DeepSeek ...`（10 次）等重复短语，且候选术语被当作自动需重译依据时造成噪声。
 
 ### 4.2 改进条件清单
 1. **term gate 仅 fixed/keep 术语 whole-word 匹配**  
@@ -143,9 +145,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 3. **QA gate 长度比例考虑 CJK**  
    - 不再使用原始字符数比例；按“音节/词元”或 CJK 归一化长度计算。  
    - 建议：CJK 字符权重 1，拉丁词按空格分词计数；比例阈值放宽为 `0.15 ~ 8`，或按语言对动态阈值。
-4. **候选术语不自动标记重译**  
+4. **候选术语不自动设为需重译**  
    - `kind='candidate'` 术语不参与 term gate；仅 fixed/keep 参与。  
-   - 候选术语仅用于展示与人工确认，不作为自动重译条件。
+   - 候选术语仅用于展示与人工确认，不作为自动需重译条件。
 5. **避免重复噪声术语**  
    - 候选提取器对重复 token 序列（同一词重复 ≥3）进行折叠或过滤；  
    - 停用词与低信息短语（如 `The API`）提高阈值；  
@@ -165,15 +167,15 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 ## 5. API 变更方案
 
-### 5.1 节点
-节点 API（`GET /nodes` 排序、`POST /nodes/:id` 更新字段）见 [33-node-management.md](33-node-management.md) §6。
+### 5.1 翻译节点
+翻译节点 API（`GET /nodes` 排序、`POST /nodes/:id` 更新字段）见 [33-node-management.md](33-node-management.md) §6。
 
 ### 5.2 任务
 - `POST /tasks`：body 新增 `name?`；未提供时默认 `{fileName}-{serializedTime}`。
 - `DELETE /tasks/:id`：不再触发导出；返回 `{ ok, pendingDelete: true, message }`；标记 `pending_delete` 并设置 `delete_after`（现有逻辑保留）。
-- `GET /tasks`：支持 `?excludePendingDelete=true` 供术语/检查/重译管理页使用。
+- `GET /tasks`：支持 `?excludePendingDelete=true` 供术语管理/翻译审校/重译管理页使用。
 
-### 5.3 重译词条
+### 5.3 重译管理
 - `GET /tasks/:id/retranslate-entries`：仅返回 `entry_versions` 计数 >= 2 的 idx；字段新增 `versionCount`。
 - 支持 `?includePendingDelete=false`（默认 false）。
 
@@ -186,7 +188,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 - `GET /settings/artifacts` / `POST /settings/artifacts`：`{ retentionDays }`。
 - `GET /settings/logs` / `POST /settings/logs`：`{ retentionDays }`。
 
-### 5.5 日志
+### 5.5 运行日志
 - `GET /logs?date=YYYY-MM-DD&limit=&offset=`：按日过滤；无 date 返回最近分批（按日期分组）。
 - `POST /logs/refresh`：手动刷新（前端按钮调用；后端可为空操作或返回最新）。
 - 清理任务：定时/启动时删除超过保留期的审计记录与日志文件。
@@ -199,16 +201,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 ## 6. 前端变更
 
-### 6.1 节点管理页
-节点管理页排序、字段展示与可编辑口径见 [33-node-management.md](33-node-management.md) §6。
+### 6.1 翻译节点页
+翻译节点页的排序、字段展示与可编辑口径见 [33-node-management.md](33-node-management.md) §6。
 
-### 6.2 术语/检查/重译管理
+### 6.2 术语管理/翻译审校/重译管理
 - 任务选择器过滤 `pending_delete` 与已删除任务。
 
 ### 6.3 产物管理页
 - 新增路由与导航项；表格 + 下载/删除；保留期设置。
 
-### 6.4 日志页
+### 6.4 运行日志页
 - 手动刷新按钮；日期选择器；按日期分组折叠；保留期设置。
 
 ### 6.5 代理池页
@@ -239,15 +241,15 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 | # | 验收 |
 |---|---|
-| 1 | 节点列表按 priority 降序 |
+| 1 | 翻译节点列表按 priority 降序 |
 | 2 | 重译管理仅显示 >=2 版本词条 |
-| 3 | 术语/检查/重译管理不显示 pending_delete 任务 |
+| 3 | 术语管理/翻译审校/重译管理不显示 pending_delete 任务 |
 | 4 | 产物页可下载/删除；任务删除无自动导出弹窗 |
 | 5 | 产物保留期默认 7 天可配置 |
 | 6 | 任务名默认文件名+序列化时间；产物名默认原名+zh |
-| 7 | 日志手动刷新、按日查询、默认保留 30 天可配置 |
+| 7 | 运行日志手动刷新、按日查询、默认保留 30 天可配置 |
 | 8 | 代理池默认查看、编辑保存、导航折叠 |
-| 9 | 自动重译误标记显著减少；idx0/idx3 根因 documented |
+| 9 | 自动需重译误标记显著减少；idx0/idx3 根因 documented |
 | 10 | API/数据结构文档完整 |
 
 ---
@@ -255,7 +257,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 ## 10. 实现优先级建议
 
 1. Schema + API（artifacts/settings/logs）  
-2. 自动重译条件改进（term-service/qa-gate/candidate-extractor）  
-3. 前端页面（产物、日志、代理池、节点排序）  
+2. 自动需重译条件改进（term-service/qa-gate/candidate-extractor）  
+3. 前端页面（产物管理、运行日志、代理池、翻译节点排序）  
 4. 清理任务与保留期  
 5. 文档与测试

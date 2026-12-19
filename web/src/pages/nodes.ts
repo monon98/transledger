@@ -43,12 +43,12 @@ export async function loadNodes(ctx: AppContext) {
       }) as { ok?: boolean; message?: string } | null;
       if (!r || r.ok === false) throw new Error(r?.message || '服务端未确认更新');
       saved.value = raw;
-      showToast('节点已更新', 'ok');
+      showToast('翻译节点已更新', 'ok');
     } catch (e) {
       // 失败时回滚控件显示，避免界面与服务端状态不一致
       if (field === 'enabled') input.checked = Boolean(saved.value);
       else input.value = String(saved.value);
-      showToast('节点更新失败：' + (e instanceof Error ? e.message : '网络错误'), 'error');
+      showToast('翻译节点更新失败：' + (e instanceof Error ? e.message : '网络错误'), 'error');
     } finally {
       input.disabled = false;
     }

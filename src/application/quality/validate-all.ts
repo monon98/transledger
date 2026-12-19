@@ -84,7 +84,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
     const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
     const allowedResidueWords = allowedResidueWordsFromTerms(terms);
-    // 增量校验签名：via source+target+术语集摘要+规则版本；签名一致的已译行跳过全部门禁（口径 checked/passed 不变）。
+    // 增量校验签名：via source+target+术语集摘要+规则版本；签名一致的翻译完成行跳过全部门禁（口径 checked/passed 不变）。
     // 规则/门禁逻辑变更时必须递增 RULES_VERSION，否则存量行会被旧签名误跳过。
     const RULES_VERSION = 'rv5';
     const termsDigest = createHash('sha256').update(terms.map((x) => `${x.term.length}:${x.term}${x.kind}${x.translation.length}:${x.translation}`).sort().join('|')).digest('hex').slice(0, 16);
@@ -164,11 +164,11 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
         const state = String(row.state ?? '');
         const source = String(row.source ?? '');
         const target = String(row.target ?? '');
-        // 手动调整到最终状态的词条不参与复核（手动录入译文 origin=manual / 手动保留原文 manual_keep）；
+        // 人工调整到最终状态的词条不参与审校（人工录入译文 origin=manual / 人工保留原文 manual_keep）；
         // 非终态的 needs_retranslate 即使渠道为 manual 也不豁免，仍走下方各释放/复检段
         if ((state === 'translated' || state === 'no_translation' || state === 'kept_original') && (String(row.origin ?? '') === 'manual' || String(row.state_reason ?? '') === 'manual_keep')) { skipped++; continue; }
-        // 复核释放一：自动判定的 kept_original 源文不再命中当前 keep 术语 → 置需重译（reason=revalidate），
-        // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可手动置重译）
+        // 审校释放一：自动判定的 kept_original 源文不再命中当前 keep 术语 → 设为需重译（reason=revalidate），
+        // 纠正历史误保留与「基于已有任务导入」继承来的错误终态；手动 manual_keep 不自动释放（用户显式决定，可人工设为需重译）
         if (state === 'kept_original') {
           if (String(row.state_reason ?? '') === 'manual_keep' || keepTerms.some((t) => containsKeepTerm(source, t))) { skipped++; continue; }
           // R1 跳过形态现命中（命令序列等规则新增后存量）→ 转无需翻译，与 translated 来态同口径
@@ -183,7 +183,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           else skipped++;
           continue;
         }
-        // 复核释放二：no_translation 按当前跳过规则重判，不再命中 → 转待译并入队；仍命中则保持跳过
+        // 审校释放二：no_translation 按当前跳过规则重判，不再命中 → 转未翻译并入队；仍命中则保持跳过
         if (state === 'no_translation') {
           if (!source.trim() || classifyCached(source).skipReason !== null) { skipped++; continue; }
           try {
@@ -193,7 +193,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           } catch { skipped++; }
           continue;
         }
-        // 复核释放四：manual 标记的 needs_retranslate 若源文现命中跳过规则（notetag/控制码/调用代码等新规则）→ 转 no_translation 结算并删队列行
+        // 审校释放四：manual 标记的 needs_retranslate 若源文现命中跳过规则（notetag/控制码/调用代码等新规则）→ 转 no_translation 结算并删队列行
         if (state === 'needs_retranslate' && String(row.state_reason ?? '') === 'manual') {
           const clsM = source.trim() ? classifyCached(source) : { skipReason: null };
           if (clsM.skipReason) {
@@ -201,7 +201,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           } else skipped++;
           continue;
         }
-        // 复核释放五：untranslated 若源文现命中跳过规则（导入时规则不存在或旧代码导入的存量）→ 转 no_translation 结算并删队列行
+        // 审校释放五：untranslated 若源文现命中跳过规则（导入时规则不存在或旧代码导入的存量）→ 转 no_translation 结算并删队列行
         if (state === 'untranslated') {
           if (!source.trim()) { skipped++; continue; }
           checked++;
@@ -211,8 +211,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           }
           continue;
         }
-        // 复核释放六：needs_retranslate（非 manual）复检当前译文——先跑 R1/R2 分流，再跑术语/QA 门禁：
-        // 通过则恢复已译并删队列行，不通过保持需重译并刷新原因与失败检查项；译文为空降为 untranslated
+        // 审校释放六：needs_retranslate（非 manual）复检当前译文——先跑 R1/R2 分流，再跑术语/QA 门禁：
+        // 通过则恢复为翻译完成并删队列行，不通过保持需重译并刷新原因与失败检查项；译文为空降为 untranslated
         if (state === 'needs_retranslate') {
           if (!target.trim()) {
             if (resetLedgerToUntranslated(db, taskId, idx) > 0) resetUntranslated++;
@@ -234,8 +234,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           }
           continue;
         }
-        // retranslated 待选择：有候选版本时保留供人工选版，不做静态复核；
-        // 无候选（占位符严格校验失败不入册等）无法“选择”，按待重译结算：命中 R1 转无需翻译，否则置需重译并入队。
+        // retranslated 待选择：有候选版本时保留供人工选版，不做静态审校；
+        // 无候选（占位符严格校验失败不入册等）无法“选择”，按需重译结算：命中 R1 转无需翻译，否则设为需重译并入队。
         // 这样历史遗留的无候选待选择在下一次全量校验中可恢复，不再永久卡死。
         if (state === 'retranslated') {
           if (hasEntryVersions(db, taskId, idx)) { skipped++; continue; }
@@ -257,7 +257,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           if (marked > 0) releasedZeroCandidate++; else skipped++;
           continue;
         }
-        // 其他非 translated 状态不参与有译文复核
+        // 其他非 translated 状态不参与有译文审校
         if (state !== 'translated') { skipped++; continue; }
         if (!source.trim()) { skipped++; continue; }
         checked++;

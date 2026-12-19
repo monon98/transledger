@@ -162,7 +162,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       // 过滤空/空白词条，避免空词条进入翻译流程（移入后台，不占响应路径）
       const entries = rawEntries.filter((e): e is RawEntry & { source: string } => typeof e?.source === 'string' && e.source.trim().length > 0);
       total = entries.length;
-      // 归一化工作列表 + 一次性算好 hash（旧代码在增量/已译/待译三处重复算 hash）
+      // 归一化工作列表 + 一次性算好 hash（旧代码在增量/翻译完成/未翻译三处重复算 hash）
       const work: Array<{ idx: number; source: string; sourceHash: string; target?: string; kind?: string }> = [];
       for (let i = 0; i < entries.length; i += IMPORT_BATCH) {
         throwIfImportAborted(id);
@@ -260,7 +260,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           } catch (e) { logSwallowed('task-import-service.ts', e); }
         }
       }
-      // 相同格式才继承：json-array/json-map 互认；其余须精确同 kind。不同格式统一不保留继承译文（走待译）。
+      // 相同格式才继承：json-array/json-map 互认；其余须精确同 kind。不同格式统一不保留继承译文（走未翻译）。
       // 基任务格式未知（存量任务无 manifest 也无 rvpacker sidecar）时通配放行：增量匹配已按
       // source_hash 精确命中，哈希相等即同一原文；旧行为「未知默认仅 json」会让 txt 基任务复用全灭。
       const kindsMatch = (k?: string): boolean => baseKinds.size === 0 || (!!k && (baseKinds.has(k) || (k.startsWith('json-') && (baseKinds.has('json-array') || baseKinds.has('json-map')))));
@@ -281,7 +281,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           const reusedIdx = new Set(reusedRows.map((r) => r.idx));
           pendingWork = work.filter((e) => !reusedIdx.has(e.idx));
         } catch (e) {
-          // 增量匹配失败不再静默：记日志，全部词条按待译处理（旧行为是静默跳过复用）
+          // 增量匹配失败不再静默：记日志，全部词条按未翻译处理（旧行为是静默跳过复用）
           log.warn({ taskId: id, error: errMsg(e) }, 'incremental matching failed, importing all entries as pending');
         }
       }
@@ -350,7 +350,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
         }
         await yieldToLoop();
       }
-      // 复用分流落待译的条目：旧行 failed/untranslated 若保留旧 target，先存版本行再清（设计§3）
+      // 复用分流落未翻译的条目：旧行 failed/untranslated 若保留旧 target，先存版本行再清（设计§3）
       if (baseTaskId && reuseOldByHash.size && pendingEntries.length) {
         try {
           const orphanStmt = importDb.prepare('INSERT OR IGNORE INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)');

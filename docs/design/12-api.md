@@ -25,10 +25,10 @@
 - `POST /tasks/:id/versions/:idx/clear-selection`：清除版本选择
 - `GET /tasks/:id/retranslate-entries`：仅返回 `entry_versions` 计数 >= 2 的 idx（字段含 `versionCount`、`backupTarget`）；支持 `?includePendingDelete=false`（默认 false）
 
-## 节点
-- `GET /nodes`：节点列表（按 `priority DESC, id ASC` 排序）
+## 翻译节点
+- `GET /nodes`：翻译节点列表（按 `priority DESC, id ASC` 排序）
 - `POST /nodes/:id/enabled` {enabled}：启停
-- `POST /nodes/:id`：更新节点配置（含 priority）
+- `POST /nodes/:id`：更新翻译节点配置（含 priority）
 
 > 无 `/nodes/:id/health-check`、`/nodes/:id/stats` 端点；健康/熔断由调度器冷却期维护。
 
@@ -37,8 +37,8 @@
 - `POST /glossary/:term`：更新术语
 - `DELETE /glossary/:term`：删除术语（无 body 或可选 JSON body；`taskId`/`retranslateAffected` 支持 query 与 body）
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）；默认跳过人工台账条目，body/query `includeManual=true` 才强制纳入，返回 `{ok, affected, skippedManual}` 并写审计 `glossary.translate`
-- `POST /glossary/:term/translate-single`：单术语翻译（未指定节点时按节点优先级取前 3 个已启用节点共识，返回带票候选及 `attempted/errors/sampled/unanimous` 供前端区分一致共识与部分节点失败；指定节点时只写 fixed，单节点失败默认最多尝试 5 次且仍只调用该节点；显式指定节点落库写 `target_source=manual/target_node_id/reviewed_at`；同作用域+术语在途并发返回 `{ok:false,busy:true}`）
-- `POST /glossary/translate-all`：异步一键翻译当前作用域 fixed 术语（多节点共识，只写 fixed；默认跳过 `target_source=manual` 人工译文，请求 `overwriteManual:true` 才覆盖；响应、任务进度与结果含 `skippedManual`（人工术语 + 联动重置时跳过的人工台账），返回 `jobId/total/job`，同作用域运行中复用）
+- `POST /glossary/:term/translate-single`：单术语翻译（未指定翻译节点时按翻译节点优先级取前 3 个已启用翻译节点共识，返回带票候选及 `attempted/errors/sampled/unanimous` 供前端区分一致共识与部分翻译节点失败；指定翻译节点时只写 fixed，单翻译节点失败默认最多尝试 5 次且仍只调用该翻译节点；显式指定翻译节点落库写 `target_source=manual/target_node_id/reviewed_at`；同作用域+术语在途并发返回 `{ok:false,busy:true}`）
+- `POST /glossary/translate-all`：异步一键翻译当前作用域 fixed 术语（多翻译节点共识，只写 fixed；默认跳过 `target_source=manual` 人工译文，请求 `overwriteManual:true` 才覆盖；响应、任务进度与结果含 `skippedManual`（人工术语 + 联动重置时跳过的人工台账），返回 `jobId/total/job`，同作用域运行中复用）
 - `POST /glossary/translate-pending`：异步批量补译空 fixed 术语（同作用域运行中复用任务；任务进度/结果含联动重置时跳过的人工台账计数 `skippedManual`）
 - `GET /glossary/translate-jobs/:jobId`：查询一键翻译 / 批量补译任务进度与结果（含 `skippedManual`）
 - `POST /glossary/translate-jobs/:jobId/cancel`：取消运行中的一键翻译 / 补译任务
@@ -81,10 +81,10 @@
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询
-- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则手动保留原文（写 `origin=manual`、`state_reason=manual_keep`；旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）；传 `{retranslate:true, includeNoTranslation:true}` 可显式强制把 `no_translation` 条目改为 `needs_retranslate` 并入队（默认 `no_translation` 幂等跳过，返回 `changed:0` 且不产生备份/审计；`keepOriginal` 仍跳过 `no_translation`）
-- `POST /ledger/:taskId/:idx/restore-backup`：找回手动保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`；恢复译文 `origin=manual`，`node_id` 采用备份记录的真实节点）
-- `POST /ledger/batch-keep-original`：批量手动保留原文（逐条备份旧译文、清候选版本、写审计 `ledger.keep-original`）
-- `POST /ledger/batch-retranslate`：批量标记需重译（body `{entries:[{taskId/task_id, idx}], includeManual?}`）；默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`），仅显式 `includeManual:true` 时强制处理，返回 `{ok, affected, skippedManual, includeManual}`
+- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则人工保留原文（写 `origin=manual`、`state_reason=manual_keep`；旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）；传 `{retranslate:true, includeNoTranslation:true}` 可显式强制把 `no_translation` 条目改为 `needs_retranslate` 并入队（默认 `no_translation` 幂等跳过，返回 `changed:0` 且不产生备份/审计；`keepOriginal` 仍跳过 `no_translation`）
+- `POST /ledger/:taskId/:idx/restore-backup`：找回人工保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`；恢复译文 `origin=manual`，`node_id` 采用备份记录的真实翻译节点）
+- `POST /ledger/batch-keep-original`：批量人工保留原文（逐条备份旧译文、清候选版本、写审计 `ledger.keep-original`）
+- `POST /ledger/batch-retranslate`：批量设为需重译（body `{entries:[{taskId/task_id, idx}], includeManual?}`）；默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`），仅显式 `includeManual:true` 时强制处理，返回 `{ok, affected, skippedManual, includeManual}`
 - `GET /audit`：审计日志（最近 100 条）
 - `GET /audit/export`：导出
 - `GET /logs`：日志

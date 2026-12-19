@@ -31,7 +31,7 @@ describe('glossary deletion and pagination (async task import)', () => {
     const entries = [0, 1].map((i) => ({ idx: i, source: `FixedTerm entry ${i}` }));
     await callPost({ id, entries, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
-    // 设计§3：未译(untranslated)条目置重译不变；先置为已译，删除术语才应标记 needs_retranslate
+    // 设计§3：未译(untranslated)条目设为需重译不变；先置为翻译完成，删除术语才应标记 needs_retranslate
     db.prepare("UPDATE ledger SET state='translated', target='译文' || idx WHERE task_id=?").run(id);
     db.prepare("INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key) VALUES ('FixedTerm','fixed','固定译','',0,1,?,'fixedterm')").run(Date.now());
     const delHandler = handlers.get('DELETE /glossary/:term');
@@ -59,7 +59,7 @@ describe('glossary deletion and pagination (async task import)', () => {
     const delHandler = handlers.get('DELETE /glossary/:term');
     const res = await delHandler({ params: { term: 'ZephyrKeepDel' }, query: {}, body: {} }, fakeReply());
     expect(res.ok).toBe(true);
-    // 两态联动：删除任意术语都重置命中已结算词条（含已译 idx3），仅 manual_keep 豁免
+    // 两态联动：删除任意术语都重置命中已结算词条（含翻译完成 idx3），仅 manual_keep 豁免
     expect(res.resetKept).toBe(3);
     expect(res.reset).toBe(3);
     const rows = db.prepare("SELECT idx,state,state_reason,target FROM ledger WHERE task_id=? ORDER BY idx").all(id);
@@ -78,21 +78,21 @@ describe('glossary deletion and pagination (async task import)', () => {
     const entries = [0, 1, 2, 3].map((i) => ({ idx: i, source: `LinkTerm entry ${i}` }));
     await callPost({ id, entries, skipTermAnalysis: true });
     await ctx.whenImportSettled(id);
-    // 全部置已译（target 保留译文）；idx3 为手动条目应豁免
+    // 全部设为翻译完成（target 保留译文）；idx3 为人工条目应豁免
     db.prepare("UPDATE ledger SET state='translated', target='译文' || idx WHERE task_id=? AND idx IN (0,1,2)").run(id);
     db.prepare("UPDATE ledger SET state='translated', origin='manual', target='手工译文' WHERE task_id=? AND idx=3").run(id);
     const postTerm = handlers.get('POST /glossary/:term');
     const delHandler = handlers.get('DELETE /glossary/:term');
     const states = () => db.prepare("SELECT idx,state,state_reason FROM ledger WHERE task_id=? ORDER BY idx").all(id);
 
-    // 新增 fixed 术语 → 命中已译条目重置（手动豁免）
+    // 新增 fixed 术语 → 命中翻译完成条目重置（人工豁免）
     const add = await postTerm({ params: { term: 'LinkTerm' }, body: { kind: 'fixed', target: '链接词', taskId: id } }, fakeReply());
     expect(add.ok).toBe(true);
     expect(add.reset).toBe(3);
     expect(states().map((r: any) => r.state)).toEqual(['needs_retranslate', 'needs_retranslate', 'needs_retranslate', 'translated']);
     expect(states()[0]).toMatchObject({ state_reason: 'glossary' });
 
-    // 完全未变再保存 → 不重置（重置回已译后校验）
+    // 完全未变再保存 → 不重置（重置回翻译完成后校验）
     db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx IN (0,1,2)").run(id);
     db.prepare("DELETE FROM queue WHERE task_id=?").run(id);
     const same = await postTerm({ params: { term: 'LinkTerm' }, body: { kind: 'fixed', target: '链接词', taskId: id } }, fakeReply());
@@ -104,7 +104,7 @@ describe('glossary deletion and pagination (async task import)', () => {
     expect(changed.reset).toBe(3);
     expect(states().map((r: any) => r.state)).toEqual(['needs_retranslate', 'needs_retranslate', 'needs_retranslate', 'translated']);
 
-    // 切回 keep → 重置（此时条目已是 needs_retranslate，先恢复已译再切换）
+    // 切回 keep → 重置（此时条目已是 needs_retranslate，先恢复为翻译完成再切换）
     db.prepare("UPDATE ledger SET state='translated', state_reason=NULL WHERE task_id=? AND idx IN (0,1,2)").run(id);
     const switched = await postTerm({ params: { term: 'LinkTerm' }, body: { kind: 'keep', taskId: id } }, fakeReply());
     expect(switched.reset).toBe(3);
@@ -170,7 +170,7 @@ describe('glossary deletion and pagination (async task import)', () => {
     expect(res.deleted).toBe(2);
     const remaining = db.prepare('SELECT term FROM glossary WHERE task_id=? ORDER BY term').all(id).map((r: any) => r.term);
     expect(remaining).toEqual(['HighFifty', 'ManualLow']);
-    // 手动加入术语：POST /glossary/:term 对不存在的术语即新建并可指定类型
+    // 人工加入术语：POST /glossary/:term 对不存在的术语即新建并可指定类型
     const postTerm = handlers.get('POST /glossary/:term');
     const addRes = await postTerm({ params: { term: 'Julia' }, body: { kind: 'keep', target: null, taskId: id } });
     expect(addRes.ok).toBe(true);
@@ -183,7 +183,7 @@ describe('glossary deletion and pagination (async task import)', () => {
     const app = await buildServer(join(dir, 'route.db'));
     try {
       const token = await loginToken(app);
-      // 经真实路由手动加入一个全局术语（两态模型下默认 keep）
+      // 经真实路由人工加入一个全局术语（两态模型下默认 keep）
       const add = await app.inject({ headers: authHeaders(token), method: 'POST', url: '/glossary/LowRoute', payload: { kind: 'candidate' } });
       expect(add.statusCode).toBe(200);
       expect(JSON.parse(add.payload).ok).toBe(true);

@@ -1,5 +1,5 @@
 /**
- * 守护进程路由（词条管理域）：ledger 批量重译、单条重译/手动翻译、候选译文与应用译文。
+ * 守护进程路由（词条管理域）：ledger 批量重译、单条重译/人工翻译、候选译文与应用译文。
  * 由 routes.ts 的 registerRoutes 调用，行为与原内嵌实现保持一致。
  */
 
@@ -28,7 +28,7 @@ export interface LedgerRouteDeps {
 }
 
 /**
- * 手动保留原文统一口径：先备份旧译文（单条快照，独立于 entry_versions），
+ * 人工保留原文统一口径：先备份旧译文（单条快照，独立于 entry_versions），
  * 再落 kept_original/manual_keep、删队列与全部候选版本、写审计。
  * no_translation 幂等跳过（保持原状态，不产生备份）。
  */
@@ -72,7 +72,7 @@ function keepOriginalWithBackup(
   return { backupSaved, priorTarget, skipped: false };
 }
 
-/** 备份/审计记录实际产出节点：优先 node_id，其次非 manual 的旧 origin，最后 manual。 */
+/** 备份/审计记录实际产出翻译节点：优先 node_id，其次非 manual 的旧 origin，最后 manual。 */
 function priorNodeId(row: { node_id?: unknown; origin?: unknown } | null | undefined): string {
   const fromNode = row?.node_id != null ? String(row.node_id).trim() : '';
   if (fromNode) return fromNode;
@@ -80,7 +80,7 @@ function priorNodeId(row: { node_id?: unknown; origin?: unknown } | null | undef
   return fromOrigin && fromOrigin !== 'manual' ? fromOrigin : 'manual';
 }
 
-/** 手动采纳前备份旧译文（不备份源文回退值/相同译文；记录实际节点）。 */
+/** 人工采纳前备份旧译文（不备份源文回退值/相同译文；记录实际翻译节点）。 */
 function backupManualChange(
   db: Storage['db'],
   taskId: string,
@@ -280,7 +280,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
   });
 
   app.post('/ledger/:taskId/:idx/restore-backup', { schema: { params: { type: 'object', required: ['taskId', 'idx'], properties: { taskId: { type: 'string' }, idx: { type: 'string' } } } } }, async (req) => {
-    // 找回旧译文：消耗单条备份，恢复为手动采纳译文（origin=manual），清队列与候选版本并写审计
+    // 找回旧译文：消耗单条备份，恢复为人工采纳译文（origin=manual），清队列与候选版本并写审计
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const n = Number(idx);
     try {
@@ -350,7 +350,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
       let backupSaved = false;
 
       if (isOriginal) {
-        // 手动把译文改为源文等同手动保留原文：先备份旧译文，再落 kept_original
+        // 人工把译文改为源文等同人工保留原文：先备份旧译文，再落 kept_original
         const priorRow = getLedgerState(storage.db, taskId, Number(idx));
         const priorTarget = prevTarget != null ? String(prevTarget) : '';
         if (priorTarget && priorTarget !== source) {
@@ -362,7 +362,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         // 统一口径：采纳即清除全部版本记录（保留原文译文=源文已落 ledger）
         try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       } else {
-        // 手动应用/选用即采纳（方案A 收敛）：一律落 translated，不再因前置需重译/待选择或有历史版本落 retranslated（待选择语义仅归自动重译门禁失败路径）
+        // 人工应用/选用即采纳（方案A 收敛）：一律落 translated，不再因前设为需重译/待选择或有历史版本落 retranslated（待选择语义仅归自动重译门禁失败路径）
         const priorRow = getLedgerState(storage.db, taskId, Number(idx));
         backupSaved = backupManualChange(storage.db, taskId, Number(idx), priorRow, source, text);
         applyLedgerTranslation(storage.db, taskId, Number(idx), text, 'manual', 'translated', null, nodeId ?? 'manual');
@@ -370,7 +370,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         // 统一口径：采纳即清除全部版本记录（本次译文已落 ledger，版本行只为待选择候选存在）
         try { deleteEntryVersionsByIdx(storage.db, taskId, Number(idx)); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       }
-      // 手动应用审计：记录来源与新旧译文摘要，供审计页追溯手动词条
+      // 人工应用审计：记录来源与新旧译文摘要，供审计页追溯人工词条
       try { insertAudit(storage.db, { id: randomUUID(), taskId, actor: 'user', action: 'ledger.apply-translation', target: `${taskId}#${idx}`, result: 'ok', ts: Date.now(), meta: JSON.stringify({ state: isOriginal ? 'kept_original' : 'translated', nodeId: nodeId ?? 'manual', prevTarget: prevTarget != null ? String(prevTarget).slice(0, 120) : null, newTarget: text.slice(0, 120), ...(isOriginal || backupSaved ? { backup: backupSaved } : {}) }) }); } catch (e) { logSwallowed('ledger-routes.ts', e); }
       return { ok: true };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }

@@ -1,15 +1,16 @@
 import { api } from '../api';
+import { statusZh } from '../utils';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 const INACTIVE_TASK_STATUSES = ['pending_delete', 'deleted', 'cancelled'];
 
 const RETRANSLATE_REASON_ZH: Record<string, string> = {
-  manual: '手动标记',
+  manual: '人工设为需重译',
   qa: '校验未过',
   term: '术语不符',
   'term+qa': '术语+校验',
   glossary: '术语变更',
-  revalidate: '复核释放',
+  revalidate: '审校释放',
   gate: '门禁未过',
   structure: '结构校验未过',
 };
@@ -48,7 +49,7 @@ async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknow
     if (INACTIVE_TASK_STATUSES.includes(t.status as string)) continue;
     const opt = document.createElement('option');
     opt.value = String(t.id);
-    opt.textContent = String(t.id) + ' (' + String(t.status) + ')';
+    opt.textContent = '任务 ' + String(t.id) + '（' + statusZh(t.status) + '）';
     select.appendChild(opt);
     activeCount++;
   }

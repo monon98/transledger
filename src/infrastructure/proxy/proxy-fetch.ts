@@ -1,6 +1,6 @@
 /**
- * 基础设施层：代理感知的 fetch 包装，按数据库配置自动走代理。
- * 支持多个代理节点并行，但每个 IP 同一时间只处理一条请求（串行）。
+ * 基础设施层：代理端点路由的 fetch 包装，按数据库配置自动选择代理端点。
+ * 支持多个代理端点并行，但每个 IP 同一时间只处理一条请求（串行）。
  */
 
 import { existsSync, statSync } from 'node:fs';
@@ -20,7 +20,7 @@ interface ProxyRequestInit extends RequestInit {
   agent?: import('http').Agent | import('https').Agent;
 }
 
-// 按代理 URL 复用 Agent（避免每请求新建连接池）；代理数有限，超 64 时整表清理防泄漏
+// 按代理端点 URL 复用 Agent（避免每请求新建连接池）；代理端点数有限，超 64 时整表清理防泄漏
 const agentCache = new Map<string, import('http').Agent | import('https').Agent>();
 function getProxyAgent(protocol: string, proxyUrl: string): import('http').Agent | import('https').Agent {
   let a = agentCache.get(proxyUrl);
@@ -101,7 +101,7 @@ function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxP
 
 // 每个 IP 的占用状态
 const busy = new Set<string>();
-// 自动代理请求的轮转游标：每次选取后递增，重试/连续请求优先换下一个空闲健康端点。
+// 自动走代理端点请求的轮转游标：每次选取后递增，重试/连续请求优先换下一个空闲健康端点。
 let rrCursor = 0;
 
 /**
@@ -139,7 +139,7 @@ async function acquireProxy(cfg: { endpoints: ProxyEndpoint[]; maxParallel: numb
   while (Date.now() - start < timeout) {
     const ep = pickAvailable(cfg.endpoints, cfg.maxParallel);
     if (ep) { busy.add(ep.id); return ep; }
-    // 无可用且无健康节点 → 直接返回 undefined
+    // 无可用且无健康代理端点 → 直接返回 undefined
     if (cfg.endpoints.filter(e => e.healthy).length === 0) return undefined;
     await new Promise(r => setTimeout(r, 50));
   }
@@ -171,7 +171,7 @@ function urlHost(input: string | URL | Request): string {
   try { const u = typeof input === 'string' ? input : (input instanceof URL ? input.href : String((input as Request).url ?? '')); return new URL(u).host; } catch { return ''; }
 }
 
-/** 代理感知 fetch：启用时自动选取健康端点并走代理；每个 IP 串行，多 IP 并行。 */
+/** 代理端点路由 fetch：启用时自动选取健康代理端点并走该代理端点；每个 IP 串行，多 IP 并行。 */
 function buildProxyUrl(x: { protocol: string; host: string; port: number; username?: string | undefined; password?: string | undefined }): string {
   const auth = x.username ? `${encodeURIComponent(x.username)}${x.password ? ':' + encodeURIComponent(x.password) : ''}@` : '';
   return `${x.protocol}://${auth}${x.host}:${x.port}`;
@@ -196,7 +196,7 @@ export async function proxyFetch(input: string | URL | Request, init?: RequestIn
   }
   const ep = await acquireProxy({ endpoints, maxParallel: cfg.maxParallel });
   if (!ep) {
-    // 无可用代理，直连
+    // 无可用代理端点，直连
     return fetch(input as string, init);
   }
   const proxyUrl = buildProxyUrl(ep);

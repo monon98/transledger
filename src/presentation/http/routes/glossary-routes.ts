@@ -39,11 +39,11 @@ export interface GlossaryRouteDeps {
   broadcast: (msg: unknown) => void;
   runInTransaction: <T>(fn: () => T) => T;
   yieldToLoop: () => Promise<void>;
-  /** 测试可注入的节点适配器集合；缺省按基础设施工厂构建。 */
+  /** 测试可注入的翻译节点适配器集合；缺省按基础设施工厂构建。 */
   buildAdapters?: () => Map<string, TranslationNode>;
-  /** 单节点术语翻译超时（毫秒），默认 15000；测试可注入短超时。 */
+  /** 单个翻译节点术语翻译超时（毫秒），默认 15000；测试可注入短超时。 */
   termTranslateTimeoutMs?: number;
-  /** 单节点术语翻译最大尝试次数（含首次），默认 5，上限 5，仅对失败/超时重试。 */
+  /** 单个翻译节点术语翻译最大尝试次数（含首次），默认 5，上限 5，仅对失败/超时重试。 */
   termTranslateMaxAttempts?: number;
 }
 
@@ -72,7 +72,7 @@ type TranslateJobSnapshot = {
   failures: Array<{ term: string; scope: string; error: string }>;
 };
 
-/** 术语翻译一致性优选时同时采样的节点数上限。 */
+/** 术语翻译一致性优选时同时采样的翻译节点数上限。 */
 const TERM_CONSENSUS_SAMPLE = 3;
 const RESETTABLE_LEDGER_STATES = new Set(['translated', 'retranslated', 'kept_original', 'failed']);
 
@@ -102,7 +102,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   /**
    * 术语变更联动重置：源文命中该术语的已结算词条（translated/retranslated/kept_original/
    * failed，由 markLedgerRetranslate 状态门禁把关）置 needs_retranslate(reason=glossary)
-   * 并入队，译文保留在台账 target。手动条目（origin=manual / manual_keep）豁免；
+   * 并入队，译文保留在台账 target。人工条目（origin=manual / manual_keep）豁免；
    * 全局范围时仍保有同名任务级术语行的任务跳过（由任务级术语管辖）。
    * matchKinds：命中判定口径——keep 词边界、fixed 子串；类型切换时两口径都跑。
    */
@@ -121,7 +121,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         // keep/fixed 与来源预筛统一走大小写敏感匹配器（ASCII 词边界，防 Roberts/Tiffany 之类子串误伤）
         const hit = matchKinds.some((k) => (k === 'keep' || k === 'fixed') && containsTerm(src, term));
         if (!hit) continue;
-        // 已符合过滤：现行译文已包含新 fixed 译文（或已含 keep 词）则无需重置重译
+        // 已符合过滤：现行译文已包含新 fixed 译文（或已含 keep 词）则无需重设为需重译
         if (opts?.newKind === 'fixed' && opts.newTarget && containsTerm(String(r.target ?? ''), opts.newTarget)) continue;
         if (opts?.newKind === 'keep' && containsTerm(String(r.target ?? ''), term)) continue;
         if (!taskScope && opts?.skipTasksWithTaskLevel !== false && getGlossaryKindTarget(storage.db, term, tid)) continue;
@@ -140,8 +140,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   };
 
   /**
-   * 解析可用节点顺序：优先 enabled 且未熔断/冷却的节点；全部处于冷却时不拿 OPEN 节点硬试，
-   * 返回空让上层快速失败；数据库无匹配行时回退适配器全集顺序（测试/自定义节点）。
+   * 解析可用翻译节点顺序：优先 enabled 且未熔断/冷却的翻译节点；全部处于冷却时不拿 OPEN 翻译节点硬试，
+   * 返回空让上层快速失败；数据库无匹配行时回退适配器全集顺序（测试/自定义翻译节点）。
    */
   const resolveEnabledNodeIds = (adapterMap: Map<string, TranslationNode>): string[] => {
     let matched: Array<{ id: unknown; enabled?: unknown; circuit?: unknown; cooldown_until?: unknown }> = [];
@@ -165,7 +165,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   const isNonRetryableTermError = (message: string): boolean => /\b(?:400|401|403|404|405|422)\b|bad request|invalid (?:input|request|param|argument|api)|unsupported|not supported|unauthorized|forbidden|not found|api[-_ ]?key|credential|authentication|鉴权|密钥|不支持/i.test(message);
 
   /**
-   * 单节点术语翻译：统一加超时与有限重试，避免某个慢节点无限挂起整个补译任务。
+   * 单个翻译节点术语翻译：统一加超时与有限重试，避免某个慢翻译节点无限挂起整个补译任务。
    * 仅对抛错、超时或适配器返回 !ok 重试；返回空译文交给上层做有效性校验。
    */
   const translateOnNode = async (adapter: TranslationNode, term: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> => {
@@ -191,8 +191,8 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   };
 
   /**
-   * 多节点并行翻译并按票数优选：最多采样 3 个已启用节点，全部返回后按译文完全一致投票，
-   * 最高票获胜；平票按节点顺序取最先出现者。仅保留通过 validTermTranslation 的结果。
+   * 多个翻译节点并行翻译并按票数优选：最多采样 3 个已启用翻译节点，全部返回后按译文完全一致投票，
+   * 最高票获胜；平票按翻译节点顺序取最先出现者。仅保留通过 validTermTranslation 的结果。
    */
   const translateTermConsensus = async (term: string, adapterMap?: Map<string, TranslationNode>, nodeIds?: string[]): Promise<
     | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[]; attempted: string[]; errors: string[] }
@@ -220,7 +220,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     return { ok: true, ...consensus, attempted: ids, errors };
   };
 
-  /** 服务端术语自动补译：并行采样最多 3 个已启用节点并取最高票译文。 */
+  /** 服务端术语自动补译：并行采样最多 3 个已启用翻译节点并取最高票译文。 */
   const autoTranslateTerm = async (term: string): Promise<
     | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[] }
     | { ok: false; error: string }
@@ -244,7 +244,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     return { ok: true, deleted, maxCount };
   });
 
-  // 手动添加术语前的频次预览：返回当前作用域源文子串命中数与低频标记（<5）
+  // 人工添加术语前的频次预览：返回当前作用域源文子串命中数与低频标记（<5）
   app.get('/glossary/:term/frequency', { schema: { params: { type: 'object', required: ['term'], properties: { term: { type: 'string' } } }, querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string } }>) => {
     const { term } = req.params;
     const taskId = String(req.query?.taskId ?? req.query?.task_id ?? '');
@@ -299,12 +299,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const prevReviewedAt = g?.reviewed_at != null && Number.isFinite(Number(g.reviewed_at)) ? Number(g.reviewed_at) : null;
     // 变更检测：新增、类型切换、fixed 译文修改才触发联动重置；完全未变不动
     const changed = !g || prevKind !== kind || prevTarget !== finalTargetStr;
-    // 未显式指定来源时保留既有来源（内联编辑只传 kind/target/taskId，不能把手动术语改回自动抽取）
+    // 未显式指定来源时保留既有来源（内联编辑只传 kind/target/taskId，不能把人工术语改回自动抽取）
     const sourceIn = body?.source === 'manual' || body?.source === 'extracted'
       ? body.source
       : (g?.source === 'manual' ? 'manual' : 'extracted');
-    // 频次：显式传入优先；否则手动术语（新增或编辑）按统一匹配器重算源文命中数，
-    // 自动抽取术语编辑时保留原有频次，避免任何编辑路径把手动/自动行的 count 覆写成 1。
+    // 频次：显式传入优先；否则人工术语（新增或编辑）按统一匹配器重算源文命中数，
+    // 自动抽取术语编辑时保留原有频次，避免任何编辑路径把人工/自动行的 count 覆写成 1。
     const prevCountNum = Number(g?.count ?? 1);
     const prevCount = Number.isFinite(prevCountNum) && prevCountNum >= 1 ? prevCountNum : 1;
     let countIn: number;
@@ -317,7 +317,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     } else {
       countIn = prevCount;
     }
-    // 手动新增术语低频确认：少于 5 次时，未显式确认则不入库，返回需确认标记
+    // 人工新增术语低频确认：少于 5 次时，未显式确认则不入库，返回需确认标记
     if (sourceIn === 'manual' && !g && countIn < 5 && body?.confirmLowFrequency !== true) {
       return { ok: false, lowFrequency: true, count: countIn, needsConfirm: true };
     }
@@ -388,15 +388,15 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const rows = listLedgerEntriesByTask(storage.db, tid);
       for (const r of rows) {
         if (r.source == null || !containsTerm(String(r.source), term)) continue;
-        // 跳过 no_translation 状态的词条（确定性无需翻译，拒绝置重译）
+        // 跳过 no_translation 状态的词条（确定性无需翻译，拒绝设为需重译）
         if (r.state === 'no_translation') continue;
         // 默认豁免人工条目（origin=manual / manual_keep），避免自动批量标记覆盖人工决定。
         if (!includeManual && isManualLedgerEntry(r)) { skippedManual++; continue; }
-        // 标记需重译
+        // 设为需重译
         markLedgerRetranslate(storage.db, tid, Number(r.idx));
         // 重新入队（若未在队列）
         try { insertQueuePending(storage.db, { taskId: tid, idx: Number(r.idx), sourceHash: createHash('sha256').update(String(r.source)).digest('hex'), preferredNode: nodeId, priority: 1 }); } catch (e) { logSwallowed('glossary-routes.ts', e); }
-        // 若已存在队列行，重置为 pending 并提升优先级、更新节点
+        // 若已存在队列行，重置为 pending 并提升优先级、更新翻译节点
         try { updateQueuePendingPreferred(storage.db, { taskId: tid, idx: Number(r.idx), preferredNode: nodeId }); } catch (e) { logSwallowed('glossary-routes.ts', e); }
         count++;
       }
@@ -408,7 +408,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     return { ok: true, term, kind, target, affected: count, skippedManual };
   });
 
-  // 同一作用域+术语的翻译请求单飞，防止连续点击/多标签页并发重复调用节点。
+  // 同一作用域+术语的翻译请求单飞，防止连续点击/多标签页并发重复调用翻译节点。
   const singleTranslateInflight = new Set<string>();
   app.post('/glossary/:term/translate-single', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, scope: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
@@ -424,7 +424,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const adapterMap = getAdapterMap();
       const wanted = nodeId ? String(nodeId) : '';
       if (!wanted) {
-        // 未指定节点：并行采样最多 3 个已启用节点，返回带票数的候选与推荐译文（不落库）
+        // 未指定翻译节点：并行采样最多 3 个已启用翻译节点，返回带票数的候选与推荐译文（不落库）
         const res = await translateTermConsensus(term);
         if (!res.ok) return { ok: false, error: res.error };
         return { ok: true, needsSelection: true, candidates: res.candidates, recommended: res.translated, votes: res.votes, sampled: res.sampled, unanimous: res.unanimous, tie: res.sampled > 1 && !res.unanimous, attempted: res.attempted, errors: res.errors };
@@ -443,7 +443,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       const resolvedNodeId = String((adapter as { id?: unknown }).id ?? wanted);
       const tr = await translateOnNode(adapter, term);
       if (!tr.ok) return { ok: false, error: tr.error };
-      // 单节点直译复用与 consensus 相同的译文有效性校验，拒绝空译文/原文回填/异常噪声结果。
+      // 单个翻译节点直译复用与 consensus 相同的译文有效性校验，拒绝空译文/原文回填/异常噪声结果。
       const translated = tr.text.trim();
       if (!validTermTranslation(translated, term)) {
         return { ok: false, error: 'invalid translation', nodeId: wanted, resolvedNodeId };
@@ -462,7 +462,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         applyReset(resetEntriesForGlossaryChange(term, ['fixed'], '', { newKind: 'fixed', newTarget: translated }));
       } else {
         // 只回填当前作用域的 fixed 行，keep 行不写译文、不改类型。
-        // 人工选择节点翻译属于显式覆盖，允许更新既有 manual 译文并记录真实节点。
+        // 人工选择翻译节点属于显式覆盖，允许更新既有 manual 译文并记录真实翻译节点。
         updateFixedGlossaryTargetByTermTask(storage.db, term, scope, translated, { targetSource: 'manual', nodeId: resolvedNodeId, reviewedAt: Date.now(), allowOverwriteManual: true });
         if (fixedChanged) {
           applyReset(resetEntriesForGlossaryChange(term, ['fixed'], scope, { newKind: 'fixed', newTarget: translated }));
@@ -519,7 +519,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
             persistJob(job);
             broadcastJob(job);
             try {
-              // 一键翻译同样采用多节点并行一致优选（最多 3 个启用节点）
+              // 一键翻译同样采用多个翻译节点并行一致优选（最多 3 个启用翻译节点）
               const tr = await translateTermConsensus(r.term, adapterMap, enabledIds);
               if (cancelRequestedJobs.has(job.id)) { job.status = 'cancelled'; break; }
               if (tr.ok) {
@@ -553,7 +553,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     }
   });
 
-  // 空 fixed 术语批量补译队列：异步逐条多节点聚合 + 回填 + 联动重置，同一 scope 复用运行中任务。
+  // 空 fixed 术语批量补译队列：异步逐条多个翻译节点聚合 + 回填 + 联动重置，同一 scope 复用运行中任务。
   const translateJobs = new Map<string, TranslateJobSnapshot>();
   const activeTranslateJobByScope = new Map<string, string>();
   const activeTranslateAllJobByScope = new Map<string, string>();
@@ -797,7 +797,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       if (taskId) deleteGlossaryByTermTask(storage.db, term, taskId);
       else deleteGlossaryByTermGlobal(storage.db, term);
       if (existingKind) {
-        // 两态术语删除都联动重置：命中词条（已结算各态，手动条目豁免）置 needs_retranslate 并入队，
+        // 两态术语删除都联动重置：命中词条（已结算各态，人工条目豁免）置 needs_retranslate 并入队，
         // 译文保留在台账 target；全局删除时仍保有同名任务级术语行的任务不重置
         const resetResult = resetEntriesForGlossaryChange(term, [normKind(existingKind)], taskId);
         const reset = resetResult.reset;

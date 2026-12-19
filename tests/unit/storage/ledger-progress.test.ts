@@ -72,7 +72,7 @@ describe('ledger progress aggregate: 已结算口径', () => {
     insertEntry(db, 7, 'untranslated', null);
   });
 
-  it('done 只计 translated/no_translation/kept_original（待重译与待选择不计）', () => {
+  it('done 只计 translated/no_translation/kept_original（需重译与待选择不计）', () => {
     const agg = countLedgerAggregatesByTasks(db, ['T']).get('T')!;
     expect(agg.total).toBe(7);
     expect(agg.done).toBe(4);

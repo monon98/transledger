@@ -8,7 +8,7 @@
 
 ## 报表
 - 术语频次：SELECT term, count(*) FROM glossary GROUP BY term
-- 节点成功率：SELECT node_id, count(*) AS n, avg(duration_ms) AS avg_ms FROM ledger GROUP BY node_id
+- 翻译节点成功率：SELECT node_id, count(*) AS n, avg(duration_ms) AS avg_ms FROM ledger GROUP BY node_id
 - 重复源：SELECT sourceHash, count(*) AS dup FROM ledger GROUP BY sourceHash HAVING count(*)>1
 
 ## 使用限制

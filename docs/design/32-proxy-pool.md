@@ -79,9 +79,9 @@ flowchart TD
 | API | 行为 |
 | --- | --- |
 | `POST /proxy/import-url` `{url}` | 路由层 `fetchSubscription` 拉取（30s 超时）→ `addSubscription(url)` → 解析订阅内容导入；失败返回 `{error}`，同时把订阅记为 `failCount+1/failing/lastError` 并落盘，便于在订阅表看到失败原因 |
-| `POST /proxy/import` `{yaml, subscriptionUrl?}` | 本地订阅文本导入（Clash YAML 或 base64/明文节点 URI 列表）；带 `subscriptionUrl` 时先登记订阅，端点上游指向其 id；解析失败返回 `{error}` 并移除本次新建的订阅 |
+| `POST /proxy/import` `{yaml, subscriptionUrl?}` | 本地订阅文本导入（Clash YAML 或 base64/明文代理端点 URI 列表）；带 `subscriptionUrl` 时先登记订阅，端点上游指向其 id；解析失败返回 `{error}` 并移除本次新建的订阅 |
 
-导入解析（`importYaml`）：按 `(host, port, protocol)` 去重——已存在端点**保留全部状态**（healthy/latency/pingFailCount/priority/active 等不重置），仅当其 `upstreamSubscription` 为空时回填本次上游；新端点初始 `healthy=true, latency=-1, priority=100, active=false, pingFailCount=0`（即导入即进全池、不自动进备选，备选由 §3 健康检查补齐）。支持三种订阅内容：Clash YAML（`proxies` 数组，数字型 `username`/`password`/`name`、大小写不统一的 `type` 会归一为字符串/小写）、base64 编码的节点 URI 列表、明文节点 URI 列表（`http://`、`socks5://`、`socks://`，`socks` 归一为 `socks5`）。Clash YAML 中无 `server`/`port` 的条目及不支持的协议（`type` 非 `http`/`socks5`，如 vless/vmess/trojan/ss/hysteria2）逐条跳过而不使整份订阅失败；节点 URI 列表中的不支持协议同样跳过。若最终没有任何可用 http/socks5 节点，会抛出可读错误（仅支持协议时列出 `协议×数量`，如 `ss×4`），不再直接暴露 Zod 原始校验 JSON；不需要 Clash 客户端，程序直接解析订阅内容并直连代理服务器。
+导入解析（`importYaml`）：按 `(host, port, protocol)` 去重——已存在端点**保留全部状态**（healthy/latency/pingFailCount/priority/active 等不重置），仅当其 `upstreamSubscription` 为空时回填本次上游；新端点初始 `healthy=true, latency=-1, priority=100, active=false, pingFailCount=0`（即导入即进全池、不自动进备选，备选由 §3 健康检查补齐）。支持三种订阅内容：Clash YAML（`proxies` 数组，数字型 `username`/`password`/`name`、大小写不统一的 `type` 会归一为字符串/小写）、base64 编码的代理端点 URI 列表、明文代理端点 URI 列表（`http://`、`socks5://`、`socks://`，`socks` 归一为 `socks5`）。Clash YAML 中无 `server`/`port` 的条目及不支持的协议（`type` 非 `http`/`socks5`，如 vless/vmess/trojan/ss/hysteria2）逐条跳过而不使整份订阅失败；代理端点 URI 列表中的不支持协议同样跳过。若最终没有任何可用 http/socks5 代理端点，会抛出可读错误（仅支持协议时列出 `协议×数量`，如 `ss×4`），不再直接暴露 Zod 原始校验 JSON；不需要 Clash 客户端，程序直接解析订阅内容并直连代理服务器。
 
 ### 2.2 刷新语义（双查找）
 
@@ -92,7 +92,7 @@ flowchart TD
 
 ### 2.3 删除与自动移除
 
-- 手动删除 `POST /proxy/remove-subscription` `{url, removeEndpoints?}`（前端传 `{id, url}` 同值）：按 url 或 id 定位并移除订阅行；其端点 `upstreamSubscription` 置 `null` **保留端点**（默认）。`removeEndpoints=true` 时连同受影响端点一并删除。写审计 `subscription_removed`，返回受影响端点数。
+- 人工删除 `POST /proxy/remove-subscription` `{url, removeEndpoints?}`（前端传 `{id, url}` 同值）：按 url 或 id 定位并移除订阅行；其端点 `upstreamSubscription` 置 `null` **保留端点**（默认）。`removeEndpoints=true` 时连同受影响端点一并删除。写审计 `subscription_removed`，返回受影响端点数。
 - 自动移除：刷新失败使 `failCount ≥ subscriptionFailRemove`（默认 **5**，见 §5） → 立即移除该订阅行（端点同上置空、不删端点），路由层在刷新/定时刷新后检出被移除 URL，写审计 `subscription_auto_removed` 并记日志（含移除前元数据快照）。
 - 订阅计数：`GET /proxy` 的 `sortSubs` 按端点 `upstreamSubscription === id || === url` 双口径派生 `endpointCount`（兼容旧数据）。
 
@@ -133,10 +133,10 @@ flowchart TD
 
 ## 4. 详细：与调度集成
 
-- **先选代理、后选节点**（`run-translation.ts` 认领）：每批认领时先 `proxyPool.pick()`（启用时），整批共用这一个代理（注入为 `TranslateRequest.proxy {host, port, protocol}`，适配器不支持时忽略该字段）；再按优先级 `pickNode` 选翻译节点（带重译避坑节点）。无可用代理时回退直连（`batchProxyArg=null`）。
+- **先选代理、后选翻译节点**（`run-translation.ts` 认领）：每批认领时先 `proxyPool.pick()`（启用时），整批共用这一个代理（注入为 `TranslateRequest.proxy {host, port, protocol}`，适配器不支持时忽略该字段）；再按优先级 `pickNode` 选翻译节点（避开上次翻译节点）。无可用代理时回退直连（`batchProxyArg=null`）。
 - `pick()` 规则（`proxy-pool.ts`）：禁用返回 `undefined`；候选顺序为 `healthy && active` → `healthy`（任意）→ 空返回 `undefined`；候选按 latency 升序后 round-robin 轮取。也可单独 `POST /proxy/pick` 试取。
-- **失败只换翻译节点、不换代理**（现行代码注释与实现一致：`fixedProxyArg` 全程不变）。旧文档「node_error 换代理重试 `maxProxyRetries` 次」已无代码对应：`maxProxyRetries` 仅余设置项与一处声明变量，不参与调度循环——不要按旧述理解。全部节点失败后统一冷却：`rate_limited` 按（代理+节点）组合冷却 60s 不冷却节点本身；`quota_exhausted` 节点冷却 12h；其余节点进默认失败冷却。
-- **备选不足封顶**：认领前比较 `activeCount()` 与全局条数（`entryConcurrency`），启用代理且备选数更小则以备选数为在飞批次数上限，并发 `concurrency-capped` 广播 + warn 日志提示。与 `entryConcurrency` 的全局口径细则见节点文档，此处只点接口关系。
+- **失败只换翻译节点、不换代理**（现行代码注释与实现一致：`fixedProxyArg` 全程不变）。旧文档「node_error 换代理重试 `maxProxyRetries` 次」已无代码对应：`maxProxyRetries` 仅余设置项与一处声明变量，不参与调度循环——不要按旧述理解。全部翻译节点失败后统一冷却：`rate_limited` 按（代理+翻译节点）组合冷却 60s 不冷却翻译节点本身；`quota_exhausted` 时翻译节点冷却 12h；其余翻译节点进默认失败冷却。
+- **备选不足封顶**：认领前比较 `activeCount()` 与全局条数（`entryConcurrency`），启用代理且备选数更小则以备选数为在飞批次数上限，并发 `concurrency-capped` 广播 + warn 日志提示。与 `entryConcurrency` 的全局口径细则见翻译节点文档，此处只说明接口关系。
 - 审计：仅订阅移除、订阅自动移除、端点兜底移除写审计；无 per-request 代理使用审计。代理仅用于翻译请求，不代理管理 API；日志不打印代理凭证（端点无 username/password 字段，凭据不支持、不加密存储问题不存在于现行模型）。
 
 ## 5. 详细：配置项

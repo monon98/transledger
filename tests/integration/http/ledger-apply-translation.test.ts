@@ -32,7 +32,7 @@ describe('ledger apply-translation manual adoption (方案A)', () => {
     ins.run('T', 2, '', 'Good night', 'Good night', 'free', 'retranslated', now);
     // idx3: 已翻译无版本行（手工改译场景）
     ins.run('T', 3, '', 'Thank you', '谢谢', 'free', 'translated', now);
-    // idx4: 需重译，手动应用源文（保留原文分支，不在本方案范围）
+    // idx4: 需重译，人工应用源文（保留原文分支，不在本方案范围）
     ins.run('T', 4, '', 'Keep me', '旧译文四', 'free', 'needs_retranslate', now);
     insertEntryVersion(db, { taskId: 'T', idx: 1, target: '旧版本A', nodeId: 'n1', selected: 0, createdAt: now });
     insertEntryVersion(db, { taskId: 'T', idx: 1, target: '旧译文一', nodeId: 'n1', selected: 0, createdAt: now + 1 });
@@ -50,18 +50,18 @@ describe('ledger apply-translation manual adoption (方案A)', () => {
   const versionRows = (idx: number) => storage.db.prepare('SELECT target, selected FROM entry_versions WHERE task_id=? AND idx=? ORDER BY id').all('T', idx) as Array<{ target: string; selected: number }>;
 
   it('needs_retranslate entry: manual apply adopts as translated, clears history versions', async () => {
-    const res = await app.inject({ method: 'POST', url: '/ledger/T/1/apply-translation', payload: { text: '手动新译文' } });
+    const res = await app.inject({ method: 'POST', url: '/ledger/T/1/apply-translation', payload: { text: '人工新译文' } });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.payload)).toMatchObject({ ok: true });
-    expect(ledgerRow(1)).toEqual({ state: 'translated', target: '手动新译文' });
+    expect(ledgerRow(1)).toEqual({ state: 'translated', target: '人工新译文' });
     // 版本译文清空：统一口径删除全部版本行
     expect(versionRows(1)).toEqual([]);
-    // origin 记 manual（复核页手动角标/联动豁免识别）+ 审计留痕
+    // origin 记 manual（审校页人工角标/联动豁免识别）+ 审计留痕
     const originRow = storage.db.prepare("SELECT origin FROM ledger WHERE task_id='T' AND idx=1").get() as { origin: string };
     expect(originRow.origin).toBe('manual');
     const auditRows = storage.db.prepare("SELECT action, target, meta FROM audit_log WHERE action='ledger.apply-translation' AND target='T#1'").all() as Array<{ action: string; target: string; meta: string }>;
     expect(auditRows.length).toBe(1);
-    expect(JSON.parse(auditRows[0].meta)).toMatchObject({ state: 'translated', nodeId: 'manual', prevTarget: '旧译文一', newTarget: '手动新译文' });
+    expect(JSON.parse(auditRows[0].meta)).toMatchObject({ state: 'translated', nodeId: 'manual', prevTarget: '旧译文一', newTarget: '人工新译文' });
   });
 
   it('retranslated (pending selection) entry: choosing a version text adopts immediately', async () => {

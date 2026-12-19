@@ -24,9 +24,9 @@ presentation/ (cli, http)      ← 入口适配：argv 解析 / Fastify 路由 /
         ↓
 application/                   ← 用例服务：任务、翻译运行、调度、术语、QA、增量、代理池、审计、队列
         ↓            ↘
-domain/ (纯逻辑，无 IO)          infrastructure/ (存储、节点适配器、代理、日志、队列)
+domain/ (纯逻辑，无 IO)          infrastructure/ (存储、翻译节点适配器、代理、日志、队列)
         ↑            ↗
-        └─ 节点端口契约在 domain/translation/node-port.ts，由 infrastructure/nodes 实现
+        └─ 翻译节点端口契约在 domain/translation/node-port.ts，由 infrastructure/nodes 实现
 runtime/ (daemon 引导、watchdog、worker)  ← 组合根之外的进程装配
 config/ (env, profile-loader)  ← 环境变量与 profile 装配，被 runtime/presentation 引用
 ```
@@ -38,9 +38,9 @@ config/ (env, profile-loader)  ← 环境变量与 profile 装配，被 runtime/
   外加 `routes.ts`（WS）、`static-web.ts`（页面与静态资源）、`ws-push.ts`、`http-helpers.ts`。
   全部 66 个路由注册点中 50 个带 schema（52/68 运行时路由，含模板循环展开），
   剩余为无输入的 GET/POST 与静态/WS 端点（见 traceability.md 注记）。
-- 节点创建统一走工厂：`src/infrastructure/nodes/factory.ts`
+- 翻译节点创建统一走工厂：`src/infrastructure/nodes/factory.ts`
   （`createNodeById` / `listNodeIds` / `createNodeRegistry` / `buildNodeAdapterMap`），
-  注册表在 `src/infrastructure/nodes/registry.ts`；路由层不再动态 import 具体节点类
+  注册表在 `src/infrastructure/nodes/registry.ts`；路由层不再动态 import 具体翻译节点类
   （ESLint Rule C）。
 
 ## Web 前端（t7 后）
@@ -67,7 +67,7 @@ config/ (env, profile-loader)  ← 环境变量与 profile 装配，被 runtime/
 
 - Rule A：application 禁止 import infrastructure（端口在 domain 层）。
 - Rule B：禁止 `as unknown as` 双重断言逃逸（`src/domain/translation/api-schemas.ts` 为豁免边界）。
-- Rule C：presentation 禁止动态 import 具体节点类（必须经 factory）。
+- Rule C：presentation 禁止动态 import 具体翻译节点类（必须经 factory）。
 - 规则作用域覆盖 `src/presentation/http/**`；行尾由 `.gitattributes` 统一为 CRLF
   （`*.ts/*.js/*.mjs/*.json/*.md`，见 ADR-0003）。
 
@@ -96,7 +96,7 @@ config/ (env, profile-loader)  ← 环境变量与 profile 装配，被 runtime/
 - [docs/13-test-cases.md](../implementation/13-test-cases.md) — 测试用例
 - [implementation/19-deployment.md](../implementation/19-deployment.md) — 部署与守护进程
 - [architecture/adr/README.md](adr/README.md) — 决策与确认记录
-- [docs/33-node-management.md](../design/33-node-management.md) — 调度与节点管理（统一，见上）
+- [docs/33-node-management.md](../design/33-node-management.md) — 调度与翻译节点管理（统一，见上）
 - [docs/17-lessons-from-old.md](17-lessons-from-old.md) — 旧版经验与避坑
 - [docs/32-proxy-pool.md](../design/32-proxy-pool.md) — 代理池（统一）
 - [docs/19-deployment.md](../implementation/19-deployment.md) — 部署与守护进程

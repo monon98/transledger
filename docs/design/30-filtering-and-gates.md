@@ -9,23 +9,23 @@
 
 ```mermaid
 flowchart TD
-    A[导入文件/压缩包] --> B{增量复用命中?<br/>同 source_hash 基任务已译}
+    A[导入文件/压缩包] --> B{增量复用命中?<br/>同 source_hash 基任务翻译完成}
     B -- 是 --> C1[继承译文与状态<br/>origin=reused]
     B -- 否 --> C2{自带译文?}
     C2 -- 是 --> C3[落 translated<br/>不判跳过]
     C2 -- 否 --> D{命中跳过规则?<br/>23 条规则 / 22 条 skip, 见 §1}
     D -- 是 --> C4[no_translation<br/>target=原文, 不入队]
     D -- 否 --> E[untranslated 入队]
-    E --> F{运行复用?<br/>同 hash 已有已译兄弟}
+    E --> F{运行复用?<br/>同 hash 已有翻译完成兄弟}
     F -- 是 --> G[合成候选走门禁]
-    F -- 否 --> H[发送节点翻译]
+    F -- 否 --> H[发送翻译节点翻译]
     H --> G
     G --> I{术语门禁 + QA 门禁<br/>见 §2}
     I -- 过 --> J[translated]
     I -- 未过 --> K{特殊逃生门<br/>见 §3}
     K -- 保留原文判定命中 --> L[kept_original]
     K -- 译文==原文且无可译形态 --> L
-    K -- 否 --> M[全节点遍历仍未过<br/>retranslated 待选择<br/>error=失败检查名]
+    K -- 否 --> M[全翻译节点遍历仍未过<br/>retranslated 待选择<br/>error=失败检查名]
     J --> N[导出按导入形状回填]
     L --> N
     C4 --> N
@@ -76,7 +76,7 @@ flowchart TD
 
 设计要点：
 - 谓词只看原文文本（+ txt 的 inGame 上下文），不查术语表；正文提及 `$` 变量、带空格的短语刻意不命中。
-- 2026-12-17 移除 `single-capital-word` 规则（原规则把 `Frame`、`Patch`、`Oakshire`、`Leave`、`Complete` 等自然词/专名/标签整行判成指令 skip）：单个首字母大写词交给正常翻译；全量校验规则版本升至 `rv2`，存量 `no_translation` 重判后不再命中跳过规则的条目转为待译入队。
+- 2026-12-17 移除 `single-capital-word` 规则（原规则把 `Frame`、`Patch`、`Oakshire`、`Leave`、`Complete` 等自然词/专名/标签整行判成指令 skip）：单个首字母大写词交给正常翻译；全量校验规则版本升至 `rv2`，存量 `no_translation` 重判后不再命中跳过规则的条目转为未翻译入队。
 - 2026-12-18 增补三条高置信度技术规则（`code-comment`/`code-expression`/`plugin-requirement`），扩展 `id-token` 覆盖事件/资源/下划线编号；同时收紧 `quote-fragment`，多词自然对白残片不再误判为代码。全量校验规则版本升至 `rv3`，存量 `no_translation` 重判释放；生产库 118,275 条去重原文只读回放中，旧 `quote-fragment` 误伤 43 条（41 条当前 `no_translation`），新规则命中：注释 65、表达式 2,204、插件依赖 13、ID 700（均为规则直接命中，部分与旧规则重叠）。
 - 2026-12-19 再增补三条高置信度技术规则（`shader-code`/`plugin-diagnostic`/`css-declaration`），并扩展 `id-token` 覆盖尾随下划线、数字/年份前缀与井号标记；全量校验规则版本升至 `rv4`，存量 `no_translation` 重判释放。生产库 118,275 条去重原文只读回放：旧规则未命中 102,616 条中，新规则独有命中 shader 224、plugin diagnostic 76、css 10；新一批手工保留原文集合中，旧规则未覆盖 312 条，现覆盖 265 条（剩 47），并已排除 `float away`、带句末点的英文说明句、`RS_Credits epilogue card` 等正文误伤。
 - 2026-12-19 第三轮：不新增规则 id，扩展 `code-expression`（短代数/数学函数公式片段）、`shader-code`（变量与向量分量片段）、`plugin-diagnostic`（Steamworks 诊断与 OTB 错误行）、`css-declaration`（MIME/前缀/颜色函数/字体简写/字体族/阴影尾部 rgba）、`quote-fragment`（JSON 键值残片）与 `id-token`（事件标记、带序号标签）；全量校验规则版本升至 `rv5`。生产库 118,275 条去重原文只读回放（2026-12-19 03:12 CST 快照）：相对 rv4 旧规则，新规则独有命中 821（code-expression 500、shader-code 104、quote-fragment 80、id-token 74、css-declaration 40、plugin-diagnostic 23）；手工保留原文集合 3,083 条中旧规则覆盖 1,043、新规则后覆盖 1,644（新增 601），仍剩 1,439。已排除 `+5 Max HP`、`+2 hp`、`+1 ATK`、`2, 5%`、`-Tier2-`、`Mseumentrance`、`MSGCORE`、`MSP`、`50% HP Color` 等误伤。
@@ -128,11 +128,11 @@ flowchart TD
 stateDiagram-v2
     [*] --> untranslated
     untranslated --> translated: 门禁全过（首次）
-    translated --> needs_retranslate: 标记/门禁未过/术语删除联动
-    needs_retranslate --> retranslated: 重译全节点遍历仍未过门禁（待选择）
+    translated --> needs_retranslate: 人工设为需重译/门禁未过/术语删除联动
+    needs_retranslate --> retranslated: 重译时全翻译节点遍历仍未过门禁（待选择）
     needs_retranslate --> kept_original: 保留原文判定/无可译形态
-    untranslated --> retranslated: 门禁未过且全节点遍历耗尽（待选择）
-    retranslated --> needs_retranslate: 手动置需重译
+    untranslated --> retranslated: 门禁未过且全翻译节点遍历耗尽（待选择）
+    retranslated --> needs_retranslate: 人工设为需重译
     untranslated --> no_translation: 导入跳过分类/全量校验重分类
     no_translation --> untranslated: 全量校验重判不再命中
     needs_retranslate --> no_translation: 全量校验重分类命中跳过
@@ -140,33 +140,33 @@ stateDiagram-v2
     retranslated --> translated: 选择版本采纳
 ```
 
-结算优先级（同条目一次尝试多信号并存时）：运输失败回队 > 保留原文自动判定 > 译文等于原文且无可译形态（`isUntranslatableShape`：小写占比 <0.45 / 词重复 ≥3 / 全标识符词元）→ `kept_original` > 结构耗尽 `retranslated/structure` > 术语/QA 未过 `retranslated/gate`（error 记录失败检查名；全节点收集全部失败时为最后一个被评估候选的失败名）> 成功采纳（清版本行）> 节点失败 `failed`。
+结算优先级（同条目一次尝试多信号并存时）：运输失败回队 > 保留原文自动判定 > 译文等于原文且无可译形态（`isUntranslatableShape`：小写占比 <0.45 / 词重复 ≥3 / 全标识符词元）→ `kept_original` > 结构耗尽 `retranslated/structure` > 术语/QA 未过 `retranslated/gate`（error 记录失败检查名；全翻译节点收集全部失败时为最后一个被评估候选的失败名）> 成功采纳（清版本行）> 翻译节点失败 `failed`。
 
-版本留痕：每次尝试的候选译文即入册（同文本去重、selected=0），全节点遍历仍未过门禁时保留在待选择条目上供挑选；任一采纳（过门禁/手动应用/选版）删除全部版本行；保留原文同样清全部版本行。手动保留原文（含手动译文保存为源文）在清版本前把旧译文写入 `entry_backups` 单条备份（每词条仅保留最近一次），可经 `POST /ledger/:taskId/:idx/restore-backup` 找回；自动保留原文不生成备份，置需重译/校验/删除任务不影响该备份（删除任务时随任务清理）。
+版本留痕：每次尝试的候选译文即入册（同文本去重、selected=0），全翻译节点遍历仍未过门禁时保留在待选择条目上供挑选；任一采纳（过门禁/人工应用/选版）删除全部版本行；保留原文同样清全部版本行。人工保留原文（含人工译文保存为源文）在清版本前把旧译文写入 `entry_backups` 单条备份（每词条仅保留最近一次），可经 `POST /ledger/:taskId/:idx/restore-backup` 找回；自动保留原文不生成备份，设为需重译/校验/删除任务不影响该备份（删除任务时随任务清理）。
 
 ## 4. 详细：保留原文链路
 
 ### 4.1 自动判定（`keepOriginalHit`）
 
-节点成功但术语门禁未过、源文命中 keep 词（词边界匹配）、且历次版本与本次候选译文都不含该词 → 原文行保留、术语不译。首次翻译同样判定（不限重译）。reason=`keep_original`（自动）。
+翻译节点成功但术语门禁未过、源文命中 keep 词（词边界匹配）、且历次版本与本次候选译文都不含该词 → 原文行保留、术语不译。首次翻译同样判定（不限重译）。reason=`keep_original`（自动）。
 
-### 4.2 手动保留与二分源
+### 4.2 人工保留与二分源
 
-手动「不翻译/保持原文」、批量保留、手动译文等于原文 → `kept_original`、reason=`manual_keep`、`origin='manual'`，旧译文与节点备份到 `entry_backups`，与自动来源可查区分；手动保留不被任何自动逻辑释放，自动重译标记默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`），并在响应/任务中返回 `skippedManual`；显式 `includeManual=true` 才强制纳入。
+人工「保留原文」、批量保留、人工译文等于原文 → `kept_original`、reason=`manual_keep`、`origin='manual'`，旧译文与来源翻译节点备份到 `entry_backups`，与自动来源可查区分；人工保留不被任何自动逻辑释放，自动需重译标记默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`），并在响应/任务中返回 `skippedManual`；显式 `includeManual=true` 才强制纳入。
 
-术语层同样区分人工与自动：`glossary.target_source='manual'` 的一键翻译默认跳过，仅显式 `overwriteManual=true` 才覆盖；人工译文/人工保留的 `origin='manual'` 与 `node_id` 分离，`node_id` 保留真实产生节点；术语联动/重译标记默认跳过人工台账条目并返回 `skippedManual`，显式 `includeManual=true` 才强制纳入。
+术语层同样区分人工与自动：`glossary.target_source='manual'` 的一键翻译默认跳过，仅显式 `overwriteManual=true` 才覆盖；人工译文/人工保留的 `origin='manual'` 与 `node_id` 分离，`node_id` 保留真实产生译文的翻译节点；术语联动/设为需重译默认跳过人工台账条目并返回 `skippedManual`，显式 `includeManual=true` 才强制纳入。
 
 ### 4.3 删除联动与全量校验释放
 
-- **删除术语**（`DELETE /glossary/:term`）：若当前作用域查到术语行（keep/fixed 两态一致），命中的已结算词条同步重置为 `needs_retranslate`（reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级术语行的任务除外；行未命中且 `retranslateAffected=1` 时异步按统一匹配器标记源文命中词条并广播 `glossary-retranslate-done`（完整口径见 31 号 §5）。
-- **全量校验**（`POST /ledger/validate-all`）：除手动调整到最终状态的条目（手动录入译文 / 手动保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 置需重译（`revalidate`）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；无候选版本的待选择其余存量置需重译（`revalidate`）入队重跑，有候选版本者保留待选择供人工选版；`no_translation` 重判不命中 → 转待译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复已译并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回：`needsRetranslate` 仅指本次新置，`existingNeedsRetranslate` 为已需重译复检仍未过条数，另返回 `releasedZeroCandidate` 与当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`；复核调整字段为 `releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`。
+- **删除术语**（`DELETE /glossary/:term`）：若当前作用域查到术语行（keep/fixed 两态一致），命中的已结算词条同步设为需重译（`needs_retranslate`，reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级术语行的任务除外；行未命中且 `retranslateAffected=1` 时异步按统一匹配器标记源文命中词条并广播 `glossary-retranslate-done`（完整口径见 31 号 §5）。
+- **全量校验**（`POST /ledger/validate-all`）：除人工调整到最终状态的条目（人工录入译文 / 人工保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 设为需重译（`revalidate`，审校释放）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；无候选版本的待选择其余存量设为需重译（`revalidate`，审校释放）入队重跑，有候选版本者保留待选择供人工选版；`no_translation` 重判不命中 → 转未翻译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复翻译完成并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回：`needsRetranslate` 仅指本次新置，`existingNeedsRetranslate` 为已需重译复检仍未过条数，另返回 `releasedZeroCandidate` 与当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`；审校调整字段为 `releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`。
 
 ## 5. 详细：复用（增量 + 运行）
 
 | 时机 | 规则 |
 | --- | --- |
-| 导入增量复用 | `source_hash` 精确命中基任务已译行 → 继承译文与状态（origin=`reused`），不入队；基任务格式未知（无清单存量任务）时通配放行 |
-| 运行同源复用 | 本任务内同 `source_hash` 已有已译兄弟行时，待译条目合成候选直接结算（origin=`reused`，node 记兄弟节点），仍过同一门禁；本次运行译出者经缓存供养后续批次；兄弟行只读不改写 |
+| 导入增量复用 | `source_hash` 精确命中基任务翻译完成行 → 继承译文与状态（origin=`reused`），不入队；基任务格式未知（无清单存量任务）时通配放行 |
+| 运行同源复用 | 本任务内同 `source_hash` 已有翻译完成兄弟行时，未翻译条目合成候选直接结算（origin=`reused`，node 记兄弟翻译节点），仍过同一门禁；本次运行译出者经缓存供养后续批次；兄弟行只读不改写 |
 
 复用只认译文存在且非空、目标 ≠ 源文原文的行；已分歧的历史译文不自动对齐。
 

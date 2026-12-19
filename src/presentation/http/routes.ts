@@ -145,7 +145,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   };
   /**
    * 术语分析状态（/run 门禁与前端确认提示共用）：
-   * - 新导入任务以 checkpoint data 为准：stage='done' 且无 termsError → 完成（termSkipped 视为完成，表示主动跳过/无待译文本）；
+   * - 新导入任务以 checkpoint data 为准：stage='done' 且无 termsError → 完成（termSkipped 视为完成，表示主动跳过/无未翻译文本）；
    * - 存量任务（无 done checkpoint）：任务已 done 或 glossary 已有该任务术语 → 视为分析已跑过（完成），由开始翻译前的确认提示兜底人工核对；
    * - 其余（分析失败 termsError、无任何术语、尚在导入）→ 未完成。
    */

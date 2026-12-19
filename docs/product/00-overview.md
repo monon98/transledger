@@ -10,7 +10,7 @@
 2. 断点进度保存
 3. 本地模型（预留，效果差）/ 付费（预留）/ 免费翻译节点接入
 4. 翻译节点管理（UI 可管理）
-5. 特殊文本限制与节点个性化（限流、批量翻译等）
+5. 特殊文本限制与翻译节点个性化（限流、批量翻译等）
 6. 增量翻译（仅翻译新增/变更）
 7. 专有术语/人名/地名过滤与公用术语生成
 8. 多任务进度互不影响
@@ -19,7 +19,7 @@
 
 ## 非目标
 
-- 不规定具体翻译质量算法（由节点与术语策略层扩展）。
+- 不规定具体翻译质量算法（由翻译节点与术语策略层扩展）。
 - 不强制特定前端框架；给出契约与推荐实现。
 
 ## 关键术语
@@ -27,7 +27,7 @@
 | 术语 | 定义 |
 |---|---|
 | Entry | 一条待翻译文本记录（id + source text + context） |
-| Task | 一个翻译任务，绑定一组源文件、目标语言、术语策略、节点策略 |
+| Task | 一个翻译任务，绑定一组源文件、目标语言、术语策略、翻译节点策略 |
 | Node | 一个翻译节点（provider），实现 `TranslationNode` 端口 |
 | Ledger | 追加式翻译结果账本（唯一真相源） |
 | Queue | 待翻译队列 |
@@ -40,11 +40,11 @@
 - 依赖单向向下：Presentation → Application → Domain → Infrastructure → Runtime。
 - Domain 层无 IO 依赖；所有 IO 通过 Port 注入。
 - 模块间通过接口与事件总线协作；禁止直接 import 内部实现。
-- 配置驱动行为，无硬编码节点名。
-- 预留扩展点：本地/付费/新免费节点、新存储、新匹配器、新术语抽取器。
+- 配置驱动行为，无硬编码翻译节点名。
+- 预留扩展点：本地/付费/新免费翻译节点、新存储、新匹配器、新术语抽取器。
 
 ## 实现现状（与代码对齐）
-- 本地模型/付费节点：代码已在仓内（`src/infrastructure/nodes/local/`、`paid/`）但默认关闭（免费节点：google-free、google-internal、bing、bilibili、alibaba、lara、lingvanex、mymemory；local-llama/paid-api 默认关闭）。
+- 本地模型/付费翻译节点：代码已在仓内（`src/infrastructure/nodes/local/`、`paid/`）但默认关闭（免费翻译节点：google-free、google-internal、bing、bilibili、alibaba、lara、lingvanex、mymemory；local-llama/paid-api 默认关闭）。
 - 前端：原生 HTML/JS + TypeScript（`web/index.html` + `web/src/main.ts`），由 Vite 构建到 `dist-web/`。
 - 存储：`node:sqlite`（同步 API），Node ≥22.5。
 - 术语聚类/规范化：✅ 已实现（DBSCAN + normalize）。
