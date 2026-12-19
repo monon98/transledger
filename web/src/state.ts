@@ -6,6 +6,7 @@ interface AppState {
   pageState: Record<string, number>;
   pageSizes: Record<string, number>;
   logsPageSize: number;
+  auditPageSize: number;
   proxyEditing: boolean;
   lastTasksSig: string;
   forceTaskRender: boolean;
@@ -22,9 +23,10 @@ export const state: AppState = {
   routes: ['tasks', 'terms', 'review', 'retranslate', 'artifacts', 'nodes', 'proxy', 'logs', 'audit'],
   termScopeFilter: 'global',
   PAGE_SIZE: 10,
-  pageState: { tasks: 1, terms: 1, review: 1, retranslate: 1, nodes: 1, subs: 1, cand: 1, full: 1, artifacts: 1, logs: 1 },
+  pageState: { tasks: 1, terms: 1, review: 1, retranslate: 1, nodes: 1, subs: 1, cand: 1, full: 1, artifacts: 1, logs: 1, audit: 1 },
   pageSizes: { terms: 10, review: 10, retranslate: 10 },
   logsPageSize: 20,
+  auditPageSize: 20,
   proxyEditing: false,
   lastTasksSig: '',
   forceTaskRender: false,

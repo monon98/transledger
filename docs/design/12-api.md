@@ -85,8 +85,8 @@
 - `POST /ledger/:taskId/:idx/restore-backup`：找回人工保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`；恢复译文 `origin=manual`，`node_id` 采用备份记录的真实翻译节点）
 - `POST /ledger/batch-keep-original`：批量人工保留原文（逐条备份旧译文、清候选版本、写审计 `ledger.keep-original`）
 - `POST /ledger/batch-retranslate`：批量设为需重译（body `{entries:[{taskId/task_id, idx}], includeManual?}`）；默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`），仅显式 `includeManual:true` 时强制处理，返回 `{ok, affected, skippedManual, includeManual}`
-- `GET /audit`：审计日志（最近 100 条）
-- `GET /audit/export`：导出
+- `GET /audit`：审计日志分页查询。query：`limit`（默认 50，最大 200）、`offset`（默认 0）、`actor`（`user` 人工；`system` 含空串与 NULL 的历史系统记录）、`action`、`result`、`taskId`（别名 `task_id`）、`from`/`to`（毫秒时间戳，`from` 含、`to` 不含）、`q`（对 id/task_id/actor/action/target/result/meta/ts 做字面 `LIKE` 搜索，转义 `%`/`_`，最长 200 字符）。返回 `{ items, total, limit, offset, hasMore, retentionDays }`；排序 `ts DESC, id DESC`；无 `date` 参数。
+- `GET /audit/export`：按与 `/audit` 相同的筛选参数导出全部匹配记录（忽略 `limit`/`offset`）；`text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="audit.csv"`、`Cache-Control: no-store`；带 UTF-8 BOM，列为 `id,ts,task_id,actor,action,target,result,meta`，RFC 4180 引号转义与 CRLF，对以 `=`/`+`/`-`/`@` 开头的文本前置 `'` 防表格公式注入（纯数字 `ts` 保持原值）。
 - `GET /logs`：日志
 
 ## 术语表（glossary）

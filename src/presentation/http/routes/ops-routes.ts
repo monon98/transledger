@@ -6,7 +6,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { env } from '../../../config/env.js';
-import { listAuditRecent, listAuditAll } from '../../../infrastructure/storage/repositories/audit.js';
+import { queryAudit, listAuditFiltered, type AuditFilter } from '../../../infrastructure/storage/repositories/audit.js';
+import { auditRowsToCsv } from '../audit-csv.js';
 import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArtifactDeleted, deleteArtifactByIdOrFileName, countArtifactsByTask } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { setSetting as repoSetSetting, getSetting as repoGetSetting } from '../../../infrastructure/storage/repositories/settings.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel, LOG_LEVELS } from '../../../infrastructure/logging/logger.js';
@@ -27,14 +28,71 @@ export interface OpsRouteDeps {
   getEntryConcurrency: () => number;
 }
 
+const AUDIT_DEFAULT_LIMIT = 50;
+const AUDIT_MAX_LIMIT = 200;
+
+function auditText(value: unknown, maxLength: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
+}
+
+function auditTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const n = Number(value.trim());
+    return Number.isSafeInteger(n) ? n : undefined;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  return undefined;
+}
+
+function parseAuditQuery(raw: unknown): { filter: AuditFilter; limit: number; offset: number } {
+  const query = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const actor = auditText(query.actor, 64);
+  const action = auditText(query.action, 128);
+  const result = auditText(query.result, 32);
+  const taskId = auditText(query.taskId ?? query.task_id, 128);
+  const from = auditTimestamp(query.from);
+  const to = auditTimestamp(query.to);
+  const q = auditText(query.q, 200);
+  const filter: AuditFilter = {};
+  if (actor) filter.actor = actor;
+  if (action) filter.action = action;
+  if (result) filter.result = result;
+  if (taskId) filter.taskId = taskId;
+  if (from !== undefined) filter.from = from;
+  if (to !== undefined) filter.to = to;
+  if (q) filter.q = q;
+
+  const rawLimit = Number(query.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.min(AUDIT_MAX_LIMIT, Math.max(1, Math.floor(rawLimit)))
+    : AUDIT_DEFAULT_LIMIT;
+  const rawOffset = Number(query.offset);
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(rawOffset))
+    : 0;
+  return { filter, limit, offset };
+}
+
 export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, setSetting, getRetentionDays, getEntryConcurrency }: OpsRouteDeps): void {
-  app.get('/audit', async () => listAuditRecent(storage.db, 100));
+  app.get('/audit', async (req) => {
+    const { filter, limit, offset } = parseAuditQuery(req.query);
+    const { items, total } = queryAudit(storage.db, filter, limit, offset);
+    return {
+      items,
+      total,
+      limit,
+      offset,
+      hasMore: offset + items.length < total,
+      retentionDays: getRetentionDays(storage, 'logRetentionDays', 30),
+    };
+  });
   app.get('/audit/export', async (req, reply) => {
-    const rows = listAuditAll(storage.db);
-    const csv = ['id,ts,action,detail', ...rows.map((r) => `${r.id},${r.ts},"${r.action}",""`)].join('\\n');
-    reply.header('Content-Type', 'text/csv');
+    const { filter } = parseAuditQuery(req.query);
+    const rows = listAuditFiltered(storage.db, filter);
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
     reply.header('Content-Disposition', 'attachment; filename="audit.csv"');
-    return csv;
+    reply.header('Cache-Control', 'no-store');
+    return `\uFEFF${auditRowsToCsv(rows)}`;
   });
 
   // 产物管理路由

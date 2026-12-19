@@ -270,13 +270,80 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
       <details class="help">
         <summary>审计说明</summary>
         <ul>
-          <li><b>记录什么</b>：代理池端点被移除、订阅被自动移除（刷新失败超过阈值）或人工删除订阅等系统与人工操作（时间、操作者、动作、结果与备注）。</li>
-          <li><b>与运行日志的区别</b>：本页是结构化审计事件（对代理池做了什么）；后台服务的文本运行日志见「运行日志」。</li>
-          <li><b>刷新</b>：点「刷新」重新加载最新记录。</li>
+          <li><b>记录范围</b>：任务导入与校验、词条译文与状态变更、术语新增/删除/翻译、代理端点与订阅移除，以及人工和系统自动发起的审计动作。</li>
+          <li><b>操作者</b>：「人工」表示界面或接口发起的操作；「系统」包括早期记录的兼容空值。</li>
+          <li><b>动作与结果</b>：动作和结果显示为中文名称，并保留原始代码；未登记的动作或结果按原始值显示。</li>
+          <li><b>目标与备注</b>：点目标可把它填入「关键词」，点任务 ID 可按任务筛选。备注可展开「详情」查看中文结构化字段；展开后可「复制原值」。</li>
+          <li><b>刷新与导出</b>：开启「自动刷新」后每 15 秒刷新一次，仅在审计页可见时运行；手动刷新和自动刷新都不改变筛选条件。导出 CSV 的范围是当前筛选条件下的全部匹配记录（不只是本页）。</li>
+          <li><b>时区与保留期</b>：时间按浏览器本地时区显示；记录保留期跟随「运行日志」页的日志保留期设置，超期由后台自动清理。</li>
         </ul>
       </details>
-      <div class="row toolbar"><div class="toolbar-group"><button id="auditRefreshBtn">刷新</button></div></div>
-      <pre id="auditLog"></pre>
+      <div class="row toolbar audit-toolbar">
+        <div class="toolbar-group">
+          <span class="toolbar-title">筛选条件</span>
+          <label>关键词 <input type="text" id="auditSearch" class="w200" maxlength="200" placeholder="目标 / 备注 / 动作代码"/></label>
+          <label>任务 ID <input type="text" id="auditTaskId" class="w160" maxlength="128" placeholder="按任务筛选"/></label>
+          <label>操作者
+            <select id="auditActor">
+              <option value="" selected>全部操作者</option>
+              <option value="user">人工</option>
+              <option value="system">系统</option>
+            </select>
+          </label>
+          <label>动作
+            <select id="auditAction">
+              <option value="" selected>全部动作</option>
+            </select>
+          </label>
+          <label>结果
+            <select id="auditResult">
+              <option value="" selected>全部结果</option>
+            </select>
+          </label>
+          <label>开始日期 <input type="date" id="auditFrom"/></label>
+          <label>结束日期 <input type="date" id="auditTo"/></label>
+        </div>
+      </div>
+      <div class="row toolbar audit-toolbar">
+        <div class="toolbar-group">
+          <span class="toolbar-title">查询与导出</span>
+          <label>每页
+            <select id="auditPageSize">
+              <option value="20" selected>20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </label>
+          <label class="audit-auto-toggle"><input type="checkbox" id="auditAuto"/> 自动刷新（15 秒）</label>
+          <button id="auditRefreshBtn" type="button">刷新</button>
+          <button id="auditExportBtn" type="button">导出 CSV</button>
+          <button id="auditResetBtn" type="button">重置筛选</button>
+        </div>
+      </div>
+      <div id="auditError" class="audit-error" role="alert" hidden>
+        <span id="auditErrorText"></span>
+        <button id="auditRetryBtn" type="button" class="small-btn">重试</button>
+      </div>
+      <div id="auditStatus" class="audit-status" role="status" aria-live="polite">正在加载审计日志…</div>
+      <p class="audit-note"><span id="auditRetentionText">审计记录跟随运行日志保留期自动清理；可在</span> <a href="#/logs">运行日志</a> 页调整「日志保留期」。</p>
+      <p id="auditTzNote" class="muted audit-note">时间按浏览器本地时区显示。</p>
+      <div id="auditTableWrap" class="table-wrap audit-table-wrap" hidden>
+        <table class="audit-table">
+          <thead>
+            <tr>
+              <th scope="col">时间</th>
+              <th scope="col">操作者</th>
+              <th scope="col">动作</th>
+              <th scope="col">目标 / 任务</th>
+              <th scope="col">结果</th>
+              <th scope="col">备注</th>
+            </tr>
+          </thead>
+          <tbody id="auditBody"></tbody>
+        </table>
+      </div>
+      <div id="auditEmpty" class="audit-empty" hidden>没有符合条件的审计记录。可调整筛选条件或点「重置筛选」。</div>
+      <div id="auditPager"></div>
     </section>
   </div>
   <div id="view-logs" class="view">

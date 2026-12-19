@@ -135,7 +135,7 @@ describe('storage', () => {
     expect(l.target).toBe('hi');
     expect(l.idx).toBe(0);
     expect(l.task_id).toBe('');
-    for (const name of ['idx_nodes_priority', 'idx_audit_created', 'idx_artifacts_task', 'idx_artifacts_expires', 'idx_ledger_task_idx', 'idx_ledger_task_state']) {
+    for (const name of ['idx_nodes_priority', 'idx_audit_created', 'idx_audit_task_ts', 'idx_audit_action_ts', 'idx_artifacts_task', 'idx_artifacts_expires', 'idx_ledger_task_idx', 'idx_ledger_task_state']) {
       const row = s.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(name) as { name?: unknown } | undefined;
       expect(row?.name, name).toBe(name);
     }

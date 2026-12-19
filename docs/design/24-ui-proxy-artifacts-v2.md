@@ -56,7 +56,7 @@
 ### F6 · 运行日志页
 - 手动刷新按钮；不自动轮询。
 - 按日期自动分批：前端按 `date` 分组展示，支持展开/折叠。
-- 按日查询：`GET /logs?date=YYYY-MM-DD` 或 `/audit?date=...`，只返回该日日志。
+- 按日查询：`GET /logs?date=YYYY-MM-DD`，只返回该日日志（审计日志的现行查询能力见 [10-logging-audit.md](10-logging-audit.md)）。
 - 默认保留 30 天可配置（`logRetentionDays`）；到期自动清理 `daemon.log`/审计记录。
 - 验收：点击刷新才更新；日期筛选生效；超过保留期的日志被清理。
 

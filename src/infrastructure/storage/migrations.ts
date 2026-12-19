@@ -290,6 +290,15 @@ export const MIGRATIONS: Migration[] = [
       } catch (e) { logSwallowed('migrations.ts', e); }
     },
   },
+  {
+    version: 8,
+    up: (db) => {
+      // v8 审计日志筛选索引：按任务/动作筛选后按时间倒序、同毫秒 id 倒序翻页，避免全表排序。
+      const run = (sql: string) => { try { db.exec(sql); } catch (e) { logSwallowed('migrations.ts', e); } };
+      run(`CREATE INDEX IF NOT EXISTS idx_audit_task_ts ON audit_log(task_id, ts DESC, id DESC)`);
+      run(`CREATE INDEX IF NOT EXISTS idx_audit_action_ts ON audit_log(action, ts DESC, id DESC)`);
+    },
+  },
 ];
 
 function tableExists(db: DatabaseSync, table: string): boolean {

@@ -27,7 +27,7 @@
 ## 监控
 - `GET /health` 存活探针（liveness）：仅表示进程已启动，不做任何依赖检查
 - `GET /readyz` 就绪探针（readiness）：执行 `SELECT 1` 验证 SQLite 可达；可达返回 200 `{ok:true,db:'reachable'}`，不可达返回 503 `{ok:false,db:'unreachable'}`。两端点均免鉴权，供 Docker HEALTHCHECK / 编排探针使用
-- `GET /audit` 审计日志
+- `GET /audit` 审计日志（分页/筛选）；`GET /audit/export` 按筛选条件导出 CSV
 - `GET /logs` 最近 100 行日志
 
 ## 性能

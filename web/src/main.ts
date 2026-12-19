@@ -58,6 +58,7 @@ function renderRoute() {
     else if (r === 'nodes') loadNodes();
   }
   if (r !== 'logs') { try { logsPage.stopLogsRealtime(); } catch (_) {} }
+  if (r !== 'audit') { try { auditPage.stopAuditRealtime(); } catch (_) {} }
   if (r === 'retranslate') loadRetranslate();
   if (r === 'artifacts') loadArtifacts();
   if (r === 'logs') loadLogs();
@@ -100,7 +101,6 @@ document.getElementById('tasksPauseAllBtn')?.addEventListener('click', async () 
   } catch (e) { showToast('暂停失败：' + (e instanceof Error ? e.message : String(e)), 'error'); }
   loadTasks();
 });
-document.getElementById('auditRefreshBtn')?.addEventListener('click', () => { loadAudit(); });
 document.getElementById('tasksKeyword')?.addEventListener('input', () => { state.pageState.tasks = 1; state.forceTaskRender = true; loadTasks(); });
 document.getElementById('tasksStatusFilter')?.addEventListener('change', () => { state.pageState.tasks = 1; state.forceTaskRender = true; loadTasks(); });
 
@@ -108,7 +108,7 @@ async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
   try {
-    await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadAudit(), loadLogs(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
+    await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadLogs(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -146,6 +146,8 @@ ctx = {
 glossaryPage.initGlossaryHandlers(ctx);
 proxyPage.initProxyHandlers(ctx);
 logsPage.initLogsHandlers(ctx);
+auditPage.initAuditHandlers(ctx);
+if (currentRoute() === 'audit') loadAudit();
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
