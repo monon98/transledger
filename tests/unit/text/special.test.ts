@@ -177,6 +177,7 @@ describe('isIdTokenText', () => {
     'EV096 - Garret', 'EV002-Caramelo', 'EV040-Succ st11', 'EV047 boss',
     'GAL+ YOakshireRebuildCloseup06', 'HO_fairy-default', 'HO_ghost-red-black',
     'MTool_Meta_DO_NOT_REMOVE {"meta":1}',
+    '--KATSISACTIVATED---', '---Emekrsrestglobal---', 'Treasure map 1#', 'Weapons 2#',
   ];
   it.each(included)('includes %j', (t) => {
     expect(isIdTokenText(t)).toBe(true);
@@ -286,7 +287,7 @@ describe('isCamelCaseCommand', () => {
 });
 
 describe('isQuoteFragmentText', () => {
-  const included = ['"KatelynFace_2', '"Wanted', '" slot', '10px "', "'RSCinzel',", "' OUTPUT"];
+  const included = ['"KatelynFace_2', '"Wanted', '" slot', '10px "', "'RSCinzel',", "' OUTPUT", 'KaraFace02","index', '15","onClickSound', '100","pan'];
   it.each(included)('includes %j', (t) => { expect(isQuoteFragmentText(t)).toBe(true); });
   const excluded = [
     '"Hello world," she said.', "'补给品'？", 'He said "hi there" today.', "Ni'lvyan Scale Vest",
@@ -319,6 +320,8 @@ describe('isCodeExpressionText', () => {
     '0.5 * $gameParty.agility', '/ $gameTroop.agility', 'font color="white"',
     "' + target.hp;", "text += '/' + target.mhp;", 'userHitRate - targetEvadeRate',
     "!== 'missile'", 'i++', '--count', 'x-1',
+    'x * 2', '0.5 + noise * 0.5', 'sin(t) * 0.5', 'clamp(v, 0.0, 1.0)', 'd.x * 2.0',
+    '500 + 500 * clickTimes / 120', 'i = 0; i < length;', '1 * x', '0.35 + 0.65 * N',
   ];
   it.each(included)('includes %j', (t) => { expect(isCodeExpressionText(t)).toBe(true); });
   const excluded = [
@@ -327,6 +330,9 @@ describe('isCodeExpressionText', () => {
     "Huh? What's that--", 'I could come with--', 'MaxHP Number X-Axis',
     'game-icons.net, CC BY 3.0', 'Add-Type -TypeDefinition @',
     'user.isActor is cute.', '', '   ',
+    'Heal +', 'Use +10% HP', 'Level 5 + 5', 'A + B', 'Attack +1', 'Fire + Ice', 'Press + to open menu',
+    '+5 Max HP', '+2 hp', '+1 ATK', '+30% Max HP', '2, 5%', '150%, 20', '---Stage1---',
+    '+5 hit', '+1 str', '-Tier2-', '-Tier3-',
   ];
   it.each(excluded)('excludes %j', (t) => { expect(isCodeExpressionText(t)).toBe(false); });
 });
@@ -393,6 +399,9 @@ describe('isShaderCodeText', () => {
     'tine + 1.0, 0.5 + _sign * 0.5, 1.5 + _sign * 0.5',
     'Scene_Test1,Scene_Test2,Scene_Test3',
     'uniform float alpha;',
+    'uSampler, fragCoord', 'd.x, -d.y', 'text.y, text.x', 'filterClamp.x, filterClamp.z',
+    'Pi0.yy, Pi1.yy', 'mask, vMaskCoord', '-dir.y, dir.x',
+    'uniform, vTextureCoord',
   ];
   it.each(included)('includes %j', (t) => { expect(isShaderCodeText(t)).toBe(true); });
   const excluded = [
@@ -408,6 +417,7 @@ describe('isShaderCodeText', () => {
     'HahahaYYAAAAHHH!',
     'vector silhouettes for the premium menus',
     'Hello world',
+    'Click the attack button.', 'uSampler is ready to use.', 'The wind is blowing.',
   ];
   it.each(excluded)('excludes %j', (t) => { expect(isShaderCodeText(t)).toBe(false); });
 });
@@ -426,6 +436,11 @@ describe('isPluginDiagnosticText', () => {
     'RS_Elites pick',
     'live RS_Summons 168',
     'live RS_Balance over RS_PremiumBattle 238 over Olivia 8747',
+    'Steamworks failed to initialize.',
+    'Steamworks is not Initialized.',
+    'Unable to get stats for achievement. Is Steamworks Initialized?',
+    'An error occurred when attempting to get player count. Is Steamworks Initialized?',
+    'Battle System OTB Error',
   ];
   it.each(included)('includes %j', (t) => { expect(isPluginDiagnosticText(t)).toBe(true); });
   const excluded = [
@@ -433,6 +448,9 @@ describe('isPluginDiagnosticText', () => {
     'RS_Credits epilogue card and more',
     'Requires attention.',
     'Hello world',
+    'Steamworks error messages are useful.',
+    'Steamworks is a platform.',
+    'Battle System is ready',
     '',
   ];
   it.each(excluded)('excludes %j', (t) => { expect(isPluginDiagnosticText(t)).toBe(false); });
@@ -443,11 +461,17 @@ describe('isCssDeclarationText', () => {
     '@font-face',
     '@media',
     '@a',
+    'rgba',
     '1px solid #1a1a1a',
     '0px 0px 0px 0px #999',
     '0px 0px 0px #999',
     '1px 1px 0 #222',
     '2px dashed #fff',
+    'text/css', 'audio/mp4', 'image/png',
+    '-webkit-playsinline', 'webkitbeginfullscreen', '-ms-content-zooming',
+    'rgba(0, 0, 0, 0.5)', 'rgba(255, 255, 255, 0)',
+    '1.2em sans-serif', "1.5em 'RSCinzel'", '1.2em Arial, sans-serif',
+    'Consolas, Andale Mono, monospace', ', -1px -1px 0 rgba', '-1px -1px 0 rgba(0,0,0,0.5)',
   ];
   it.each(included)('includes %j', (t) => { expect(isCssDeclarationText(t)).toBe(true); });
   const excluded = [
@@ -456,6 +480,11 @@ describe('isCssDeclarationText', () => {
     'Hello world',
     '#14151f',
     '@font-face is my favorite rule',
+    'The border color is rgba(0, 0, 0, 0.5)',
+    'Use text/css for stylesheets',
+    'Select Arial, sans-serif font',
+    'This is -webkit-playsinline now',
+    'Mseumentrance', 'MSGCORE', 'MSP', '50% HP Color', '25% HP Color',
     '',
   ];
   it.each(excluded)('excludes %j', (t) => { expect(isCssDeclarationText(t)).toBe(false); });

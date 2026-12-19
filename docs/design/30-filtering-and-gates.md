@@ -57,16 +57,16 @@ flowchart TD
 | 6 | `control-sequence` | code | `\N[..]`/`\C[..]` 等控制码开头行，剥离转义与方括号后无 ≥3 字母词 |
 | 7 | `dollar-ref` | code | 纯变量链 `$gameVariables.value`、纯 $ 表达式，或脚本比较式（`$line -eq 'on` 类 `-eq/-ne/-le` 等运算符） |
 | 8 | `colon-number` | code | 「标识符: 数字」编号标签整行，后续可跟冒号数字组（如 `potion: 176`；冒号后非纯数字不命中） |
-| 9 | `quote-fragment` | code | 引号碎片：双引号奇数且以引号开头/结尾的截断串（`"KatelynFace_2`、`10px "`），或单引号开头的列表碎片（`'RSCinzel',`）。自然对白残片不命中：多词、含空白与小写词、无强代码符号（`;{}=<>[]+*\|&$` 等）的片段要放过（如 `" does not exist in the texture cache`、`'s wound closes.`、`"If found`）；中文引语与成句引语不命中 |
-| 10 | `id-token` | id | 字母+数字后缀的资源编号、蛇形单 token（单下划线起即可，如 `use_item`、`_cw`；全大写前缀+下划线如 `HO_fairy-default`、`HP_Meter` 同样命中）、事件/资源编号（`EV096 - Garret`、`GAL+ YOakshire…`）、MTool 元数据（`MTool_Meta_*`）、长字母数字交错串、全大写标签+数字参数行（`MOUSE ICON 1516`；单个全大写词+数字如 LEVEL 5 与正常句子如 `EV001 is ready!` 不命中） |
+| 9 | `quote-fragment` | code | 引号碎片：双引号奇数且以引号开头/结尾的截断串（`"KatelynFace_2`、`10px "`），单引号开头的列表碎片（`'RSCinzel',`），或 JSON 键值/数组残片（`KaraFace02","index`、`15","onClickSound`）。自然对白残片不命中：多词、含空白与小写词、无强代码符号（`;{}=<>[]+*\|&$` 等）的片段要放过（如 `" does not exist in the texture cache`、`'s wound closes.`、`"If found`）；中文引语与成句引语不命中 |
+| 10 | `id-token` | id | 字母+数字后缀的资源编号、蛇形单 token（单下划线起即可，如 `use_item`、`_cw`；全大写前缀+下划线如 `HO_fairy-default`、`HP_Meter` 同样命中）、事件/资源编号（`EV096 - Garret`、`GAL+ YOakshire…`）、编辑器事件标记（`--KATSISACTIVATED---`）、带序号标签（`Treasure map 1#`）、MTool 元数据（`MTool_Meta_*`）、长字母数字交错串、全大写标签+数字参数行（`MOUSE ICON 1516`；单个全大写词+数字如 LEVEL 5 与正常句子如 `EV001 is ready!` 不命中） |
 | 11 | `resource-path` | id | 无空白资源路径：末尾斜杠、或最后一段带扩展名、或三段以上（如 `img/doodads/`、`data/enemies.json`；普通单词斜杠组合如 and/or 不命中），或协议相对 URL（`//forums.../`） |
 | 12 | `filename` | id | 文件名整条：无空白、已知资产扩展名结尾（如 `Doodads.json`、`.png`） |
 | 13 | `code-comment` | code | 整行代码注释：`// ...`、`/* ...` 开头（允许多行片段）；协议相对 URL（`//forums.rpgmakerweb.com/`）不命中；正文中夹 `//` 不命中 |
-| 14 | `code-expression` | code | 纯成员链（小写对象/已知全局/三段带驼峰，如 `user.isActor`、`TextManager.item`）、强代码运算符/赋值短表达式（`&&`、`===`、`=>`、`+=`、`?.`、`i++` 等）、`return/throw/new/typeof/delete/await + 表达式`，或带成员访问/驼峰的算术式（`m.mhp*0.2`、`userHitRate - targetEvadeRate`）。句末 `.`/`!`/`?`、含中文、普通英文短语、连字符/对话破折号（`that--`、`X-Axis`）不命中 |
+| 14 | `code-expression` | code | 纯成员链（小写对象/已知全局/三段带驼峰，如 `user.isActor`、`TextManager.item`）、强代码运算符/赋值短表达式（`&&`、`===`、`=>`、`+=`、`?.`、`i++` 等）、`return/throw/new/typeof/delete/await + 表达式`，带成员访问/驼峰的算术式（`m.mhp*0.2`、`userHitRate - targetEvadeRate`），或短代数字符与数学函数组成的公式片段（`* 0.25 + 1.0`、`500 + 500 * clickTimes / 120`、`max(v1, v2)`）。句末 `.`/`!`/`?`、含中文、普通英文短语、连字符/对话破折号（`that--`、`X-Axis`）、游戏数值/标签（`+5 Max HP`、`+2 hp`、`+1 ATK`、`2, 5%`、`-Tier2-`、`---Stage1---`）不命中 |
 | 15 | `plugin-requirement` | code | 插件依赖提示行：`Requires/Req YEP_xxx(.ext)`，支持 `This requires`、多个插件以 `&`/`and`/`,`/`/` 连接，可带末尾句号；不含 `YEP_` 插件名的普通 requires 句子不命中 |
-| 16 | `shader-code` | code | GLSL/着色器代码：预处理指令、`gl_*` 内建与 `texture2D/3D/Cube/2DArray` 调用、`vec/mat/sampler2D` 等强类型、`uniform/varying/attribute/precision/inout/layout/const` 声明、`uniform2f` 等 setter、`float` 声明/类型函数/声明表、带下划线的逗号或运算符参数片段。普通英文短语、含句末点的说明文字与 camelCase 拟声不命中 |
-| 17 | `plugin-diagnostic` | code | 插件/库技术提示：`PIXI.* has been removed/deprecated`、`The xxx has been moved to … please use`、`floating point textures not available`、`no child_process`、`RS_* needs …`、`RS_*` 阶段日志（pick/victory/step/layout 等）及 `live RS_*` 调试行；普通 `RS_Credits epilogue card` 标题不命中 |
-| 18 | `css-declaration` | code | CSS 标记/声明：`@font-face`、`@media` 等 at-rule 或 `@a` 单字母标记；长度/关键字与末尾十六进制色值组成的样式值（`1px solid #1a1a1a`、`0px 0px 0px #999`、`1px 1px 0 #222`）。自然颜色说明 `The color is #fff` 不命中 |
+| 16 | `shader-code` | code | GLSL/着色器代码：预处理指令、`gl_*` 内建与 `texture2D/3D/Cube/2DArray` 调用、`vec/mat/sampler2D` 等强类型、`uniform/varying/attribute/precision/inout/layout/const` 声明、`uniform2f` 等 setter、`float` 声明/类型函数/声明表、带下划线的逗号或运算符参数片段，以及着色器变量/向量分量片段（`uSampler, coord`、`filterClamp.x, filterClamp.z`、`Pf1.xy, Pf0.z`、`d.x, max`）。普通英文短语、含句末点的说明文字、含英文虚词的文本与 camelCase 拟声不命中 |
+| 17 | `plugin-diagnostic` | code | 插件/库技术提示：`PIXI.* has been removed/deprecated`、`The xxx has been moved to … please use`、`floating point textures not available`、`no child_process`、`RS_* needs …`、`RS_*` 阶段日志（pick/victory/step/layout 等）、`live RS_*` 调试行、Steamworks 初始化/成就查询提示（`Unable to … Is Steamworks Initialized?`、`Steamworks failed to initialize.`、`Battle System OTB Error`）；普通 `RS_Credits epilogue card` 标题不命中 |
+| 18 | `css-declaration` | code | CSS/Web 标记与声明：`@font-face`、`@media` 等 at-rule 或 `@a` 单字母标记；MIME 类型（`text/css`、`audio/mp4`）；浏览器前缀属性/事件（`-webkit-playsinline`、`webkitfullscreenchange`、`-ms-content-zooming`）；颜色函数（`rgba(0, 0, 0, 0.5)`、`rgba`）；字体简写与字体族列表（`12px Arial`、`bold 58px Georgia, "Times New Roman", serif`、`Consolas, Andale Mono, monospace`）；长度/关键字与末尾色值组成的样式值（`1px solid #1a1a1a`、`0px 0px 0px #999`、`1px 1px 0 #222`、`1px 1px 0 rgba`）。自然颜色说明 `The color is #fff`、`50% HP Color`、`Mseumentrance`/`MSGCORE`/`MSP` 等正文/名称不命中 |
 | 19 | `pascal-command` | command | 大驼峰指令名：无空白、长度 ≥4、≥2 大写 + ≥1 小写（如 `ShowMessage`） |
 | 20 | `camel-command` | command | 小驼峰单 token 指令名：小写开头、含小写→大写跳变、无空白、长 ≥4（如 `onClickSound`、`isPause`；iPhone 类品牌单字为已知误判面） |
 | 21 | `command-sequence` | command | 含驼峰化合物 token 的短命令串 |
@@ -79,6 +79,7 @@ flowchart TD
 - 2026-12-17 移除 `single-capital-word` 规则（原规则把 `Frame`、`Patch`、`Oakshire`、`Leave`、`Complete` 等自然词/专名/标签整行判成指令 skip）：单个首字母大写词交给正常翻译；全量校验规则版本升至 `rv2`，存量 `no_translation` 重判后不再命中跳过规则的条目转为待译入队。
 - 2026-12-18 增补三条高置信度技术规则（`code-comment`/`code-expression`/`plugin-requirement`），扩展 `id-token` 覆盖事件/资源/下划线编号；同时收紧 `quote-fragment`，多词自然对白残片不再误判为代码。全量校验规则版本升至 `rv3`，存量 `no_translation` 重判释放；生产库 118,275 条去重原文只读回放中，旧 `quote-fragment` 误伤 43 条（41 条当前 `no_translation`），新规则命中：注释 65、表达式 2,204、插件依赖 13、ID 700（均为规则直接命中，部分与旧规则重叠）。
 - 2026-12-19 再增补三条高置信度技术规则（`shader-code`/`plugin-diagnostic`/`css-declaration`），并扩展 `id-token` 覆盖尾随下划线、数字/年份前缀与井号标记；全量校验规则版本升至 `rv4`，存量 `no_translation` 重判释放。生产库 118,275 条去重原文只读回放：旧规则未命中 102,616 条中，新规则独有命中 shader 224、plugin diagnostic 76、css 10；新一批手工保留原文集合中，旧规则未覆盖 312 条，现覆盖 265 条（剩 47），并已排除 `float away`、带句末点的英文说明句、`RS_Credits epilogue card` 等正文误伤。
+- 2026-12-19 第三轮：不新增规则 id，扩展 `code-expression`（短代数/数学函数公式片段）、`shader-code`（变量与向量分量片段）、`plugin-diagnostic`（Steamworks 诊断与 OTB 错误行）、`css-declaration`（MIME/前缀/颜色函数/字体简写/字体族/阴影尾部 rgba）、`quote-fragment`（JSON 键值残片）与 `id-token`（事件标记、带序号标签）；全量校验规则版本升至 `rv5`。生产库 118,275 条去重原文只读回放（2026-12-19 03:12 CST 快照）：相对 rv4 旧规则，新规则独有命中 821（code-expression 500、shader-code 104、quote-fragment 80、id-token 74、css-declaration 40、plugin-diagnostic 23）；手工保留原文集合 3,083 条中旧规则覆盖 1,043、新规则后覆盖 1,644（新增 601），仍剩 1,439。已排除 `+5 Max HP`、`+2 hp`、`+1 ATK`、`2, 5%`、`-Tier2-`、`Mseumentrance`、`MSGCORE`、`MSP`、`50% HP Color` 等误伤。
 - 这些规则的历史背景与逐类正反例见 `tests/unit/text/special.test.ts`、`rules.test.ts`。
 - 2026-12-15 增补（源于 ManualTransFile 任务未译残片复盘）：色值、纯符号、文件名、协议相对 URL、小驼峰指令、引号碎片、脚本比较运算符、全大写标签+数字参数、蛇形放宽至单下划线——均只拦"整条即残片"形态，不扩到含正文词的句子；单引号奇数（撇号）、无 CJK 短条、数字重条、≤3 字短条经抽样确认误伤面大，明确不设规则。
 
@@ -86,7 +87,7 @@ flowchart TD
 
 候选译文逐条判定，判定顺序：发送前保护恢复（标签占位符还原、`#` 换行还原）→ 术语门禁 → 结构/语义检查。
 
-术语占位符严格校验先于上述检查：存在占位符的候选必须每个预期 token 恰出现一次且无游离 token；
+术语占位符严格校验先于上述检查：存在占位符的候选先归一化引擎常见改形（引号/括号包裹、半剥括号，如 `“T0”`、`⟦T1♪`、`T0⟧`），再要求每个预期 token 恰出现一次且无游离 token；完全裸 `T0` 仍不放行；
 失败原因（`missing`/`duplicate`/`unexpected`）落 warn 日志、失败项名 `term-placeholder`，
 且该候选不写入 `entry_versions`（详见 28 号 §5、34 号 §5）。
 

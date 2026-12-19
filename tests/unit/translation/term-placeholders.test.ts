@@ -124,6 +124,13 @@ describe('termPlaceholdersOk / restoreTermPlaceholders', () => {
     expect(termPlaceholdersOk('T0 与 T1 相对', ph)).toBe(false);
   });
 
+  it('quote-wrapped and half-stripped tokens normalize back to strict tokens', () => {
+    expect(validateTermPlaceholders('“T0” 与 【T1】', ph).ok).toBe(true);
+    expect(restoreTermPlaceholders('“T0” 与 【T1】', ph)).toEqual({ text: 'Dragon 与 泽菲尔之刃', ok: true });
+    expect(termPlaceholdersOk('⟦T1♪ 与 T0⟧', ph)).toBe(true);
+    expect(restoreTermPlaceholders('⟦T1♪ 与 T0⟧', ph)).toEqual({ text: '泽菲尔之刃 与 Dragon', ok: true });
+  });
+
   it('empty expectation always passes', () => {
     expect(termPlaceholdersOk('anything ⟦T5⟧', [])).toBe(true);
     expect(validateTermPlaceholders('anything ⟦T5⟧', [])).toEqual({ ok: true, reasons: [], missing: [], duplicated: [], unexpected: [] });
@@ -166,5 +173,9 @@ describe('termPlaceholdersFixedIntact', () => {
 
   it('keep token duplicated does not fail', () => {
     expect(termPlaceholdersFixedIntact('⟦T0⟧ ⟦T1⟧ ⟦T1⟧', ph)).toBe(true);
+  });
+
+  it('fixed token with wrapped or half-stripped decorations stays intact', () => {
+    expect(termPlaceholdersFixedIntact('“T0” 与 ⟦T1♪', ph)).toBe(true);
   });
 });

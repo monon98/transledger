@@ -102,7 +102,7 @@ describe('gate-fail collection over all nodes', () => {
   const storages: Storage[] = [];
   afterAll(() => {
     for (const s of storages) { try { s.db.close(); } catch { /* 已关闭 */ } }
-    for (const t of ['gfc-adopt', 'gfc-allfail', 'gfc-structure', 'gfc-dedupe', 'gfc-recover']) {
+    for (const t of ['gfc-adopt', 'gfc-allfail', 'gfc-keep-old', 'gfc-structure', 'gfc-dedupe', 'gfc-recover']) {
       rmSync(join(process.cwd(), 'data', 'output', `${t}.json`), { force: true });
     }
     rmSync(dir, { recursive: true, force: true });
@@ -136,6 +136,14 @@ describe('gate-fail collection over all nodes', () => {
     expect(row.state).toBe('needs_retranslate');
     expect(String(row.target)).toBe(SOURCE);
     expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(String(row.error ?? '')).toContain('term-placeholder');
+    expect(versions).toEqual([]);
+  }, 30000);
+
+  it('零候选降级保留重译前的旧译文，不覆盖为原文', async () => {
+    const { row, versions } = await runCase('gfc-keep-old', { state: 'needs_retranslate', target: '旧译文保留' }, 'drop-fixed', 'drop-fixed');
+    expect(row.state).toBe('needs_retranslate');
+    expect(String(row.target)).toBe('旧译文保留');
     expect(String(row.error ?? '')).toContain('term-placeholder');
     expect(versions).toEqual([]);
   }, 30000);

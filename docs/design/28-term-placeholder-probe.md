@@ -80,6 +80,7 @@
 ## 5. 局限与运行时要求
 
 - 每形态仅 15 次样本，15/15 只说明高存活、不证明零失败率；运行时必须保留严格计数硬校验：
+  校验前仅对期望 token 归一化引擎常见改形（引号/括号包裹、半剥括号如 `“T0”`、`⟦T1♪`、`T0⟧`）；完全裸 `T0` 仍判失败；
   占位符缺失/重复/多余 → 本条不结算，走既有换节点重试链，失败项名 `term-placeholder`；
   校验失败的候选不写入 `entry_versions`，并在 warn 日志记录 `missing`/`duplicate`/`unexpected`
   明细、涉及的占位符字符串与节点；节点统计累计 checks/passed/failed/reasons/strings。

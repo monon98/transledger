@@ -197,6 +197,9 @@ export function isIdTokenText(text: string): boolean {
   if (/^MTool_Meta_[A-Za-z0-9_]+\b/.test(t)) return true;
   if (/^EV\d{2,}(?:\s*[-–—:]\s*[A-Za-z0-9_ +.'/&()]+|\s+[A-Za-z0-9_ +.'/&()]+)?$/.test(t)) return true;
   if (/^GAL\+(?:\s+[A-Za-z0-9_+.'-]+(?:\s+[A-Za-z0-9_+.'-]+)*)?$/.test(t)) return true;
+  // 编辑器事件标记（--KATSISACTIVATED---）与带序号标签（Treasure map 1#）
+  if (/^--+[A-Za-z][A-Za-z0-9_]*--+$/.test(t)) return true;
+  if (/^[A-Za-z][A-Za-z0-9 _-]*\s+\d+#$/.test(t)) return true;
   // 井号标记（#sort、#pD.）与代码成员引用（MiniSignal#has）：无空白技术 token
   if (/^#[A-Za-z][\w./-]*$/.test(t)) return true;
   if (/^[A-Za-z_$][\w$]*#[\w$]+$/.test(t)) return true;
@@ -379,8 +382,46 @@ export function isCodeCommentText(text: string): boolean {
  * 判断是否为代码表达式/成员访问整条（无需翻译）。
  * 仅命中保守形态：`user.isActor` 类成员链（小写对象/已知全局/三段带驼峰）、
  * 含强代码运算符（`&&`/`===`/`=>`/复合赋值等）或赋值的短表达式、带成员访问的
- * 算术/布尔/返回表达式；句末带 `.`/`!`/`?` 的句子、纯英文短语、中文文本不命中。
+ * 算术/布尔/返回表达式、只含短标识符/数字与运算符的纯算术片段；
+ * 句末带 `.`/`!`/`?` 的句子、含长英文单词的短语、中文文本不命中。
  */
+const MATH_FUNCTION_NAMES = new Set([
+  'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'abs', 'min', 'max',
+  'pow', 'exp', 'exp2', 'log', 'log2', 'sqrt', 'floor', 'ceil', 'fract',
+  'mod', 'clamp', 'mix', 'step', 'smoothstep', 'dot', 'cross', 'normalize',
+  'length', 'distance', 'texture2d', 'texturecube', 'radians', 'degrees',
+  'noise', 'fbm', 'rand', 'hash',
+]);
+const MATH_FRAGMENT_CHARS = /^[\w$.,;:+\-*/%^~()\[\]\s<>=!&|]+$/;
+const GAMEPLAY_STAT_WORDS = new Set([
+  'hp', 'mp', 'sp', 'xp', 'exp', 'atk', 'def', 'mat', 'mdf', 'agi', 'luk',
+  'crit', 'dmg', 'gold', 'level', 'lv',
+]);
+
+/** 保守识别纯算术/向量公式片段，排除含正常英文词或缺少数学信号的短标签。 */
+function isMathFragmentText(t: string): boolean {
+  if (!MATH_FRAGMENT_CHARS.test(t)) return false;
+  if (/^[-_=*~#]{2,}/.test(t) || /[-_=*~#]{2,}$/.test(t)) return false;
+  if (/^-[A-Za-z0-9]+-$/.test(t)) return false;
+  const words = t.match(/[A-Za-z_$][\w$]*/g) ?? [];
+  const plainWords = words.filter((w) => /^[A-Za-z]+$/.test(w));
+  const hasMathCall = /\(/.test(t) && words.some((w) => MATH_FUNCTION_NAMES.has(w.toLowerCase()));
+  if (!/[+\-*/^]/.test(t) && !hasMathCall) return false;
+  const hasSignal = /\d/.test(t) || /\.[A-Za-z]/.test(t)
+    || words.some((w) => MATH_FUNCTION_NAMES.has(w.toLowerCase()));
+  if (!hasSignal) return false;
+  if (plainWords.some((w) => w.length >= 4 && !MATH_FUNCTION_NAMES.has(w.toLowerCase()))) return false;
+  // 含大写普通词（Max、HP、ATK 等）视为数值文案，而非纯代码
+  if (plainWords.some((w) => w.length >= 2 && w !== w.toLowerCase())) return false;
+  if (plainWords.some((w) => GAMEPLAY_STAT_WORDS.has(w.toLowerCase()))) return false;
+  const unqualified = plainWords.filter((w) => w.length >= 2 && !MATH_FUNCTION_NAMES.has(w.toLowerCase()));
+  if (unqualified.length >= 2) return false;
+  // 带空白的数值文案（如 "+5 hit"）若没有代码标识/调用信号，则不当作代码片段
+  const hasCodeToken = words.some((w) => /[a-z][A-Z]/.test(w) || /[_$]/.test(w)) || /[_$;()]/.test(t);
+  if (/\s/.test(t) && unqualified.length > 0 && !hasCodeToken && !hasMathCall) return false;
+  return true;
+}
+
 export function isCodeExpressionText(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 240) return false;
@@ -410,6 +451,7 @@ export function isCodeExpressionText(text: string): boolean {
   if (!/\s/.test(t) && /^[A-Za-z_$][\w$]*-[0-9]+$/.test(t)) return true;
   if (memberAccess && (arithmetic || hasCall)) return true;
   if (hasCamel && arithmetic) return true;
+  if (t.length <= 160 && isMathFragmentText(t)) return true;
   return false;
 }
 
@@ -422,8 +464,15 @@ export function isCodeExpressionText(text: string): boolean {
  *  - uniform/varying/attribute/precision/inout/layout 后紧跟类型声明，
  *    或 float/float x/float x, float y 等类型声明/参数列表；
  *  - 逗号或运算符分隔的代码命名片段（含下划线/驼峰/大写常量的参数表）。
+ *  - 着色器变量/向量分量片段（uSampler、uWind、d.x、filterClamp.x、Pi0.yy 等），
+ *    排除含常见英文虚词/普通单词的文本。
  * 普通英文短语（如 float away、plain float phrase）不命中；带句末标点的句子不命中。
  */
+const SHADER_FRAGMENT_TOKEN = /\b(?:uSampler\d*|uWind|uTime|uLayer|uCam|uRes|uLow|filterClamp|filterArea|vTextureCoord|vMaskCoord|vMapCoord|aVertexPosition|aSize|gl_FragColor|gl_FragCoord|gl_Position|texture2D|textureCube)\b/;
+const SHADER_SWIZZLE = /\b[A-Za-z_][A-Za-z0-9_]*\.[xyzwrgba]{1,4}\b/;
+const SHADER_PROSE_WORDS = /\b(?:the|and|or|is|are|was|were|be|been|being|to|of|in|on|for|with|that|this|these|those|you|your|it|as|at|by|from|not|if|when|then|else|must|should|can|will|would|please|use|using|select|press|click|move|create|add|remove|set|get|find|open|close|show|hide|make|put|take|give|check|ensure|keep|hold|enable|disable)\b/i;
+const SHADER_FRAGMENT_CHARS = /^[\w\s.,+\-*/%<>=&|()[\];:]+$/;
+
 export function isShaderCodeText(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 8000 || /[\u3400-\u9fff]/.test(t)) return false;
@@ -441,6 +490,15 @@ export function isShaderCodeText(text: string): boolean {
   if (new RegExp(`^(?:float|int|bool|uint)\\s+[A-Za-z_]\\w*\\s*\\(`).test(t)) return true;
   const parts = t.split(/\s*(?:,|;|\r?\n)\s*/).filter(Boolean);
   if (parts.length >= 2 && parts.every((p) => new RegExp(`^(?:(?:${qualifier}|lowp|mediump|highp|flat|smooth|centroid|in|out)\\s+)*${type}(?:\\s+[A-Za-z_]\\w*)?(?:\\s*\\[[^\\]]*\\])?$`).test(p))) return true;
+  // 着色器变量/分量片段（d.x、uSampler, clamp、filterClamp.x, filterClamp.z 等）；
+  // 仅限短代码字符集且不含常见英文虚词，避免误伤包含插件名的说明句。
+  if (
+    t.length <= 400
+    && SHADER_FRAGMENT_CHARS.test(t)
+    && !/[.!?]\s*$/.test(t)
+    && !SHADER_PROSE_WORDS.test(t)
+    && (SHADER_FRAGMENT_TOKEN.test(t) || SHADER_SWIZZLE.test(t))
+  ) return true;
   // 代码式参数/标识符片段：不得带句末标点/感叹号、不得是重复字母拟声词，
   // 且须有下划线作为代码信号；句末点（`UI. Place`、`always.`）视为正文，避免误伤带插件名的英文句子。
   if (
@@ -473,22 +531,57 @@ export function isPluginDiagnosticText(text: string): boolean {
   if (/^RS_[A-Za-z0-9_]+\s+(?:pick|victory|trees|cleanup|apply|step|when|inject|prune|list|strip|handler|preload|shader|layout|refit|snap|switched off)$/.test(t)) return true;
   // 实时调试行：live RS_xxx 123 / live RS_xxx over RS_yyy 238 over Olivia 8747
   if (/^live\s+RS_[A-Za-z0-9_]+(?:\s+(?:over\s+)?[A-Za-z0-9_$.'-]+){1,12}$/.test(t)) return true;
+  // Steamworks 初始化/成就查询诊断，以及战斗系统 OTB 错误行
+  if (/^Steamworks\b[^.!?\n]*(?:failed to initialize|is not initialized|initialization failed|has not been initialized)\b[^.!?\n]*\.?$/i.test(t)) return true;
+  if (/^(?:Unable to|An error occurred when attempting to)\b[^\n]*\bIs Steamworks Initialized\?/i.test(t)) return true;
+  if (/^Battle System [A-Z0-9]+(?: [A-Z0-9]+)* Error$/.test(t)) return true;
   return false;
 }
 
 /**
- * 判断是否为 CSS 规则或样式值（跳过翻译）。
+ * 判断是否为 CSS/Web 标记或样式值（跳过翻译）。
  * 命中：@font-face / @media 等 at-rule、`@a` 单字母标记、
- *  只由 CSS 长度/关键字与末尾十六进制色值组成的声明片段（`1px solid #1a1a1a`、`0px 0px 0px #999`）。
+ *  MIME 类型、浏览器前缀属性/事件、完整颜色函数、字体简写与字体族列表、
+ *  只由 CSS 长度/关键字与末尾色值组成的声明片段（`1px solid #1a1a1a`、`0px 0px 0px #999`）。
  * 普通颜色说明（`The color is #fff`）、含正文的句子不命中。
  */
+const CSS_FONT_GENERIC = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded',
+]);
+
+function isCssFontFamilyPart(part: string): boolean {
+  const p = part.trim();
+  if (!p) return false;
+  if (/^(?:"[^"]+"|'[^']+')$/.test(p)) return true;
+  if (CSS_FONT_GENERIC.has(p.toLowerCase())) return true;
+  return /^[A-Z][A-Za-z0-9-]*(?:\s+[A-Z][A-Za-z0-9-]*){0,3}$/.test(p);
+}
+
+function isCssFontFamilyList(s: string): boolean {
+  const parts = s.split(',').map((part) => part.trim());
+  return parts.length > 0 && parts.every(isCssFontFamilyPart);
+}
+
 export function isCssDeclarationText(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 200 || /[\u3400-\u9fff]/.test(t)) return false;
   if (/^@[a-z]$/i.test(t)) return true;
   if (/^@(?:font-face|media|keyframes|import|supports|charset|namespace|page|layer|container|property|counter-style|font-feature-values|document|viewport)(?:\s*\{[^{}]*\})?$/i.test(t)) return true;
+  if (/^(?:rgba?|hsla?)$/i.test(t)) return true;
+  if (/^(?:application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9][a-z0-9.+-]*(?:\s*;.*)?$/i.test(t)) return true;
+  if (/^(?:-(?:webkit|moz|ms|o)-[a-z][a-z0-9-]*|(?:webkit|moz|ms)(?:-[a-z][a-z0-9-]*|[a-z][A-Za-z0-9]*))$/.test(t)) return true;
+  if (/^(?:rgba?|hsla?)\([^()]{1,100}\)$/i.test(t)) return true;
+  const fontConstant = '(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]00)';
+  const fontSize = '\\d*\\.?\\d+(?:px|em|rem|pt|vh|vw)';
+  const fontShorthand = new RegExp(`^(?:(?:${fontConstant})\\s+)*${fontSize}(?:\\s*/\\s*\\d*\\.?\\d*(?:px|em|rem|%)?)?\\s+(.+)$`).exec(t);
+  const fontFamily = fontShorthand?.[1] ?? '';
+  if (fontFamily && isCssFontFamilyList(fontFamily)) return true;
+  const familyParts = t.split(',').map((part) => part.trim());
+  if (familyParts.length >= 2 && familyParts.some((part) => CSS_FONT_GENERIC.has(part.toLowerCase())) && familyParts.every(isCssFontFamilyPart)) return true;
   const token = '(?:-?\\d*\\.?\\d+(?:px|em|rem|%|vh|vw|pt|deg|s|ms)|-?0(?:\\.0+)?|solid|dashed|dotted|double|none|auto|normal|bold|bolder|lighter|italic|oblique|uppercase|lowercase|capitalize|center|left|right|top|bottom|middle|absolute|relative|fixed|sticky|static|block|inline|inline-block|flex|grid|hidden|visible|scroll|pointer|transparent|inherit|initial|unset|repeat|no-repeat|cover|contain|break-word|nowrap|pre|pre-wrap|monospace|sans-serif|serif)';
-  return new RegExp(`^(?:(?:${token})\\s+){1,8}#[0-9a-fA-F]{3,8}$`, 'i').test(t);
+  const shadow = t.replace(/^[,\s]+/, '');
+  return new RegExp(`^(?:(?:${token})\\s+){1,8}(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?)(?:\\([^()]{1,100}\\))?)$`, 'i').test(shadow);
 }
 
 /**
@@ -530,6 +623,8 @@ function isNaturalQuoteFragment(t: string): boolean {
 export function isQuoteFragmentText(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 120) return false;
+  // JSON 键值/数组残片：`KaraFace02","index`、`15","onClickSound`
+  if (/^[A-Za-z0-9_.$+-]+", ?"[A-Za-z_$][\w$]*$/.test(t)) return true;
   const dq = (t.match(/"/g) ?? []).length;
   if (dq % 2 === 1 && (t.startsWith('"') || t.endsWith('"'))) {
     if (isNaturalQuoteFragment(t)) return false;

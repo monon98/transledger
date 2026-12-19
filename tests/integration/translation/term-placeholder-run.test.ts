@@ -12,7 +12,7 @@ import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { createRunTranslationService } from '../../../src/application/translation/run-translation.js';
 import { createProxyPool } from '../../../src/application/proxy/proxy-pool.js';
 
-const ctl = vi.hoisted(() => ({ mode: 'preserve' as 'preserve' | 'strip' }));
+const ctl = vi.hoisted(() => ({ mode: 'preserve' as 'preserve' | 'strip' | 'wrap' }));
 
 vi.mock('../../../src/infrastructure/nodes/free/google-node.js', () => ({
   GoogleFreeNode: class {
@@ -25,6 +25,7 @@ vi.mock('../../../src/infrastructure/nodes/free/google-node.js', () => ({
       const mapSeg = (seg: string) => {
         let out = seg.replace(/Attack/g, '攻击').replace(/the /g, '').replace(/with/g, '使用').replace(/now/g, '现在');
         if (ctl.mode === 'strip') out = out.replaceAll('⟦', '').replaceAll('⟧', '');
+        if (ctl.mode === 'wrap') out = out.replace(/⟦T0⟧/g, '⟦T0♪').replace(/⟦T1⟧/g, '“T1”');
         return out;
       };
       const text = req.text.split('\n####\n').map(mapSeg).join('\n####\n');
@@ -84,7 +85,7 @@ describe('term placeholder run path', () => {
   const storages: Storage[] = [];
   afterAll(() => {
     for (const s of storages) { try { s.db.close(); } catch { /* 已关闭 */ } }
-    for (const t of ['tph-preserve', 'tph-strip']) {
+    for (const t of ['tph-preserve', 'tph-strip', 'tph-wrap']) {
       rmSync(join(process.cwd(), 'data', 'output', `${t}.json`), { force: true });
     }
     rmSync(dir, { recursive: true, force: true });
@@ -140,5 +141,23 @@ describe('term placeholder run path', () => {
     expect(freeStats?.placeholderStats.failed).toBeGreaterThanOrEqual(1);
     expect(freeStats?.placeholderStats.reasons.missing).toBeGreaterThanOrEqual(1);
     expect(freeStats?.placeholderStats.strings).toEqual(expect.arrayContaining(['⟦T0⟧', '⟦T1⟧']));
+  }, 30000);
+
+  it('node rewriting tokens to quote-wrapped/half-stripped forms still restores and adopts', async () => {
+    ctl.mode = 'wrap';
+    const storage = createStorage(join(dir, 'wrap.db'));
+    storages.push(storage);
+    const source = seedTask(storage.db, 'tph-wrap');
+    const { svc, runningTasks } = makeSvc(storage);
+    await svc.runTask('tph-wrap');
+    await vi.waitFor(() => { expect(runningTasks.has('tph-wrap')).toBe(false); }, { timeout: 15000, interval: 50 });
+    const row = storage.db.prepare('SELECT source,target,state,state_reason,error FROM ledger WHERE task_id=? AND idx=0').get('tph-wrap') as any;
+    expect(row.state).toBe('translated');
+    expect(String(row.target)).toContain('Dragon');
+    expect(String(row.target)).toContain('泽菲尔之刃');
+    expect(String(row.target)).not.toContain('⟦T');
+    expect(String(row.target)).not.toContain('T0');
+    expect(String(row.target)).not.toContain('T1');
+    expect(row.source).toBe(source);
   }, 30000);
 });

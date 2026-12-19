@@ -123,6 +123,27 @@ function countTermPlaceholders(text: string): Map<string, number> {
   return counts;
 }
 
+/**
+ * 归一化引擎对术语占位符的常见改形（仅在存在期望 token 时执行，避免误伤普通文本）：
+ * - 引号/括号包裹：`“T0”`、`"T0"`、`【T0】`、`[T0]`、`（T0）`；
+ * - 半剥括号：`⟦T0`、`T0⟧`、`⟦T0♪`；
+ * - 完全剥括号的裸 `T0` 不归一化，仍按严格计数判缺失。
+ */
+function normalizeTermPlaceholderVariants(text: string, placeholders: readonly TermPlaceholder[]): string {
+  if (!text || placeholders.length === 0) return text;
+  const left = '[⟦\\[【“"\'‘「『《〈(（{♪♫]';
+  const right = '[⟧\\]】”"\'’」』》〉)）}♪♫]';
+  let out = text;
+  for (const p of placeholders) {
+    const m = /^⟦T(\d+)⟧$/.exec(p.token);
+    if (!m) continue;
+    const n = m[1];
+    const re = new RegExp(`(?<![A-Za-z0-9_])(?:${left}\\s*T${n}\\s*${right}?|T${n}\\s*${right})(?![A-Za-z0-9_])`, 'g');
+    out = out.replace(re, p.token);
+  }
+  return out;
+}
+
 export type TermPlaceholderFailureReason = 'missing' | 'duplicate' | 'unexpected';
 
 /**
@@ -141,7 +162,7 @@ export function validateTermPlaceholders(text: string, placeholders: readonly Te
   if (placeholders.length === 0) {
     return { ok: true, reasons: [], missing: [], duplicated: [], unexpected: [] };
   }
-  const counts = countTermPlaceholders(text);
+  const counts = countTermPlaceholders(normalizeTermPlaceholderVariants(text, placeholders));
   const expected = new Set<string>();
   const missing: string[] = [];
   const duplicated: string[] = [];
@@ -172,7 +193,7 @@ export function termPlaceholdersOk(text: string, placeholders: readonly TermPlac
  * kind 缺失的老占位符按非 fixed 对待（生产路径均经 applyTermPlaceholders 带 kind 创建）。
  */
 export function termPlaceholdersFixedIntact(text: string, placeholders: readonly TermPlaceholder[]): boolean {
-  const counts = countTermPlaceholders(text);
+  const counts = countTermPlaceholders(normalizeTermPlaceholderVariants(text, placeholders));
   const expected = new Set(placeholders.map(p => p.token));
   for (const p of placeholders) {
     if (p.kind === 'fixed' && counts.get(p.token) !== 1) return false;
@@ -183,8 +204,9 @@ export function termPlaceholdersFixedIntact(text: string, placeholders: readonly
 
 /** 收方还原：把每个 token 换回还原值（失败时尽力还原已到 token，ok=false 由调用方判负）。 */
 export function restoreTermPlaceholders(text: string, placeholders: readonly TermPlaceholder[]): { text: string; ok: boolean } {
-  const ok = termPlaceholdersOk(text, placeholders);
-  let out = text;
+  const normalized = normalizeTermPlaceholderVariants(text, placeholders);
+  const ok = termPlaceholdersOk(normalized, placeholders);
+  let out = normalized;
   for (const p of placeholders) out = out.split(p.token).join(p.restore);
   return { text: out, ok };
 }

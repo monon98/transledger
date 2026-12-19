@@ -580,7 +580,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           // 写入台账：统一单次结算。本批结算写入包一层事务（≤30 条逐条语句原为各自自动提交，WAL 下开销与掉电窗口都大）；
           // 每 25 条让出点先提交再续开，避免长事务持锁。每条既有 try/catch 兜单个语句失败，整批异常才回滚本分片。
           // 门禁未过补译清单：结算先落待选择，事务提交后由失败收集阶段串行遍历剩余节点补译
-          const pendingCollect: Array<{ pos: number; tried: Set<string>; sourceText: string }> = [];
+          const pendingCollect: Array<{ pos: number; tried: Set<string>; sourceText: string; priorTarget: string }> = [];
           let settleTxnOpen = false;
           try { storage.db.exec('BEGIN IMMEDIATE'); settleTxnOpen = true; } catch (e) { logSwallowed('run-translation.ts', e); }
           try {
@@ -712,7 +712,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               const triedNodes = new Set<string>(failedSources);
               triedNodes.add(nodeId);
               if (reuseHit?.nodeId) triedNodes.add(reuseHit.nodeId);
-              pendingCollect.push({ pos: i, tried: triedNodes, sourceText });
+              // 零候选降级时需恢复重译前的旧译文；target 已在本轮待选择阶段回落为原文
+              pendingCollect.push({ pos: i, tried: triedNodes, sourceText, priorTarget: priorTarget && priorTarget !== sourceText ? priorTarget : '' });
             }
             if (resolved.requeue) {
               // t8b：批量/节点运输错误整条回 pending，下一轮换节点/代理重试（不写 failed/待选择）
@@ -825,7 +826,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 try { candidateCount = countEntryVersions(storage.db, id, bb.idx); } catch (e) { logSwallowed('run-translation.ts', e); }
                 if (candidateCount === 0) {
                   try {
-                    storage.db.prepare("UPDATE ledger SET state='needs_retranslate' WHERE task_id=? AND idx=? AND state='retranslated'").run(id, bb.idx);
+                    if (pc.priorTarget) {
+                      storage.db.prepare("UPDATE ledger SET state='needs_retranslate', target=? WHERE task_id=? AND idx=? AND state='retranslated'").run(pc.priorTarget, id, bb.idx);
+                    } else {
+                      storage.db.prepare("UPDATE ledger SET state='needs_retranslate' WHERE task_id=? AND idx=? AND state='retranslated'").run(id, bb.idx);
+                    }
                     log.info({ taskId: id, idx: bb.idx, error: lastFailNames }, 'pending selection has no candidate versions; downgraded to needs_retranslate');
                   } catch (e) { logSwallowed('run-translation.ts', e); }
                 }
