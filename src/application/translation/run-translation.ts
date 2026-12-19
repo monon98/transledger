@@ -21,6 +21,7 @@ import { LocalLlamaNode } from '../../infrastructure/nodes/local/llama-node.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
 import { Scheduler } from '../../application/scheduler/scheduler.js';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../application/scheduler/types.js';
+import { NodeLoadTracker } from '../../application/scheduler/load-tracker.js';
 import { classifyTranslationFailure } from '../../application/translation/failure-classifier.js';
 import { GlobalBatchBudget } from '../../application/translation/global-budget.js';
 import { ResourcePressureMonitor } from '../../application/translation/resource-pressure.js';
@@ -86,6 +87,16 @@ async function batchAdultFlags(texts: string[]): Promise<boolean[]> {
 
 // 节点耗时与占位符观测（load-aware 先行）：按任务×节点累计调用数/成功/失败/总耗时，
 // 并累计占位符校验通过与失败及涉及的占位符字符串，运行结束落 info 日志供后续调度权重与占位符形态对比。
+type BatchSeparatorStats = {
+  attempts: number;
+  matched: number;
+  mismatched: number;
+  tooFew: number;
+  tooMany: number;
+  emptySegments: number;
+  emptyResponses: number;
+  failedResponses: number;
+};
 type NodeTimingEntry = {
   calls: number;
   ok: number;
@@ -96,6 +107,7 @@ type NodeTimingEntry = {
   placeholderFail: number;
   placeholderReasons: Record<string, number>;
   placeholderStrings: Set<string>;
+  separatorStats: BatchSeparatorStats;
 };
 const nodeTiming = new Map<string, Map<string, NodeTimingEntry>>();
 function nodeTimingFor(taskId: string, nodeId: string): NodeTimingEntry {
@@ -103,7 +115,11 @@ function nodeTimingFor(taskId: string, nodeId: string): NodeTimingEntry {
   if (!per) { per = new Map(); nodeTiming.set(taskId, per); }
   let cur = per.get(nodeId);
   if (!cur) {
-    cur = { calls: 0, ok: 0, fail: 0, totalMs: 0, placeholderChecks: 0, placeholderPass: 0, placeholderFail: 0, placeholderReasons: {}, placeholderStrings: new Set() };
+    cur = {
+      calls: 0, ok: 0, fail: 0, totalMs: 0,
+      placeholderChecks: 0, placeholderPass: 0, placeholderFail: 0, placeholderReasons: {}, placeholderStrings: new Set(),
+      separatorStats: { attempts: 0, matched: 0, mismatched: 0, tooFew: 0, tooMany: 0, emptySegments: 0, emptyResponses: 0, failedResponses: 0 },
+    };
     per.set(nodeId, cur);
   }
   return cur;
@@ -119,6 +135,21 @@ function recordNodePlaceholderValidation(taskId: string, nodeId: string, placeho
   for (const reason of validation.reasons) cur.placeholderReasons[reason] = (cur.placeholderReasons[reason] ?? 0) + 1;
   for (const p of placeholders) cur.placeholderStrings.add(p.token);
 }
+// 批量分隔符回包质量：r.ok=false / 空响应单独计数，只有成功且非空的回包才参与段数匹配统计。
+function recordBatchSeparatorResult(taskId: string, nodeId: string, expectedParts: number, parts: readonly string[], ok: boolean, hasText: boolean): void {
+  const cur = nodeTimingFor(taskId, nodeId);
+  const stats = cur.separatorStats;
+  stats.attempts += 1;
+  if (!ok) { stats.failedResponses += 1; return; }
+  if (!hasText) { stats.emptyResponses += 1; return; }
+  if (parts.length === expectedParts) stats.matched += 1;
+  else {
+    stats.mismatched += 1;
+    if (parts.length < expectedParts) stats.tooFew += 1;
+    else stats.tooMany += 1;
+  }
+  stats.emptySegments += parts.filter((p) => p.trim().length === 0).length;
+}
 function nodeTimingSnapshot(taskId: string): {
   nodeId: string;
   calls: number;
@@ -127,6 +158,7 @@ function nodeTimingSnapshot(taskId: string): {
   avgMs: number;
   totalMs: number;
   placeholderStats: { checks: number; passed: number; failed: number; reasons: Record<string, number>; strings: string[] };
+  separatorStats: BatchSeparatorStats;
 }[] {
   const per = nodeTiming.get(taskId);
   if (!per) return [];
@@ -144,6 +176,7 @@ function nodeTimingSnapshot(taskId: string): {
       reasons: { ...v.placeholderReasons },
       strings: [...v.placeholderStrings].sort(),
     },
+    separatorStats: { ...v.separatorStats },
   })).sort((a, b) => b.calls - a.calls);
 }
 
@@ -163,6 +196,8 @@ export interface RunTranslationServiceDeps {
   getTermAnalysisState: (id: string) => { complete: boolean; skipped: boolean; terms: number; error: string | null };
   sanitizeName: (s: unknown) => string;
   getRetentionDays: (storage: Storage, key: string, def: number) => number;
+  /** 可选：注入共享节点负载观测（测试或嵌入式调用）；缺省为当前服务实例内部创建。 */
+  nodeLoadTracker?: NodeLoadTracker;
 }
 
 export const createRunTranslationService = (deps: RunTranslationServiceDeps) => {
@@ -194,6 +229,9 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     (info) => log.debug(info, 'global budget wait'),
     resourceMonitor,
   );
+  // 节点负载观测跨任务共享（同一服务实例），让新任务继承近期节点健康与延迟趋势；
+  // 运行重启后清零。调度器仍保留每次运行的冷却/失败状态与优先级排序。
+  const nodeLoadTracker = deps.nodeLoadTracker ?? new NodeLoadTracker();
   const runTask = async (rawId: string, targetLangInput?: string): Promise<Record<string, unknown>> => {
     const id = sanitizeName(rawId);
     const targetLang = typeof targetLangInput === 'string' && targetLangInput ? targetLangInput : 'zh-CN';
@@ -234,7 +272,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         const byIdx = byIdxMap;
         const q = createQueueService(storage.db);
         // 调度器：从数据库读取已启用节点，按优先级/失败率选择；失败则记录并冷却
-        const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG);
+        const sched = new Scheduler(DEFAULT_SCHEDULER_CONFIG, nodeLoadTracker);
         const nodeRegistry = new NodeRegistry();
         nodeRegistry.add(new GoogleFreeNode());
         nodeRegistry.add(new GoogleInternalNode());
@@ -365,6 +403,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
               if (!bb.termPlaceholders?.length) return null;
               const validation = validateTermPlaceholders(rawText ?? '', bb.termPlaceholders);
               recordNodePlaceholderValidation(id, onNode, bb.termPlaceholders, validation);
+              sched.recordPlaceholderValidation(onNode, validation.ok);
               if (!validation.ok) {
                 log.warn({
                   taskId: id,
@@ -470,16 +509,37 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 const proxyArg = fixedProxyArg;
                 usedProxy = fixedUsedProxy;
                 if (supportsBatch) {
-                  const _t0 = Date.now(); const r = await adapter.translate({ text: combinedText, targetLang, proxy: proxyArg }); recordNodeTiming(id, nodeId, Date.now() - _t0, r.ok);
+                  const _t0 = Date.now();
+                  const r = await adapter.translate({ text: combinedText, targetLang, proxy: proxyArg });
+                  const elapsedMs = Date.now() - _t0;
+                  recordNodeTiming(id, nodeId, elapsedMs, r.ok);
                   // §4.2 切分：按独占行 #### 切分（保持段内换行）
-                  const parts = splitBatchResult(r.text ?? '');
+                  const rawText = r.text ?? '';
+                  const parts = splitBatchResult(rawText);
+                  const hasText = rawText.trim().length > 0;
+                  sched.recordCall(nodeId, elapsedMs, r.ok && hasText);
+                  recordBatchSeparatorResult(id, nodeId, batch.length, parts, r.ok, hasText);
+                  if (r.ok && hasText) sched.recordBatchOutcome(nodeId, parts.length === batch.length);
                   if (parts.length === batch.length) {
-                    results = parts.map((p: string) => ({ ok: r.ok && (p ?? '').trim().length > 0, text: p, error: r.error }));
+                    results = parts.map((p: string) => ({ ok: r.ok && p.trim().length > 0, text: p, error: r.error }));
                   } else {
-                    log.warn({ taskId: id, nodeId, batchSize: batch.length, partsLength: parts.length }, 'batch separator count mismatch, falling back to sequential per-item translation');
+                    if (r.ok && hasText) {
+                      const mismatchType = parts.length < batch.length ? 'too_few' : 'too_many';
+                      log.warn({
+                        taskId: id, nodeId, batchSize: batch.length, partsLength: parts.length,
+                        expectedParts: batch.length, actualParts: parts.length, mismatchType,
+                        emptySegments: parts.filter((p) => p.trim().length === 0).length,
+                      }, 'batch separator count mismatch, falling back to sequential per-item translation');
+                    } else {
+                      log.warn({ taskId: id, nodeId, batchSize: batch.length, ok: r.ok, hasText, textLength: rawText.length }, 'batch response unavailable, falling back to sequential per-item translation');
+                    }
                     results = [];
                     for (const b of batch) {
-                      const _t1 = Date.now(); const rr = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg }); recordNodeTiming(id, nodeId, Date.now() - _t1, rr.ok);
+                      const _t1 = Date.now();
+                      const rr = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
+                      const elapsedFallbackMs = Date.now() - _t1;
+                      recordNodeTiming(id, nodeId, elapsedFallbackMs, rr.ok);
+                      sched.recordCall(nodeId, elapsedFallbackMs, rr.ok && (rr.text ?? '').trim().length > 0);
                       results.push({ ok: rr.ok, text: rr.text ?? '', ...(rr.error ? { error: rr.error } : {}) });
                     }
                   }
@@ -515,7 +575,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   results = [];
                   let firstFail: { ok: boolean; text: string; error?: string | undefined; source?: string | undefined; status?: number | undefined } | undefined;
                   for (const b of batch) {
-                    const _t2 = Date.now(); const r = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg }); recordNodeTiming(id, nodeId, Date.now() - _t2, r.ok);
+                    const _t2 = Date.now();
+                    const r = await adapter.translate({ text: b.text, targetLang, proxy: proxyArg });
+                    const elapsedMs = Date.now() - _t2;
+                    recordNodeTiming(id, nodeId, elapsedMs, r.ok);
+                    sched.recordCall(nodeId, elapsedMs, r.ok && (r.text ?? '').trim().length > 0);
                     results.push({ ok: r.ok, text: r.text ?? '', error: r.error });
                     if (r.ok) allFailed = false;
                     if (!r.ok && !firstFail) firstFail = { ok: r.ok, text: r.text ?? '', error: r.error, source: b.text, status: r.status };
@@ -787,7 +851,9 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                   const adapter: TranslationNode = adapterMap.get(candId) ?? new GoogleFreeNode();
                   const _t3 = Date.now();
                   const r = await adapter.translate({ text: bb.text, targetLang, proxy: fixedProxyArg });
-                  recordNodeTiming(id, candId, Date.now() - _t3, r.ok);
+                  const elapsedCandidateMs = Date.now() - _t3;
+                  recordNodeTiming(id, candId, elapsedCandidateMs, r.ok);
+                  sched.recordCall(candId, elapsedCandidateMs, r.ok && (r.text ?? '').trim().length > 0);
                   if (!r.ok) {
                     const ft = classifyTranslationFailure({ ok: false, text: r.text ?? '', ...(r.error ? { error: r.error } : {}) }, r.status, bb.text);
                     if (ft === 'rate_limited') sched.recordPairFailure(fixedUsedProxy, candId, r.error ?? ft, 60000);

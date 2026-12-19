@@ -104,15 +104,20 @@ flowchart TD
 
 ## 3. 详细：调度器（`src/application/scheduler/scheduler.ts`）
 
-### 3.1 选节点：过滤 → 排序 → 轮询
+### 3.1 选节点：过滤 → 排序 → 负载感知加权轮询
 
 `pickNode(item, failedSources, avoidNodeId?, proxyKey?)` 三步：
 
 1. **过滤**（`eligibleNodes`）：只留 `enabled`（指已装进调度器的 `schedNodes`，即 DB 启用行）、不在本条 `failedSources`、不在节点级冷却、且（传入 proxyKey 时）不在该 `proxyKey::nodeId` 组合冷却中的节点。
 2. **排序**（`sortNodes`）：`priority` 高者优先；同优先级批量节点优先；再 `maxChars` 大者优先；最后 `failureRate` 低者优先。其中 `failureRate` 不是实时值——运行启动时按 `failure_count/10` 从 DB 行折算后冻结为快照，本轮运行中成功清零不回写该快照（落库的 `failure_count` 在下轮启动才生效）。
-3. **轮询**（round-robin）：在排序结果上取 `rrCounter % len` 并递增计数器，避免最高优先级节点独占。故「优先级最高」不等于「必被选中」，同优先级组内按轮询分摊。
+3. **负载感知加权轮询**（smooth weighted round-robin）：在排序结果上用动态权重分摊选择次数，避免最高优先级节点独占。权重由 `NodeLoadTracker` 的运行时观测计算：
+   - `okRate`（调用可用率）、`placeholderRate`（占位符校验通过率）、`batchMatchRate`（成功非空批回包的分隔符匹配率）分别经 EWMA（alpha=0.2）平滑；有样本时按 `0.25+0.75*okRate`、`0.5+0.5*placeholderRate`、`0.5+0.5*batchMatchRate` 折减，无样本项不惩罚。
+   - 延迟：成功调用样本 ≥5 时，以候选节点中最快成功延迟为基准，因子 `clamp(最快延迟/本节点延迟, 0.35, 1)`；成功样本不足不惩罚。失败调用不计入延迟，避免快速失败伪装成低延迟节点。
+   - 在飞负载：权重再除以 `1 + nodeInFlight`，在健康度相同时优先空闲节点。
+   - 单节点最终权重下限 0.05，坏节点仍有探索机会；无观测或权重相等时选择序列退化为原顺序轮询（`a,b,c,a,b,c`）。
+   - 观测由 `createRunTranslationService` 创建一个 `NodeLoadTracker` 并注入每次运行的 `Scheduler`，因此同一服务实例内的任务共享近期观测；进程重启后清零。运行路径在每次 `adapter.translate` 后上报调用结果/耗时，在占位符校验后上报通过/失败，在成功非空批回包后上报分隔符是否匹配。
 
-明确不做的筛选：`item.kind` 与节点 `adult` 均不参与过滤（`eligibleNodes` 不读它们），即旧文 `content-aware` 按 EntryKind/capabilities 路由在现行 `pickNode` 中不存在；负载/配额感知（`load-aware`）亦不存在。`queue.preferred_node` 有值时，认领与运行两处都跳过 `pickNode` 直接用该节点（无启用/冷却复核），此为显式指定通道。
+明确不做的筛选：`item.kind` 与节点 `adult` 均不参与过滤（`eligibleNodes` 不读它们），即旧文 `content-aware` 按 EntryKind/capabilities 路由在现行 `pickNode` 中不存在；配额感知未实现（`load-aware` 仅作用于选择权重，不动态修改节点 `priority`、`max_concurrent` 或全局并发上限）。`queue.preferred_node` 有值时，认领与运行两处都跳过 `pickNode` 直接用该节点（无启用/冷却复核），此为显式指定通道。
 
 ### 3.2 重译避开上次节点
 
@@ -138,7 +143,7 @@ flowchart TD
 
 - **上限**：候选批字符预算 = `floor(节点 max_chars × 80%)`（`TARGET_RATIO=0.8`，与 §3.1 的 DB 行 `maxChars` 取数一致），且条数封顶 **30 条**（`BATCH_CAP`）。计量口径为发送后文本（标签保护后）长度，后续每条计入分隔符 6 字符（`\n####\n`）；第一条即使单条超预算也必入批（空批时不拒绝），其后累计超预算即停。
 - **分隔**：支持批量的节点（DB 行 `batch=1` 且批内条数 >1）用 `joinBatch` 以独占一行 `####`（`\n####\n`）拼接为一次 `translate` 调用，回包按同一独占行正则切分（段不做 trim）；节点 `batch=0` 或单条时逐条调用同一节点同一代理。
-- **切分段数不符回退**：合并回包切分数 ≠ 批内条数时，记警告并在**同一节点、同一代理**下逐条重发，不换节点、不换代理。
+- **切分段数不符回退**：只有节点成功返回且文本非空的批量响应才按独占行 `####` 切分并与批内条数比对（节点失败或空响应另记，不计为分隔符错误）；段数 ≠ 批内条数时记警告（含 `expectedParts`/`actualParts`/`mismatchType`/`emptySegments`）并在**同一节点、同一代理**下逐条重发，不换节点、不换代理。
 - **字面 `####` 预检**：候选内任一条源文含字面 `####`，该批改单发第一条（其余条目留待再认领），避免假边界吞后文——预检只看候选批，不改其后批次。
 - **发送前预处理**：认领时统一走 `send-text.ts`（`\#` 转真实换行、标签占位保护，源文另存 `sourceText` 供门禁），单行调用式等文本形态的跳过保护规则见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1（`call-expression` 等谓词），本文只点到此衔接。
 
@@ -176,7 +181,7 @@ flowchart TD
 - 内容路由（瞬时标签、不落库）：认领时按原文现算 EntryKind（code/keep/plain）与 adult 标记（content-shield sexual 类别检测，关模糊匹配）。code 类优先本地节点、adult 条目优先 adult 能力节点，无候选时均回退全池防饿死；批量认领前瞻窗口（前 30 条）内出现 adult 条目则整批按 adult 选节点。
 - 任务耗时：tasks.run_started_at/run_finished_at（运行启停各写一次，取最近一次运行），GET /tasks 透出 runDurationMs，前端列表「耗时」列（进行中显示已运行时长）。
 - 全局预算与资源压力：GlobalBatchBudget 模块级共享在飞计数+FIFO 队列，上限取条目并发设置与代理可用数较小者；ResourcePressureMonitor 以 RSS 占上限百分比三级（80% 高压暂停放行/65% 滞后解除/60% 中压不递增，env TRANSLATE_MEM_* 可调）+ 事件循环 p95 判定，状态变化落 resource pressure transition 观测日志。
-- load-aware 观测：节点级调用数/成功/失败/总耗时按任务×节点累计，运行结束在 task run done 落 nodeStats 供权重分析；nodeStats 另含每个节点的 `placeholderStats`（checks/passed/failed/reasons/strings，字符串为该节点实际校验到的术语占位符集合），占位符校验失败同时落 warn 日志（taskId、idx、nodeId、reasons、missing/duplicated/unexpected、placeholders），便于后续比较不同占位符形态；调度权重算法本体未做，见 19 号清单待办项。
+- load-aware 观测：节点级调用数/成功/失败/总耗时按任务×节点累计，运行结束在 task run done 落 nodeStats 供权重分析；nodeStats 另含每个节点的 `placeholderStats`（checks/passed/failed/reasons/strings，字符串为该节点实际校验到的术语占位符集合），占位符校验失败同时落 warn 日志（taskId、idx、nodeId、reasons、missing/duplicated/unexpected、placeholders），便于后续比较不同占位符形态。`separatorStats` 记录批量分隔符回包情况：attempts 覆盖全部批量调用，failedResponses 为 r.ok=false，emptyResponses 为 r.ok=true 但文本为空，二者单独计数、不混入分隔符匹配；成功非空回包按实际段数与批大小计入 matched 或 mismatched，并细分 tooFew/tooMany 与 emptySegments。`batch separator count mismatch` 警告仅在成功非空回包段数不符时记录，并带 expectedParts/actualParts/mismatchType/emptySegments；失败/空回包改记 `batch response unavailable`。上述观测同时经 `NodeLoadTracker` 实时反馈到 §3.1 的调度权重；单测 `tests/unit/scheduler/load-aware.test.ts`，运行路径接线集成测试 `tests/integration/translation/load-aware-observations.test.ts`。
 ## 附录：与旧文档的关系
 
 | 旧文档 | 与本文关系 |

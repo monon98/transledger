@@ -3,6 +3,15 @@
  */
 
 import type { SchedulableNode, ScheduleItem, SchedulerConfig } from './types.js';
+import { NodeLoadTracker } from './load-tracker.js';
+
+const MIN_WEIGHT = 0.05;
+const LATENCY_MIN_SAMPLES = 5;
+const LATENCY_FACTOR_FLOOR = 0.35;
+
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
 
 /** 节点运行结果。 */
 
@@ -16,9 +25,9 @@ export class Scheduler {
   private pairCooldowns = new Map<string, number>(); // proxyKey::nodeId -> until timestamp（组合限流冷却）
   private failureCounts = new Map<string, number>();
   private inFlightCounts = new Map<string, number>(); // nodeId -> 在飞批次数（认领登记、结算后释放）
-  private rrCounter = 0; // 轮询计数：按优先级排序后的可用节点轮流选，避免最高优先级节点独占
+  private weightStates = new Map<string, number>(); // weighted round-robin 累计权重（平滑轮询）
 
-  constructor(private config: SchedulerConfig) {}
+  constructor(private config: SchedulerConfig, private loadTracker: NodeLoadTracker = new NodeLoadTracker()) {}
 
   /** 将条目加入待处理队列。 */
   enqueue(item: ScheduleItem) { this.pending.push(item); }
@@ -42,6 +51,21 @@ export class Scheduler {
 
   /** 节点在飞批次数（认领时登记、结算后释放）。 */
   nodeInFlight(nodeId: string): number { return this.inFlightCounts.get(nodeId) ?? 0; }
+
+  /** 记录一次适配器调用观测（由运行路径在每次调用后上报）。 */
+  recordCall(nodeId: string, latencyMs: number, ok: boolean): void {
+    this.loadTracker.recordCall(nodeId, latencyMs, ok);
+  }
+
+  /** 记录一次占位符校验观测。 */
+  recordPlaceholderValidation(nodeId: string, ok: boolean): void {
+    this.loadTracker.recordPlaceholder(nodeId, ok);
+  }
+
+  /** 记录成功非空批量回包的分隔符匹配观测。 */
+  recordBatchOutcome(nodeId: string, matched: boolean): void {
+    this.loadTracker.recordBatchOutcome(nodeId, matched);
+  }
 
   /** 节点并发上限：maxConcurrent>0 时生效，未配置/0 表示不限。 */
   nodeLimit(nodeId: string): number {
@@ -107,6 +131,37 @@ export class Scheduler {
   /** 设置可用节点列表。 */
   setNodes(nodes: SchedulableNode[]) { this.nodes = nodes; }
 
+  /** 当前候选中最快成功调用的延迟（用于相对延迟归一化）；样本不足返回 null。 */
+  private latencyReference(nodes: SchedulableNode[]): number | null {
+    let fastest: number | null = null;
+    for (const node of nodes) {
+      const snapshot = this.loadTracker.snapshot(node.id);
+      if (!snapshot || snapshot.latencySamples < LATENCY_MIN_SAMPLES || snapshot.latencyMs <= 0) continue;
+      fastest = fastest === null ? snapshot.latencyMs : Math.min(fastest, snapshot.latencyMs);
+    }
+    return fastest;
+  }
+
+  /**
+   * 节点动态权重：观测健康度 + 相对延迟 + 在飞负载。
+   * 无观测样本的节点保持权重 1；所有惩罚项都有下限，坏节点仍保留探索机会，不会饿死。
+   */
+  private effectiveWeight(node: SchedulableNode, latencyReference: number | null): number {
+    let weight = 1;
+    const snapshot = this.loadTracker.snapshot(node.id);
+    if (snapshot) {
+      if (snapshot.calls > 0) weight *= 0.25 + 0.75 * clamp01(snapshot.okRate);
+      if (snapshot.placeholderSamples > 0) weight *= 0.5 + 0.5 * clamp01(snapshot.placeholderRate);
+      if (snapshot.batchSamples > 0) weight *= 0.5 + 0.5 * clamp01(snapshot.batchMatchRate);
+      if (latencyReference !== null && snapshot.latencySamples >= LATENCY_MIN_SAMPLES && snapshot.latencyMs > 0) {
+        weight *= Math.max(LATENCY_FACTOR_FLOOR, Math.min(1, latencyReference / snapshot.latencyMs));
+      }
+    }
+    const inFlight = this.nodeInFlight(node.id);
+    if (inFlight > 0) weight /= 1 + inFlight;
+    return Math.max(MIN_WEIGHT, weight);
+  }
+
   /**
    * 为条目选择一个节点；无可用节点返回 null。
    * @param item 待调度条目。
@@ -117,9 +172,27 @@ export class Scheduler {
     const elig = this.eligibleNodes(item, failedSources, avoidNodeId, proxyKey);
     if (elig.length === 0) return null;
     const sorted = this.sortNodes(elig);
-    const node = sorted[this.rrCounter % sorted.length] ?? null;
-    if (node) this.rrCounter++;
-    return node;
+    // 平滑加权轮询（smooth weighted round-robin）：无观测/权重相等时退化为顺序轮询，
+    // 观测到失败、高延迟、占位符或分隔符问题、在飞负载后按权重分摊。
+    const eligibleIds = new Set(sorted.map((n) => n.id));
+    for (const id of this.weightStates.keys()) {
+      if (!eligibleIds.has(id)) this.weightStates.delete(id);
+    }
+    const latencyRef = this.latencyReference(sorted);
+    let totalWeight = 0;
+    const scored = sorted.map((node) => {
+      const weight = this.effectiveWeight(node, latencyRef);
+      const current = (this.weightStates.get(node.id) ?? 0) + weight;
+      this.weightStates.set(node.id, current);
+      totalWeight += weight;
+      return { node, current };
+    });
+    let picked = scored[0]!;
+    for (const candidate of scored) {
+      if (candidate.current > picked.current) picked = candidate;
+    }
+    this.weightStates.set(picked.node.id, picked.current - totalWeight);
+    return picked.node;
   }
 
   /**
