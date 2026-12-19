@@ -346,6 +346,7 @@ document.getElementById('proxyImportUrlBtn')!.addEventListener('click', async ()
   } catch (e) {
     status.textContent = '导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e));
     showToast('导入失败：' + (e instanceof Error ? (e as { message?: string })?.message : String(e)), 'error');
+    await loadProxy().catch(() => {});
   }
 });
 let proxyRefreshRunning = false;
@@ -437,7 +438,7 @@ document.getElementById('proxyMaxActive')!.addEventListener('change', async (e) 
 document.getElementById('proxyImportBtn')!.addEventListener('click', async () => {
   const yaml = (document.getElementById('proxyYaml') as HTMLTextAreaElement).value;
   const status = document.getElementById('proxyStatus')!;
-  if (!yaml.trim()) { status.textContent = '请先粘贴 Clash YAML'; showToast('请先粘贴 Clash YAML', 'error'); return; }
+  if (!yaml.trim()) { status.textContent = '请先粘贴订阅内容'; showToast('请先粘贴订阅内容', 'error'); return; }
   status.textContent = '导入中…';
   try {
     const r = await api('/proxy/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml }) });

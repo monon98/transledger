@@ -14,6 +14,50 @@ describe('proxy pool (WP2.7)', () => {
     expect(pool.endpoints[1].protocol).toBe('socks5');
   });
 
+  it('coerces numeric credentials and mixed-case type in clash yaml', () => {
+    const pool = createProxyPool(true);
+    const yaml = `proxies:
+  - name: numeric-creds
+    type: Socks5
+    server: 1.2.3.4
+    port: "1080"
+    username: 111
+    password: 222
+`;
+    expect(pool.importFromClashYaml(yaml)).toBe(1);
+    const ep = pool.endpoints[0]!;
+    expect(ep.protocol).toBe('socks5');
+    expect(ep.username).toBe('111');
+    expect(ep.password).toBe('222');
+  });
+
+  it('imports base64 encoded http/socks5 node uri lists', () => {
+    const pool = createProxyPool(true);
+    const list = [
+      'http://user:pass@1.2.3.4:8080#node-1',
+      'socks5://5.6.7.8:1080#node-2',
+      'vmess://abc@9.9.9.9:443#ignored',
+      'ss://abc@10.0.0.1:443#ignored',
+    ].join('\n');
+    const encoded = Buffer.from(list, 'utf8').toString('base64');
+    expect(pool.importFromClashYaml(encoded, 'http://sub')).toBe(2);
+    const http = pool.endpoints.find((e) => e.id === 'node-1')!;
+    expect(http).toMatchObject({ host: '1.2.3.4', port: 8080, protocol: 'http', username: 'user', password: 'pass' });
+    const socks = pool.endpoints.find((e) => e.id === 'node-2')!;
+    expect(socks).toMatchObject({ host: '5.6.7.8', port: 1080, protocol: 'socks5' });
+  });
+
+  it('reports unsupported-only subscriptions with protocol breakdown', () => {
+    const pool = createProxyPool(true);
+    const encoded = Buffer.from('ss://abc@10.0.0.1:443#n1\nss://def@10.0.0.2:443#n2\n', 'utf8').toString('base64');
+    expect(() => pool.importFromClashYaml(encoded)).toThrow(/仅支持 http\/socks5.*ss×2/);
+    const yaml = `proxies:
+  - { name: n1, type: vmess, server: 1.1.1.1, port: 443 }
+  - { name: n2, type: vless, server: 2.2.2.2, port: 443 }
+`;
+    expect(() => pool.importFromClashYaml(yaml)).toThrow(/vmess×1.*vless×1/);
+  });
+
   it('imports supported proxies while skipping unsupported clash protocols', () => {
     const pool = createProxyPool(true);
     const mixed = `proxies:

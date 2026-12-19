@@ -89,15 +89,22 @@ type BingConfigParams = z.infer<typeof BingConfigParamsSchema>;
 /**
  * 代理池 YAML 解析架构
  */
+const ClashOptionalText = z
+  .union([z.string(), z.number(), z.boolean()])
+  .nullish()
+  .transform((v) => (v == null ? undefined : String(v)));
+
 export const ClashProxySchema = z.object({
-  server: z.string(),
+  server: z.union([z.string(), z.number()]).transform((v) => String(v)),
   port: z.number().or(z.string().transform(Number)),
   // 订阅里常混有 vless/vmess/trojan/ss/hysteria2 等协议；保留原始字符串，
   // 由导入器只接收 http/socks5，避免单个不支持条目导致整份订阅解析失败。
-  type: z.string().optional(),
-  name: z.string().optional(),
-  username: z.string().optional(),
-  password: z.string().optional(),
+  // 部分订阅会把用户名/密码写成数字，type 大小写也不统一；这里统一转成
+  // 字符串/小写，避免 YAML 字段类型或大小写差异让整份订阅解析失败。
+  type: ClashOptionalText.transform((v) => v?.trim().toLowerCase() || undefined),
+  name: ClashOptionalText,
+  username: ClashOptionalText,
+  password: ClashOptionalText,
 });
 
 export const ClashYamlSchema = z.object({

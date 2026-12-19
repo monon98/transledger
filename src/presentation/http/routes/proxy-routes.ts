@@ -227,9 +227,27 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     const text = await res.text();
     proxyPool.addSubscription(url);
     const sub = proxyPool.subscriptions.find((s) => s.url === url);
-    const n = proxyPool.importFromClashYaml(text, sub?.id ?? url);
-    saveProxy();
-    return n;
+    try {
+      const n = proxyPool.importFromClashYaml(text, sub?.id ?? url);
+      if (sub) {
+        sub.failCount = 0;
+        sub.lastRefreshAt = Date.now();
+        sub.lastError = null;
+        sub.status = 'active';
+        sub.removedAt = null;
+      }
+      saveProxy();
+      return n;
+    } catch (e) {
+      if (sub) {
+        sub.failCount++;
+        sub.lastRefreshAt = Date.now();
+        sub.lastError = e instanceof Error ? e.message : String(e);
+        sub.status = 'failing';
+      }
+      saveProxy();
+      throw e;
+    }
   };
   const sortSubs = (subs: ProxySubscription[]) => subs.map((s) => ({
     id: s.id,
@@ -292,12 +310,20 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
   app.post('/proxy/import', { schema: { body: { type: 'object', properties: { subscriptionUrl: { type: 'string' }, yaml: { type: 'string' } } } } }, async (req) => {
     const body = (req.body ?? null) as { subscriptionUrl?: unknown; yaml?: unknown } | null;
     const subUrl = body?.subscriptionUrl ?? null;
+    const existedBefore = typeof subUrl === 'string' && subUrl ? !!proxyPool.subscriptions.find((s) => s.url === subUrl) : false;
     if (typeof subUrl === 'string' && subUrl) proxyPool.addSubscription(subUrl);
     const sub = (typeof subUrl === 'string' && subUrl) ? proxyPool.subscriptions.find((s) => s.url === subUrl) : null;
-    const n = proxyPool.importFromClashYaml(String(body?.yaml ?? ''), sub?.id ?? (typeof subUrl === 'string' ? subUrl : null));
-    saveProxy();
-    proxyLog(`imported ${n} endpoints from YAML (total ${proxyPool.endpoints.length})`);
-    return { imported: n, total: proxyPool.endpoints.length, subscription: subUrl ? { id: sub?.id ?? null, url: subUrl, endpointCount: proxyPool.endpoints.filter((e) => e.upstreamSubscription === (sub?.id ?? subUrl)).length } : null };
+    try {
+      const n = proxyPool.importFromClashYaml(String(body?.yaml ?? ''), sub?.id ?? (typeof subUrl === 'string' ? subUrl : null));
+      saveProxy();
+      proxyLog(`imported ${n} endpoints from YAML (total ${proxyPool.endpoints.length})`);
+      return { imported: n, total: proxyPool.endpoints.length, subscription: subUrl ? { id: sub?.id ?? null, url: subUrl, endpointCount: proxyPool.endpoints.filter((e) => e.upstreamSubscription === (sub?.id ?? subUrl)).length } : null };
+    } catch (e) {
+      const em = e instanceof Error ? e.message : String(e);
+      if (typeof subUrl === 'string' && subUrl && !existedBefore) proxyPool.removeSubscription(subUrl);
+      proxyLog(`import YAML failed: ${em}`);
+      return { error: em };
+    }
   });
   app.post('/proxy/import-url', { schema: { body: { type: 'object', required: ['url'], properties: { url: { type: 'string' } } } } }, async (req) => {
     const body = (req.body ?? null) as { url?: unknown } | null;

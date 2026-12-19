@@ -78,15 +78,15 @@ flowchart TD
 
 | API | 行为 |
 | --- | --- |
-| `POST /proxy/import-url` `{url}` | 路由层 `fetchSubscription` 拉取（30s 超时）→ `addSubscription(url)` → 解析 YAML 导入；失败返回 `{error}` |
-| `POST /proxy/import` `{yaml, subscriptionUrl?}` | 本地 YAML 文本导入；带 `subscriptionUrl` 时先登记订阅，端点上游指向其 id |
+| `POST /proxy/import-url` `{url}` | 路由层 `fetchSubscription` 拉取（30s 超时）→ `addSubscription(url)` → 解析订阅内容导入；失败返回 `{error}`，同时把订阅记为 `failCount+1/failing/lastError` 并落盘，便于在订阅表看到失败原因 |
+| `POST /proxy/import` `{yaml, subscriptionUrl?}` | 本地订阅文本导入（Clash YAML 或 base64/明文节点 URI 列表）；带 `subscriptionUrl` 时先登记订阅，端点上游指向其 id；解析失败返回 `{error}` 并移除本次新建的订阅 |
 
-导入解析（`importYaml`）：按 `(host, port, protocol)` 去重——已存在端点**保留全部状态**（healthy/latency/pingFailCount/priority/active 等不重置），仅当其 `upstreamSubscription` 为空时回填本次上游；新端点初始 `healthy=true, latency=-1, priority=100, active=false, pingFailCount=0`（即导入即进全池、不自动进备选，备选由 §3 健康检查补齐）。无 `server`/`port` 的条目及不支持的协议（`type` 非 `http`/`socks5`，如 vless/vmess/trojan/ss/hysteria2）逐条跳过而不使整份订阅失败；不需要 Clash 客户端，程序直接解析订阅返回的 YAML 并直连代理服务器。
+导入解析（`importYaml`）：按 `(host, port, protocol)` 去重——已存在端点**保留全部状态**（healthy/latency/pingFailCount/priority/active 等不重置），仅当其 `upstreamSubscription` 为空时回填本次上游；新端点初始 `healthy=true, latency=-1, priority=100, active=false, pingFailCount=0`（即导入即进全池、不自动进备选，备选由 §3 健康检查补齐）。支持三种订阅内容：Clash YAML（`proxies` 数组，数字型 `username`/`password`/`name`、大小写不统一的 `type` 会归一为字符串/小写）、base64 编码的节点 URI 列表、明文节点 URI 列表（`http://`、`socks5://`、`socks://`，`socks` 归一为 `socks5`）。Clash YAML 中无 `server`/`port` 的条目及不支持的协议（`type` 非 `http`/`socks5`，如 vless/vmess/trojan/ss/hysteria2）逐条跳过而不使整份订阅失败；节点 URI 列表中的不支持协议同样跳过。若最终没有任何可用 http/socks5 节点，会抛出可读错误（仅支持协议时列出 `协议×数量`，如 `ss×4`），不再直接暴露 Zod 原始校验 JSON；不需要 Clash 客户端，程序直接解析订阅内容并直连代理服务器。
 
 ### 2.2 刷新语义（双查找）
 
 - 单订阅：前端传 `{id, url}`（`web/src/pages/proxy.ts` 刷新按钮带 `data-id`/`data-url`）；后端取 `url` 字段调 `refreshSubscription(url)`，池内先按 url 查找、找不到再按 id 查找（`findSub ?? findSubById`），以查到的订阅真实 URL 拉取（前端传 id 也能命中）。查不到订阅时按传入值直接拉取并登记为新订阅。
-- 成功：导入端点（去重保留状态同 §2.1），订阅 `failCount=0、lastError=null、status='active'`、`lastRefreshAt` 更新，并清除该 URL 的最近刷新失败记录。
+- 成功：导入端点（去重保留状态同 §2.1），订阅 `failCount=0、lastError=null、status='active'`、`lastRefreshAt` 更新，并清除该 URL 的最近刷新失败记录；`POST /proxy/import-url` 成功时同样重置这些订阅字段。
 - 失败：`failCount++`、`lastError` 记真实错误、`status='failing'`、`lastRefreshAt` 更新；`refresh-subscription` 无论是否达阈值都返回失败（`{error, lastError, failCount, removed, removedSubscriptions}`，失败也已 `saveProxy()` 落盘）。达 `subscriptionFailRemove` 自动移除时 `removed:true`，`error` 为「已达失败阈值自动移除订阅：<真实错误>」，前端提示失败原因并重载列表，不再提示成功；单订阅刷新触发的自动移除同样写审计 `subscription_auto_removed` 与日志。
 - 全部刷新：`POST /proxy/refresh` 无 `url` 时 `refreshAll` 逐个刷新并在末尾跑一次健康检查；`refreshInProgress` 守卫防重叠（重叠请求返回 `{error,busy:true,refreshProgress}`）。`refreshProgress` 记录 `{active,total,completed,currentUrl,startedAt,finishedAt}` 并经 `GET /proxy` 暴露，前端刷新全部按钮防重入、禁用并轮询展示进度；返回 `failures:[{url,error,failCount,removed}]`，部分或全部订阅失败时前端错误 toast 展示失败 URL/原因/自动移除数。刷新后统一 `saveProxy()` 并对自动移除的订阅写审计与日志。
 

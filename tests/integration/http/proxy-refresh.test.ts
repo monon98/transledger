@@ -52,4 +52,33 @@ describe('proxy subscription refresh feedback', () => {
       await app.close();
     }
   }, 30000);
+
+  it('imports base64 uri subscriptions and persists import-url errors', async () => {
+    const app = await buildServer(join(dir, 'import-url.db'));
+    try {
+      const token = await loginToken(app);
+      const headers = authHeaders(token);
+      const list = 'http://user:pass@1.2.3.4:8080#node-1\nsocks5://5.6.7.8:1080#node-2\n';
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => Buffer.from(list, 'utf8').toString('base64') })));
+      const ok = JSON.parse((await app.inject({
+        headers, method: 'POST', url: '/proxy/import-url', payload: { url: 'https://sub.example/base64.txt' },
+      })).payload);
+      expect(ok.imported).toBe(2);
+
+      const badUrl = 'https://sub.example/unsupported.txt';
+      const badBody = Buffer.from('ss://abc@10.0.0.1:443#dead\n', 'utf8').toString('base64');
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => badBody })));
+      const bad = JSON.parse((await app.inject({
+        headers, method: 'POST', url: '/proxy/import-url', payload: { url: badUrl },
+      })).payload);
+      expect(bad.error).toContain('仅支持 http/socks5');
+      const state = JSON.parse((await app.inject({ headers, method: 'GET', url: '/proxy' })).payload);
+      const failedSub = state.subscriptions.find((s: { url: string }) => s.url === badUrl);
+      expect(failedSub).toMatchObject({ failCount: 1, status: 'failing' });
+      expect(failedSub.lastError).toContain('仅支持 http/socks5');
+    } finally {
+      vi.unstubAllGlobals();
+      await app.close();
+    }
+  }, 30000);
 });

@@ -292,7 +292,7 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
       <details open id="proxy-nav-subs" class="panel-block">
         <summary><h3>订阅链接池</h3></summary>
       <div class="row">
-        <input id="proxyUrl" type="text" placeholder="https://.../clash"/>
+        <input id="proxyUrl" type="text" placeholder="https://.../clash（支持 Clash YAML / base64 / 节点列表）"/>
         <button id="proxyImportUrlBtn">添加订阅</button>
         <button id="proxyRefreshBtn">刷新全部订阅</button>
       </div>
@@ -305,7 +305,7 @@ JSON 示例（数组：纯字符串按待译原文导入，或 {source, target} 
       <table><thead><tr><th>URL</th><th>端点数</th><th>激活数</th><th>失败次数</th><th>上次刷新</th><th>状态</th><th>操作</th></tr></thead><tbody id="subsBody"></tbody></table>
       <div id="subsPager"></div>
 
-      <p>或粘贴 Clash YAML：</p>
+      <p>或粘贴订阅内容（Clash YAML / base64 / 节点列表）：</p>
       <textarea id="proxyYaml" rows="6"></textarea>
       <div class="row" style="margin-top:8px;">
         <button id="proxyImportBtn">导入 YAML</button>
