@@ -15,6 +15,7 @@ describe('tasks ops: pause-all, export by original structure, dynamic retention'
   let storage: ReturnType<typeof createStorage>;
   let tmpDir: string;
   const taskStopFlags = new Map<string, 'paused' | 'cancelled'>();
+  const runningTasks = new Set<string>();
 
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'tasks-ops-'));
@@ -26,7 +27,7 @@ describe('tasks ops: pause-all, export by original structure, dynamic retention'
       log: pino({ enabled: false }),
       sanitizeName, errMsg, rowCount,
       runStats: new Map(), taskStopFlags,
-      runningTasks: new Set(), importingTasks: new Set(), cancelledImports: new Set(),
+      runningTasks, importingTasks: new Set(), cancelledImports: new Set(),
       getTermAnalysisState: () => ({ complete: true, skipped: false, terms: 0, error: null }),
       getRetentionDays,
     });
@@ -61,15 +62,34 @@ describe('tasks ops: pause-all, export by original structure, dynamic retention'
     try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   });
 
-  it('pause-all pauses running/importing/pending only', async () => {
+  it('pause-all only requests pause for live running tasks and leaves final status to the worker', async () => {
+    runningTasks.add('ops-run');
+    // ops-stale 不在内存 Set 中（无对应 worker），不能被批量暂停标记。
+    storage.db.prepare("INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)").run('ops-stale', 'test', 'running', Date.now(), Date.now());
     const res = await app.inject({ method: 'POST', url: '/tasks/pause-all', payload: {} });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body).toMatchObject({ ok: true, affected: 2 });
+    expect(body).toMatchObject({ ok: true, affected: 1 });
     expect(taskStopFlags.get('ops-run')).toBe('paused');
-    expect(taskStopFlags.get('ops-pend')).toBe('paused');
-    const done = storage.db.prepare("SELECT status FROM tasks WHERE id='ops-done'").get() as { status: string };
-    expect(done.status).toBe('done');
+    expect(taskStopFlags.has('ops-pend')).toBe(false);
+    expect(taskStopFlags.has('ops-stale')).toBe(false);
+    const statuses = storage.db.prepare("SELECT id, status FROM tasks WHERE id IN ('ops-run','ops-pend','ops-done','ops-stale')").all() as Array<{ id: string; status: string }>;
+    expect(Object.fromEntries(statuses.map((r) => [r.id, r.status]))).toMatchObject({ 'ops-run': 'running', 'ops-pend': 'pending', 'ops-done': 'done' });
+    runningTasks.delete('ops-stale');
+    storage.db.prepare("DELETE FROM tasks WHERE id='ops-stale'").run();
+  });
+
+  it('legacy pause/cancel reject non-running tasks and resume never fakes a running worker', async () => {
+    const pausePending = JSON.parse((await app.inject({ method: 'POST', url: '/tasks/ops-pend/pause', payload: {} })).payload);
+    expect(pausePending).toMatchObject({ ok: false, error: 'not running' });
+    expect(taskStopFlags.has('ops-pend')).toBe(false);
+    const cancelPending = JSON.parse((await app.inject({ method: 'POST', url: '/tasks/ops-pend/cancel', payload: {} })).payload);
+    expect(cancelPending).toMatchObject({ ok: false, error: 'not running' });
+    const resume = JSON.parse((await app.inject({ method: 'POST', url: '/tasks/ops-run/resume', payload: {} })).payload);
+    expect(resume).toMatchObject({ ok: false, error: 'use-run' });
+    expect(taskStopFlags.get('ops-run')).toBe('paused');
+    const row = storage.db.prepare("SELECT status FROM tasks WHERE id='ops-run'").get() as { status: string };
+    expect(row.status).toBe('running');
   });
 
   it('export without format follows original txt structure when template exists', async () => {

@@ -46,6 +46,7 @@ import { classifyEntryText } from '../../domain/text/rules.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
 import { writeSourceSortedExportJson } from '../../application/format/export-json.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
+import { getTaskStatus, setTaskStatusFrom } from '../../infrastructure/storage/repositories/tasks.js';
 
 type DbNodeRow = { id: unknown; type?: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
@@ -238,6 +239,15 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
     // 导入未完成时禁止运行：ledger/queue 尚未写全，直接运行会读到空/残缺数据
     if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再运行' };
+    // 内存 Set 与 DB 同时校验：崩溃残留的 running/importing 任务不能再被启动，
+    // 待删除、已取消任务也不得被 /run 覆盖回 running。
+    const taskStatus = getTaskStatus(storage.db, id);
+    if (taskStatus === undefined) return { ok: false, error: 'task-not-found', message: '任务不存在或已删除' };
+    if (taskStatus === 'pending_delete') return { ok: false, error: 'pending-delete', message: '任务已标记待删除，不能再开始翻译' };
+    if (taskStatus === 'cancelled') return { ok: false, error: 'task-cancelled', message: '任务已取消，不能开始翻译，请重译已标记词条或创建新任务' };
+    if (taskStatus === 'importing') return { ok: false, error: 'importing', message: '任务仍在导入中，请稍后重试' };
+    if (taskStatus === 'running') return { ok: false, error: 'already running', message: '任务仍在运行中，请先等待其停止' };
+    if (!['pending', 'paused', 'failed', 'done'].includes(taskStatus)) return { ok: false, error: 'invalid-task-state', message: `当前任务状态不可开始翻译（${taskStatus}）` };
     // 术语分析未完成禁止开始翻译：避免术语尚未生成/确认就开译导致译名不一致（前端确认提示之外再加一道服务端门禁）
     const termState = getTermAnalysisState(id);
     if (!termState.complete) {
@@ -245,6 +255,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
       return { ok: false, error: 'terms-not-ready', message: '术语分析未完成，请先完成术语分析后再开始翻译（可点击任务行的「术语分析」重新分析）', terms: termState };
     }
     runningTasks.add(id);
+    const started = setTaskStatusFrom(storage.db, id, 'running', Date.now(), ['pending', 'paused', 'failed', 'done']);
+    if (!started) {
+      runningTasks.delete(id);
+      return { ok: false, error: 'task-state-changed', message: '任务状态已变化，请刷新后重试' };
+    }
     // 残留 claimed 回滚 pending（崩溃/强杀时在途批次遗留，否则永远不会被重新认领）
     try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch (e) { logSwallowed('run-translation.ts', e); }
     // 兜底：needs_retranslate 是明确的可重跑状态；即使队列行缺失（例如无候选待选择降级、历史数据），开始运行时也补 pending 队列
@@ -255,7 +270,6 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     // 代理池配置一次性下发：开始翻译时把保存的待应用快照真正应用到代理池
     try { applyProxySettingsSnapshot(); } catch (e) { log.warn({ taskId: id, error: errMsg(e) }, 'apply proxy settings snapshot failed'); }
     taskStopFlags.delete(id);
-    storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('running', Date.now(), id);
     log.info({ taskId: id, targetLang }, 'task started');
     broadcast({ type: 'task-started', id });
     // 异步执行，不阻塞响应
@@ -1145,6 +1159,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         const stopFlagC = taskStopFlags.get(id);
         if (stopFlagC) {
           try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch (e) { logSwallowed('run-translation.ts', e); }
+          setTaskStatusFrom(storage.db, id, stopFlagC, Date.now(), ['running']);
+          broadcast({ type: stopFlagC === 'paused' ? 'task-paused' : 'task-cancelled', id });
           log.info({ taskId: id, stop: stopFlagC }, 'task run stopped before completion; remaining entries stay pending for resume');
         } else {
         // 完成后生成最终输出文件
@@ -1197,12 +1213,12 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         } catch (e) { logSwallowed('run-translation.ts', e); }
         const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='failed'").get(id) as { c?: unknown } | undefined)?.c));
         if (failedCnt > 0) {
-          storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
+          setTaskStatusFrom(storage.db, id, 'failed', Date.now(), ['running']);
           const __snap = nodeTimingSnapshot(id);
           log.warn({ taskId: id, failed: failedCnt, durationMs: Date.now() - runStartedAt, claimMs: claimMsTotal, nodeStats: __snap }, 'task run finished with failed entries');
           broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
         } else {
-          storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('done', Date.now(), id);
+          setTaskStatusFrom(storage.db, id, 'done', Date.now(), ['running']);
           const __snap = nodeTimingSnapshot(id);
           const __durMs = Date.now() - runStartedAt;
           const __translateMs = __snap.reduce((s, n) => s + n.totalMs, 0);
@@ -1211,11 +1227,21 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         }
         }
       } catch (e) {
-        storage.db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id);
-        log.error({ taskId: id, error: errMsg(e), nodeStats: nodeTimingSnapshot(id) }, 'task run crashed');
-        broadcast({ type: 'task-failed', id, error: errMsg(e) });
+        const stopFlagE = taskStopFlags.get(id);
+        if (stopFlagE) {
+          // 停止请求引发的异常不能被记成 failed，否则暂停/取消结果会被异常路径覆盖。
+          try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch (e2) { logSwallowed('run-translation.ts', e2); }
+          setTaskStatusFrom(storage.db, id, stopFlagE, Date.now(), ['running']);
+          log.info({ taskId: id, stop: stopFlagE, error: errMsg(e) }, 'task run stopped after error; remaining entries stay pending for resume');
+          broadcast({ type: stopFlagE === 'paused' ? 'task-paused' : 'task-cancelled', id });
+        } else {
+          setTaskStatusFrom(storage.db, id, 'failed', Date.now(), ['running']);
+          log.error({ taskId: id, error: errMsg(e), nodeStats: nodeTimingSnapshot(id) }, 'task run crashed');
+          broadcast({ type: 'task-failed', id, error: errMsg(e) });
+        }
       } finally {
         try { storage.db.prepare('UPDATE tasks SET run_finished_at=? WHERE id=?').run(Date.now(), id); } catch (e) { logSwallowed('run-translation.ts', e); }
+        taskStopFlags.delete(id);
         runningTasks.delete(id);
         nodeTiming.delete(id);
       }

@@ -57,16 +57,18 @@ function setFetch(impl: any) { fetchImpl = impl; }
 
 const stateMod = await import('../../../web/src/state');
 const appMod = await import('../../../web/src/main');
+const tasksPage = await import('../../../web/src/pages/tasks');
 const state = stateMod.state;
+const runtimeCtx = { state } as any;
 
 function resetState() {
   state.loadAllTimer = null;
   state.loadAllRunning = false;
   state.loadAllQueued = false;
-  state.forceTaskRender = false;
-  state.lastTasksSig = null;
+  state.PAGE_SIZE = 10;
   state.pageState = { tasks: 1, terms: 1, audit: 1, logs: 1, review: 1, retranslate: 1 };
   state.importJob = null;
+  tasksPage.leaveTasks();
   elements.clear();
 }
 
@@ -101,29 +103,27 @@ describe('frontend runtime smoke', () => {
   });
 
   it('loadTasks same JSON different page re-renders new page', async () => {
-    const tasks = [{ id: 1, status: 'pending', progress: '0/1' }, { id: 2, status: 'pending', progress: '0/1' }];
+    const tasks = [{ id: 'task-one', status: 'pending', progress: '0/1' }, { id: 'task-two', status: 'pending', progress: '0/1' }];
     setFetch(async (url: string) => {
       if (String(url).includes('/auth/login')) return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ token: 't' }) };
       if (String(url).includes('/tasks')) return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => tasks };
       return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => [] };
     });
 
+    state.PAGE_SIZE = 1;
     state.pageState.tasks = 1;
-    await appMod.loadTasks();
-    const sig1 = state.lastTasksSig;
-
+    tasksPage.enterTasks(runtimeCtx);
+    const body = getElementById('tasksBody');
+    await vi.waitFor(() => expect(body.innerHTML).toContain('task-two'));
     state.pageState.tasks = 2;
     await appMod.loadTasks();
-    const sig2 = state.lastTasksSig;
-
-    expect(sig1).not.toBeNull();
-    expect(sig2).not.toBeNull();
-    expect(sig2).not.toBe(sig1);
-    expect(JSON.parse(sig2).p).toBe(2);
+    expect(body.innerHTML).toContain('task-one');
+    expect(body.innerHTML).not.toContain('task-two');
+    tasksPage.leaveTasks();
   });
 
-  it('forced render bypasses signature and resets forceTaskRender', async () => {
-    const tasks = [{ id: 1, status: 'pending', progress: '0/1' }];
+  it('unchanged data skips rendering while a forced load restores the rows', async () => {
+    const tasks = [{ id: 'task-fixed', status: 'pending', progress: '0/1' }];
     setFetch(async (url: string) => {
       if (String(url).includes('/auth/login')) return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ token: 't' }) };
       if (String(url).includes('/tasks')) return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => tasks };
@@ -131,11 +131,15 @@ describe('frontend runtime smoke', () => {
     });
 
     state.pageState.tasks = 1;
+    tasksPage.enterTasks(runtimeCtx);
+    const body = getElementById('tasksBody');
+    await vi.waitFor(() => expect(body.innerHTML).toContain('task-fixed'));
+    body.innerHTML = 'unchanged-marker';
     await appMod.loadTasks();
-    // same data/page would normally early-return
-    state.forceTaskRender = true;
-    await appMod.loadTasks();
-    expect(state.forceTaskRender).toBe(false);
+    expect(body.innerHTML).toBe('unchanged-marker');
+    await appMod.loadTasks(true);
+    expect(body.innerHTML).toContain('task-fixed');
+    tasksPage.leaveTasks();
   });
 
   it('waitForImportCompletion returns when task not importing', async () => {

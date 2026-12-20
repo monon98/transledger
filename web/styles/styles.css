@@ -950,6 +950,37 @@ div[id$="Pager"] { margin-top: 10px; color: var(--text-2); font-size: 13px; }
 .proxy-filter-bar { margin-bottom: 10px; }
 .proxy-filter-bar input[type="search"] { width: 240px; }
 
+/* ---------- 任务列表 ---------- */
+.tasks-status-row { display: flex; align-items: stretch; gap: 8px; margin: 2px 0 10px; }
+.tasks-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid #bfdbfe;
+  border-radius: var(--radius-s);
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.tasks-status-working { border-color: #bae6fd; background: #f0f9ff; color: #075985; }
+.tasks-status-ok { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+.tasks-status-error { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+.tasks-retry-btn { flex: 0 0 auto; }
+.tasks-retry-btn:disabled { opacity: .55; cursor: not-allowed; }
+.tasks-table { min-width: 1120px; }
+.tasks-table th { white-space: nowrap; }
+.tasks-table td { vertical-align: top; }
+.tasks-table .col-actions { min-width: 520px; }
+.task-id { font-family: var(--mono); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.task-name { margin-top: 4px; color: var(--text-2); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-actions-row { white-space: nowrap; }
+.task-actions-row + .task-actions-row { margin-top: 6px; }
+.tasks-empty-cell { padding: 26px 12px; text-align: center; color: var(--text-2); line-height: 1.7; overflow-wrap: anywhere; }
+.tasks-empty-error { color: #991b1b; background: #fef2f2; }
+.tasks-pager { margin-top: 10px; }
+
 /* ---------- 翻译节点 ---------- */
 .nodes-toolbar { align-items: center; }
 .nodes-range { color: var(--text-2); font-size: 12px; white-space: nowrap; }

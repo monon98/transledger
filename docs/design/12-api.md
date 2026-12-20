@@ -10,16 +10,18 @@
 - `POST /auth/login` {username,password} → `{token}`（认证开启时）
 
 ## 任务
-- `GET /tasks`：任务列表（支持 `?excludePendingDelete=true`）
+- `GET /tasks`：任务列表；支持 `?excludePendingDelete=true|1` 排除 `pending_delete`，以及 `?status=<状态>` 精确筛选。每行附聚合进度、状态计数、运行耗时及运行中的在途负载（若有）。
 - `POST /tasks`：创建任务（body: profile, entries, skipTermAnalysis, baseTaskId?, forceReanalyzeTerms?, name?, fileName? 等；name 未提供时默认 `{fileName}-{serializedTime}`。`baseTaskId` 触发术语继承+补充/翻译复用；`forceReanalyzeTerms=true` 时不继承术语只重新分析）
 - `POST /tasks/import-zip`：zip 一层导入（multipart：file + profile/name/skipTermAnalysis/baseTaskId/forceReanalyzeTerms 字段，字段与文件顺序无关；单 zip ≤100MB、单文件 ≤50MB，见 [29](29-zip-import-export.md)）
 - `GET /tasks/:id/export`：导出任务（`?format=zip` 按原压缩包结构导出；`?format=txt`/`?format=json` 等单文件导出）
 - `GET /tasks/:id/progress`：进度
-- `POST /tasks/:id/run`：运行任务
-- `POST /tasks/:id/pause|resume|cancel`：状态控制
-- `DELETE /tasks/:id`：删除（pending 且无译文立即删除；否则标记 `pending_delete`，5 分钟后物理删除；不再自动导出，返回 `{ ok, pendingDelete, message }`）
-- `POST /tasks/:id/retry-failed`：重试失败条目（重置 failed→pending，保存旧译文版本）
-- `POST /tasks/:id/retranslate-marked`：重译已标记（retranslate=1）条目
+- `POST /tasks/:id/run`：启动或恢复翻译；仅 `pending`、`paused`、`failed`、`done` 可启动，且术语分析必须完成。数据库状态与运行中的任务集合共同防重入；缺失、导入中、运行中、`pending_delete`、`cancelled` 等状态返回 `{ok:false,error,message}`（任务状态在检查后被并发修改时返回 `task-state-changed`）。成功后状态先原子转为 `running`，再异步启动 worker，响应 `{ok:true,id}`。
+- `POST /tasks/:id/pause|cancel`：只接受数据库中为 `running` 且有后台 worker 的任务；不存在/非运行返回 `{ok:false,error,message}`，受理返回 `{ok:true,stopping:true}`。这里只登记停止请求，不提前改终态；worker 在当前批次边界停止并回滚未完成的认领后，才写入 `paused`/`cancelled` 并广播。
+- `POST /tasks/pause-all`：遍历运行中的任务集合，仅对数据库状态仍为 `running` 的任务登记暂停请求，返回 `{ok:true,affected}`；终态同样由各 worker 在批次边界写入。
+- `POST /tasks/:id/resume`：旧兼容路径，不再直接改成 `running` 或启动 worker；任务存在时返回 `{ok:false,error:'use-run',message}`，恢复统一使用 `POST /tasks/:id/run`。
+- `DELETE /tasks/:id`：任务不存在、正在运行（含数据库残留 `running`）或已 `pending_delete` 时返回对应 `{ok:false,error,message}`。正在导入的任务先取消导入并立即清理，返回 `{ok:true,deleted:true,immediate:true,cancelledImport:true}`；`pending` 且无已翻译词条的任务立即清理，返回 `{ok:true,deleted:true,immediate:true}`。其余可删除状态先原子标记 `pending_delete`（约 5 分钟后物理清理），再尽力导出最终 JSON 并登记到产物管理，返回 `{ok:true,pendingDelete:true,exported,deleteAfter,message}`；并发改变状态返回 `task-state-changed`。任务清理不删除最终产物文件；导出失败也不取消已完成的删除标记。
+- `POST /tasks/:id/retry-failed`：重试失败条目（重置 failed→pending，保存旧译文版本）；仅 `failed`、`done`、`pending`、`paused` 且无运行中/导入中 worker 的任务可受理，不再把 `cancelled`、`pending_delete` 等状态覆盖回 `pending`。
+- `POST /tasks/:id/retranslate-marked`：重译已标记（retranslate=1）条目；任务状态门禁与 `retry-failed` 相同，仅标记词条会入队并转为 `pending`。
 - `GET /tasks/:id/versions`（可选 `?managed=1`）：词条版本列表；每个条目附 `backupTarget`（当前条目的旧译文或保留原文前的候选译文备份，无则 null）。`managed=1` 仅返回待选择（`retranslated`）与需重译（`needs_retranslate`）词条并附 `stateCounts`（各状态全量计数，非当前页计数）。传 `paged=1` 时按 `page`（默认 1）与 `pageSize`（默认 100，夹紧到 1–500）返回 `{ entries, total, page, pageSize, stateCounts }`；`managed=1` 的分页查询在数据库内排序，先按 `idx` 升序列出待选择，再按 `idx` 升序列出需重译，`total` 与 `stateCounts` 不受当前页影响。不带 `paged=1` 时保持 `{ entries }` 形态，`managed=1` 时额外附 `stateCounts`。
 - `POST /tasks/:id/versions/:versionId/select`：选择版本替换当前译文
 - `POST /tasks/:id/versions/:idx/clear-selection`：清除版本选择

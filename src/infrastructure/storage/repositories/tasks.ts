@@ -62,15 +62,24 @@ export function setTaskStatus(db: DatabaseSync, id: string, status: string, now:
   cachedPrepare(db, 'UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(status, now, id);
 }
 
-export function setTaskStatusFrom(db: DatabaseSync, id: string, status: string, now: number, fromStatuses: readonly string[]): void {
-  if (!fromStatuses.length) return;
+export function setTaskStatusFrom(db: DatabaseSync, id: string, status: string, now: number, fromStatuses: readonly string[]): boolean {
+  if (!fromStatuses.length) return false;
   const placeholders = fromStatuses.map(() => '?').join(',');
-  cachedPrepare(db, `UPDATE tasks SET status=?, updated_at=? WHERE id=? AND status IN (${placeholders})`)
+  const result = cachedPrepare(db, `UPDATE tasks SET status=?, updated_at=? WHERE id=? AND status IN (${placeholders})`)
     .run(status, now, id, ...fromStatuses);
+  return Number(result.changes) > 0;
 }
 
-export function markTaskPendingDelete(db: DatabaseSync, id: string, deleteAfter: number, now: number): void {
-  cachedPrepare(db, 'UPDATE tasks SET status=?, updated_at=?, delete_after=? WHERE id=?').run('pending_delete', now, deleteAfter, id);
+/**
+ * 原子标记待删除。传入 fromStatuses 时只允许从指定状态迁移，避免与启动任务互相覆盖；
+ * 返回是否真的完成了标记（false 表示任务状态已改变，需要调用方重新读取）。
+ */
+export function markTaskPendingDelete(db: DatabaseSync, id: string, deleteAfter: number, now: number, fromStatuses: readonly string[] = []): boolean {
+  const placeholders = fromStatuses.map(() => '?').join(',');
+  const guard = fromStatuses.length ? ` AND status IN (${placeholders})` : '';
+  const result = cachedPrepare(db, `UPDATE tasks SET status=?, updated_at=?, delete_after=? WHERE id=?${guard}`)
+    .run('pending_delete', now, deleteAfter, id, ...fromStatuses);
+  return Number(result.changes) > 0;
 }
 
 export function markImportingTasksFailed(db: DatabaseSync, now: number): void {
@@ -83,10 +92,6 @@ export function listExpiredPendingDeleteTaskIds(db: DatabaseSync, now: number): 
 
 export function listRunningTaskIds(db: DatabaseSync): string[] {
   return (cachedAll<{ id: string }>(db, "SELECT id FROM tasks WHERE status='running'")).map((r) => r.id);
-}
-
-export function listPausableTaskIds(db: DatabaseSync): string[] {
-  return (cachedAll<{ id: string }>(db, "SELECT id FROM tasks WHERE status IN ('running','importing','pending')")).map((r) => r.id);
 }
 
 export function deleteTask(db: DatabaseSync, id: string): void {

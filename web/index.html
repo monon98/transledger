@@ -41,13 +41,13 @@
       <details class="help">
         <summary>任务操作说明</summary>
         <ul>
-          <li><b>暂停全部任务</b>：暂停全部正在运行的任务，保留进度与队列；之后可在「翻译审校」页点击「开始翻译」继续。</li>
-          <li><b>删除</b>：任务会设为待删除，5 分钟后后台自动清理数据；删除任务时会自动生成一份产物保留在「产物管理」页，可下载或删除。</li>
-          <li><b>开始翻译</b>：启动翻译处理未翻译词条（导入进行中不可用）；可重复点击，翻译完成部分自动跳过。</li>
+          <li><b>暂停全部任务 / 暂停任务</b>：仅向正在运行的任务提交暂停请求；当前批次完成后落为「已暂停」，并保留进度与队列。之后可在本页点击「继续翻译」恢复。</li>
+          <li><b>删除任务</b>：未开始翻译的任务立即删除；正在导入的任务会先取消导入再立即删除。已有译文的任务会先生成可下载产物并登记到「产物管理」页，再在约 5 分钟后由后台清理。正在运行的任务须先暂停并等待批次停止；此操作不可撤销。</li>
+          <li><b>开始翻译 / 继续翻译 / 重新翻译</b>：启动或恢复任务的翻译队列。运行中或导入中的任务不能重复启动；任务已结束时按钮为「重新翻译」。启动成功后以任务状态和进度为准。</li>
           <li><b>术语管理</b>：打开「术语管理」页并按该任务过滤。</li>
           <li><b>翻译审校</b>：打开「翻译审校」页，对比原文与译文，可搜索、设为需重译或查看术语门禁违规。</li>
           <li><b>重译管理</b>：查看历史版本译文、前后对比，选择版本设为当前译文。</li>
-          <li><b>进度列</b>：显示「已完成/总数」，后附无需翻译、保留原文、需重译、待选择等徽章。</li>
+          <li><b>进度列</b>：显示「已结算 完成数/总数」，后附无需翻译、保留原文、需重译、待选择等徽章；运行中还会显示并行占用与各翻译节点在途条数。</li>
           <li><b>下载产物</b>：按与导入相同的格式导出下载（JSON/TXT/ZIP），同时登记到「产物管理」页。</li>
         </ul>
       </details>
@@ -73,13 +73,15 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
         <div class="toolbar-group">
           <span class="toolbar-title">任务操作</span>
           <button id="createTaskBtn" class="btn-primary">创建示例任务</button>
-          <button id="refreshBtn">刷新</button>
-          <button id="tasksPauseAllBtn">暂停全部任务</button>
+          <button id="refreshBtn">刷新页面</button>
+          <button id="tasksPauseAllBtn" type="button" disabled title="仅暂停正在运行的任务；等待各任务当前批次完成后生效">暂停全部任务</button>
         </div>
         <div class="toolbar-group">
           <span class="toolbar-title">筛选</span>
-          <label>搜索 <input type="text" id="tasksKeyword" placeholder="任务名或 ID"/></label>
+          <label>搜索 <input type="search" id="tasksKeyword" placeholder="任务名称、ID 或状态"/></label>
           <label>状态 <select id="tasksStatusFilter"><option value="">全部</option><option value="importing">导入中</option><option value="pending">待翻译</option><option value="running">翻译中</option><option value="paused">已暂停</option><option value="done">已完成</option><option value="failed">失败</option></select></label>
+          <label>排序 <select id="tasksSort" aria-label="任务排序"><option value="created-desc">最近创建优先</option><option value="created-asc">最早创建优先</option><option value="status">按状态排序</option><option value="name-asc">按名称排序</option></select></label>
+          <button type="button" id="tasksResetFiltersBtn" hidden>重置筛选</button>
         </div>
       </div>
       <!-- 待翻译输入框暂时移除，后续可做成在线一键翻译 -->
@@ -108,8 +110,12 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
           <button id="importDismissBtn" type="button">关闭</button>
         </div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>ID</th><th>状态</th><th>进度</th><th>创建时间</th><th>耗时</th><th>操作</th></tr></thead><tbody id="tasksBody"></tbody></table></div>
-      <div id="tasksPager"></div>
+      <div class="tasks-status-row">
+        <div id="tasksStatus" class="tasks-status tasks-status-working" role="status" aria-live="polite">正在加载任务列表…</div>
+        <button type="button" id="tasksRetryBtn" class="tasks-retry-btn" hidden>重试</button>
+      </div>
+      <div class="table-wrap tasks-table-wrap"><table class="tasks-table" aria-label="任务列表"><thead><tr><th>ID / 名称</th><th>状态</th><th>进度</th><th>创建时间</th><th>耗时</th><th>操作</th></tr></thead><tbody id="tasksBody"><tr class="task-empty-row"><td colspan="6" class="tasks-empty-cell">正在加载任务列表…</td></tr></tbody></table></div>
+      <div id="tasksPager" class="tasks-pager" aria-live="polite"></div>
     </section>
   </div>
   <div id="view-nodes" class="view">

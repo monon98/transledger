@@ -12,6 +12,7 @@ describe('task delete export resolution', () => {
   let app: ReturnType<typeof Fastify>;
   let storage: ReturnType<typeof createStorage>;
   let tmpDir: string;
+  const runningTasks = new Set<string>();
 
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'task-delete-'));
@@ -22,7 +23,7 @@ describe('task delete export resolution', () => {
       broadcast: () => {},
       log: pino({ enabled: false }),
       sanitizeName, errMsg, rowCount,
-      runStats: new Map(), taskStopFlags: new Map(), runningTasks: new Set(),
+      runStats: new Map(), taskStopFlags: new Map(), runningTasks,
       importingTasks: new Set(), cancelledImports: new Set(),
       getTermAnalysisState: () => ({ complete: true, skipped: false, terms: 0, error: null }),
       getRetentionDays,
@@ -96,5 +97,22 @@ describe('task delete export resolution', () => {
     expect(Number(versionsLeft.c)).toBe(0);
     const backupsLeft = db.prepare("SELECT COUNT(*) AS c FROM entry_backups WHERE task_id='TD2'").get() as { c: number };
     expect(Number(backupsLeft.c)).toBe(0);
+  });
+
+  it('delete rejects active running tasks without changing status', async () => {
+    seedTask('TD3', 'running');
+    runningTasks.add('TD3');
+    const res = await app.inject({ method: 'DELETE', url: '/tasks/TD3' });
+    const body = JSON.parse(res.payload);
+    expect(body).toMatchObject({ ok: false, error: 'already running' });
+    expect((storage.db.prepare("SELECT status FROM tasks WHERE id='TD3'").get() as { status: string }).status).toBe('running');
+  });
+
+  it('delete rejects DB running tasks without an in-memory worker', async () => {
+    seedTask('TD4', 'running');
+    const res = await app.inject({ method: 'DELETE', url: '/tasks/TD4' });
+    const body = JSON.parse(res.payload);
+    expect(body).toMatchObject({ ok: false, error: 'already running' });
+    expect((storage.db.prepare("SELECT status FROM tasks WHERE id='TD4'").get() as { status: string }).status).toBe('running');
   });
 });

@@ -2,7 +2,7 @@ import { CheckpointPayloadSchema } from '../../../infrastructure/storage/checkpo
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
-import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
+import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatusFrom, markTaskPendingDelete, deleteTask } from '../../../infrastructure/storage/repositories/tasks.js';
 import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, countLedgerVersionStates, getLedgerSource, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEntryBackupsByTaskIdxs, saveEntryBackup, deleteEntryBackupsByTask } from '../../../infrastructure/storage/repositories/entry-backups.js';
@@ -322,6 +322,9 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const cur = curStatus !== undefined ? { status: curStatus } : undefined;
       if (!cur) return { ok: false, error: 'not found' };
       if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
+      if (!['failed', 'done', 'pending', 'paused'].includes(cur.status)) {
+        return { ok: false, error: 'invalid-task-state', message: '当前任务状态不能重新翻译失败词条' };
+      }
       // 重置失败队列条目为 pending，并删除其失败台账，以便重新翻译
       // 改为：读取 ledger state='failed' 的行，重置为 untranslated 并入队
       const failedRows = listFailedLedgerRows(storage.db, id);
@@ -339,7 +342,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       // 清理旧库残留的 failed 队列行（新模型 queue 只用 pending/claimed）
       try { deleteQueueByStatus(storage.db, id, 'failed'); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       try { deleteQueueByStatus(storage.db, id, 'done'); } catch (e) { logSwallowed('tasks-routes.ts', e); }
-      setTaskStatus(storage.db, id, 'pending', Date.now());
+      setTaskStatusFrom(storage.db, id, 'pending', Date.now(), ['failed', 'done', 'pending', 'paused']);
       broadcast({ type: 'task-retry', id });
       return { ok: true, count: failedRows.length };
     });
@@ -350,6 +353,9 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const cur = curStatus !== undefined ? { status: curStatus } : undefined;
       if (!cur) return { ok: false, error: 'not found' };
       if (runningTasks.has(id) || importingTasks.has(id)) return { ok: false, error: importingTasks.has(id) ? 'importing' : 'already running' };
+      if (!['failed', 'done', 'pending', 'paused'].includes(cur.status)) {
+        return { ok: false, error: 'invalid-task-state', message: '当前任务状态不能发起重译' };
+      }
       const rows = listRetranslateMarked(storage.db, id);
       const idxs = rows.map((r) => r.idx);
       if (idxs.length === 0) return { ok: true, count: 0, message: 'no marked entries' };
@@ -362,7 +368,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         // 设为需重译状态
         try { markLedgerRetranslate(storage.db, id, r.idx); } catch (e) { logSwallowed('tasks-routes.ts', e); }
       }
-      setTaskStatus(storage.db, id, 'pending', Date.now());
+      setTaskStatusFrom(storage.db, id, 'pending', Date.now(), ['failed', 'done', 'pending', 'paused']);
       broadcast({ type: 'task-retranslate', id, count: idxs.length });
       return { ok: true, count: idxs.length };
     });
@@ -492,6 +498,10 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const id = sanitizeName(req.params?.id);
       const curStatus = getTaskStatus(storage.db, id);
       const cur = curStatus !== undefined ? { status: curStatus } : undefined;
+      if (!cur) return { ok: false, error: 'not found', message: '任务不存在或已删除' };
+      if (runningTasks.has(id) || cur.status === 'running') {
+        return { ok: false, error: 'already running', message: '任务正在运行，请先暂停并等待当前批次停止后再删除' };
+      }
       if (cur?.status === 'pending_delete') return { ok: false, error: 'already pending delete' };
       // 正在导入：先取消后台导入（批次间检查），再立即删除，避免导入继续写入孤儿 ledger/queue
       if (importingTasks.has(id)) {
@@ -521,6 +531,10 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         broadcast({ type: 'task-deleted', id });
         return { ok: true, deleted: true, immediate: true };
       }
+      // 从首个 await 前就原子标记待删除：阻止导出/清理期间被 /run 重新启动，也避免重复删除并发导出。
+      const deleteAfter = Date.now() + 5 * 60 * 1000;
+      const marked = markTaskPendingDelete(storage.db, id, deleteAfter, Date.now(), ['pending', 'paused', 'failed', 'done', 'cancelled']);
+      if (!marked) return { ok: false, error: 'task-state-changed', message: '任务状态已变化，请刷新后重试' };
       const rows = listLedgerExportRowsForDelete(storage.db, id);
       const exportedRows = rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed');
       // 整批预载版本目标（选中优先、其次最新），替代逐行两次同步查询（大任务删除导出耗时主因之一）
@@ -572,9 +586,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
         } catch (e) { logSwallowed('tasks-routes.ts', e); }
       } catch (e) { logSwallowed('tasks-routes.ts', e); }
-      // 延迟删除：先导出，标记待删除时间点，由后台清理任务实际删除
-      const deleteAfter = Date.now() + 5 * 60 * 1000;
-      markTaskPendingDelete(storage.db, id, deleteAfter, Date.now());
+      // 延迟删除：先导出，到期后由后台清理任务实际删除
       broadcast({ type: 'task-pending-delete', id, deleteAfter });
       return { ok: true, pendingDelete: true, exported: exportedCount, deleteAfter, message: '任务已标记删除，最终产物可在产物管理页下载/删除' };
     });
@@ -582,28 +594,38 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     app.post('/tasks/pause-all', async () => {
       let affected = 0;
       try {
-        for (const tid0 of listPausableTaskIds(storage.db)) {
+        for (const tid0 of Array.from(runningTasks)) {
           const tid = sanitizeName(tid0 ?? '');
           if (!tid) continue;
+          // 只给真正有后台 worker 且 DB 仍为 running 的任务发停止请求；结果由 worker 在批次边界落库。
+          if (getTaskStatus(storage.db, tid) !== 'running') continue;
           taskStopFlags.set(tid, 'paused');
-          setTaskStatus(storage.db, tid, 'paused', Date.now());
-          broadcast({ type: 'task-pause', id: tid });
           affected++;
         }
       } catch (e) { logSwallowed('tasks-routes.ts', e); }
       return { ok: true, affected };
     });
 
-    for (const action of ['pause', 'resume', 'cancel']) {
+    for (const action of ['pause', 'cancel']) {
       app.post(`/tasks/:id/${action}`, { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
         const id = sanitizeName(req.params?.id);
-        const status = action === 'pause' ? 'paused' : action === 'cancel' ? 'cancelled' : 'running';
         const stopStatus = action === 'pause' ? 'paused' : 'cancelled';
-        if (action === 'pause' || action === 'cancel') taskStopFlags.set(id, stopStatus);
-        if (action === 'resume') taskStopFlags.delete(id);
-        setTaskStatus(storage.db, id, status, Date.now());
-        broadcast({ type: `task-${action}`, id });
-        return { ok: true };
+        const status = getTaskStatus(storage.db, id);
+        if (status === undefined) return { ok: false, error: 'not found', message: '任务不存在或已删除' };
+        if (status !== 'running' || !runningTasks.has(id)) {
+          return { ok: false, error: 'not running', message: action === 'pause' ? '只有正在翻译的任务可以暂停' : '只有正在翻译的任务可以取消' };
+        }
+        taskStopFlags.set(id, stopStatus);
+        // 不提前写终态；worker 在当前批次边界停止后写 paused/cancelled 并广播。
+        return { ok: true, stopping: true };
       });
     }
+
+    // 旧版 /resume 只把状态改成 running 却不启动 worker，会让任务永久假运行。
+    // 保留路径给出明确迁移提示，真正恢复统一走 POST /tasks/:id/run。
+    app.post('/tasks/:id/resume', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+      const id = sanitizeName(req.params?.id);
+      if (getTaskStatus(storage.db, id) === undefined) return { ok: false, error: 'not found', message: '任务不存在或已删除' };
+      return { ok: false, error: 'use-run', message: '请使用「开始翻译」恢复任务' };
+    });
   };

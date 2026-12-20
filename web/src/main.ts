@@ -49,10 +49,14 @@ function renderRoute() {
   const entered = lastRoute !== null && lastRoute !== r;
   lastRoute = r;
   if (entered) {
-    if (r === 'tasks') loadTasks();
-    else if (r === 'proxy') loadProxy();
+    if (r === 'proxy') loadProxy();
     else if (r === 'audit') loadAudit();
     else if (r === 'nodes') loadNodes();
+  }
+  if (r === 'tasks') {
+    if (ctxReady) tasksPage.enterTasks(ctx);
+  } else {
+    tasksPage.leaveTasks();
   }
   if (r === 'terms') {
     if (ctxReady) glossaryPage.enterGlossary(ctx);
@@ -105,18 +109,6 @@ document.getElementById('rtLoadBtn')!.addEventListener('click', () => { state.pa
 // add rtTaskSelect change handler
 document.getElementById('rtTaskSelect')!.addEventListener('change', () => { state.pageState.retranslate = 1; loadRetranslate(); });
 
-document.getElementById('tasksPauseAllBtn')?.addEventListener('click', async () => {
-  if (!confirm('确定暂停全部正在运行的任务？')) return;
-  try {
-    const r = await api('/tasks/pause-all', { method: 'POST' });
-    if (r && r.error) { showToast('暂停失败：' + (r.message || r.error), 'error'); return; }
-    showToast('已暂停 ' + ((r && r.affected) ?? 0) + ' 个任务', 'ok');
-  } catch (e) { showToast('暂停失败：' + (e instanceof Error ? e.message : String(e)), 'error'); }
-  loadTasks();
-});
-document.getElementById('tasksKeyword')?.addEventListener('input', () => { state.pageState.tasks = 1; state.forceTaskRender = true; loadTasks(); });
-document.getElementById('tasksStatusFilter')?.addEventListener('change', () => { state.pageState.tasks = 1; state.forceTaskRender = true; loadTasks(); });
-
 async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
@@ -127,7 +119,8 @@ async function loadAll() {
     if (currentRoute() === 'retranslate') retranslatePage.scheduleRetranslateRefresh();
     if (currentRoute() === 'review') reviewPage.scheduleReviewRefresh();
     if (currentRoute() === 'terms') glossaryPage.scheduleGlossaryRefresh();
-    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadProxy()]);
+    const tasksRefresh = currentRoute() === 'tasks' ? loadTasks() : Promise.resolve();
+    await Promise.all([nodesRefresh, artifactsRefresh, tasksRefresh, loadProxy()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -164,6 +157,7 @@ ctx = {
 glossaryPage.initGlossaryHandlers(ctx);
 proxyPage.initProxyHandlers(ctx);
 nodesPage.initNodesHandlers(ctx);
+tasksPage.initTasksHandlers(ctx);
 logsPage.initLogsHandlers(ctx);
 auditPage.initAuditHandlers(ctx);
 artifactsPage.initArtifactsHandlers(ctx);
@@ -178,6 +172,7 @@ else if (currentRoute() === 'artifacts') artifactsPage.enterArtifacts(ctx);
 else if (currentRoute() === 'retranslate') retranslatePage.enterRetranslate(ctx);
 else if (currentRoute() === 'review') reviewPage.enterReview(ctx);
 else if (currentRoute() === 'terms') glossaryPage.enterGlossary(ctx);
+else if (currentRoute() === 'tasks') tasksPage.enterTasks(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [

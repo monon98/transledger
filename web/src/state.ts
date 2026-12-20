@@ -8,8 +8,6 @@ interface AppState {
   logsPageSize: number;
   auditPageSize: number;
   proxyEditing: boolean;
-  lastTasksSig: string;
-  forceTaskRender: boolean;
   loadAllTimer: ReturnType<typeof setTimeout> | null;
   loadAllRunning: boolean;
   loadAllQueued: boolean;
@@ -28,8 +26,6 @@ export const state: AppState = {
   logsPageSize: 20,
   auditPageSize: 20,
   proxyEditing: false,
-  lastTasksSig: '',
-  forceTaskRender: false,
   loadAllTimer: null,
   loadAllRunning: false,
   loadAllQueued: false,
