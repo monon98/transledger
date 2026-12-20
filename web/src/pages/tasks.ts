@@ -1,5 +1,7 @@
 import { state } from '../state';
 import { api, downloadWithAuth } from '../api';
+import { assertApiSuccess } from '../api-error';
+import { RequestEpoch } from '../async-lifecycle';
 import { esc, statusBadge } from '../utils';
 import { showToast, pager } from '../ui';
 import {
@@ -21,7 +23,7 @@ type ViewStatus = 'idle' | 'loading' | 'ready' | 'error';
 let pageActive = false;
 let boundCtx: AppContext | null = null;
 let handlersBound = false;
-let loadSeq = 0;
+const loadRequests = new RequestEpoch();
 let loading = false;
 let loadedOnce = false;
 let viewStatus: ViewStatus = 'idle';
@@ -47,15 +49,6 @@ function paintStatus(kind: 'working' | 'ok' | 'error', text: string, retry: bool
     btn.hidden = !retry;
     btn.disabled = kind === 'working';
   }
-}
-
-function apiErrorOf(payload: unknown): string {
-  if (!payload || typeof payload !== 'object') return '';
-  const r = payload as { ok?: unknown; error?: unknown; message?: unknown };
-  if (r.ok === false || (r.error !== undefined && r.error !== null && r.error !== '')) {
-    return String(r.message || r.error || '操作失败');
-  }
-  return '';
 }
 
 function formatDuration(task: TaskRecord): string {
@@ -199,7 +192,7 @@ export async function loadTasks(ctx: AppContext, force: unknown = false) {
   if (!pageActive) return;
   const forced = !!force;
   if (loading && !forced) return;
-  const token = ++loadSeq;
+  const token = loadRequests.next();
   loading = true;
   const initial = !loadedOnce;
   const foreground = initial || forced || viewStatus !== 'ready';
@@ -217,7 +210,7 @@ export async function loadTasks(ctx: AppContext, force: unknown = false) {
   }
   try {
     const raw = await api('/tasks');
-    if (!pageActive || token !== loadSeq) return;
+    if (!pageActive || !loadRequests.isCurrent(token)) return;
     if (!Array.isArray(raw)) throw new Error('任务列表响应格式异常：应为数组');
     rawRows = normalizeTaskRows(raw);
     state.hasActiveTasks = rawRows.some((t) => t.status === 'running' || t.status === 'importing');
@@ -226,7 +219,7 @@ export async function loadTasks(ctx: AppContext, force: unknown = false) {
     loading = false;
     renderTasks(ctx, foreground);
   } catch (e) {
-    if (!pageActive || token !== loadSeq) return;
+    if (!pageActive || !loadRequests.isCurrent(token)) return;
     loading = false;
     const msg = taskErrorMessage(e);
     if (loadedOnce && viewStatus === 'ready') {
@@ -284,22 +277,16 @@ async function runTaskAction(ctx: AppContext, action: string, id: string, btn: H
   setButtonBusy(btn, true);
   try {
     if (action === 'run') {
-      const r = await api(`/tasks/${encodeURIComponent(id)}/run`, {
+      const r = assertApiSuccess(await api(`/tasks/${encodeURIComponent(id)}/run`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }),
-      });
-      const err = apiErrorOf(r);
-      if (err) throw new Error(err);
+      }));
       showToast(task.status === 'paused' || task.status === 'failed' ? '已继续翻译任务' : '已启动翻译任务', 'ok');
     } else if (action === 'pause') {
-      const r = await api(`/tasks/${encodeURIComponent(id)}/pause`, { method: 'POST' });
-      const err = apiErrorOf(r);
-      if (err) throw new Error(err);
+      assertApiSuccess(await api(`/tasks/${encodeURIComponent(id)}/pause`, { method: 'POST' }));
       showToast('已提交暂停请求，将在当前批次完成后暂停任务', 'ok');
     } else if (action === 'delete') {
       if (!confirm(taskDeleteConfirmText(task))) return;
-      const r = await api(`/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      const err = apiErrorOf(r);
-      if (err) throw new Error(err);
+      const r = assertApiSuccess(await api(`/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }));
       const res = r as { pendingDelete?: unknown; immediate?: unknown; cancelledImport?: unknown };
       if (res?.pendingDelete) showToast('已加入删除队列，约 5 分钟后清理任务数据；最终产物已登记到「产物管理」', 'ok');
       else if (res?.cancelledImport) showToast('已取消导入并删除任务', 'ok');
@@ -327,7 +314,7 @@ export function enterTasks(ctx: AppContext) {
 
 export function leaveTasks() {
   pageActive = false;
-  loadSeq++;
+  loadRequests.invalidate();
   loading = false;
   actionBusy.clear();
 }
@@ -372,9 +359,7 @@ export function initTasksHandlers(ctx: AppContext) {
     const btn = pauseAllEl();
     setButtonBusy(btn, true);
     try {
-      const r = await api('/tasks/pause-all', { method: 'POST' });
-      const err = apiErrorOf(r);
-      if (err) throw new Error(err);
+      const r = assertApiSuccess(await api('/tasks/pause-all', { method: 'POST' }));
       const affected = Number((r as { affected?: unknown } | null)?.affected ?? 0) || 0;
       if (affected > 0) showToast(`已提交暂停请求，${affected} 个任务将在当前批次完成后暂停`, 'ok');
       else showToast('当前没有正在运行的任务', 'ok');

@@ -1,11 +1,11 @@
 import { ensureAuth, setToken } from './auth';
-import { formatApiError } from './api-error';
+import { ApiError, apiErrorFromResponse } from './api-error';
 import { parseContentDispositionFilename } from './download-format';
 
 // Re-export authToken live binding is not possible as mutable; expose getter via function.
 export { ensureAuth } from './auth';
 
-async function responseFailure(r: Response): Promise<Error> {
+export async function apiResponseError(r: Response): Promise<ApiError> {
   let payload: unknown;
   try {
     if (typeof r.text === 'function') {
@@ -22,13 +22,13 @@ async function responseFailure(r: Response): Promise<Error> {
   } catch {
     // 无法读取响应体时仍保留状态码与状态文本。
   }
-  return new Error(formatApiError(r.status, r.statusText || '', payload));
+  return apiErrorFromResponse(r.status, r.statusText || '', payload);
 }
 
 export async function downloadWithAuth(url: string, filename: string) {
   const token = await ensureAuth();
   const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
-  if (!r.ok) throw await responseFailure(r);
+  if (!r.ok) throw await apiResponseError(r);
   const blob = await r.blob();
   const cd = r.headers.get('content-disposition') || '';
   const a = document.createElement('a');
@@ -63,12 +63,12 @@ export async function api(path: string, opts?: RequestInit & { timeoutMs?: numbe
       const token1 = await ensureAuth();
       if (token1) { headers.Authorization = 'Bearer ' + token1; r = await fetch(path, o); }
     }
-    if (!r.ok) throw await responseFailure(r);
+    if (!r.ok) throw await apiResponseError(r);
     const ct = r.headers.get('content-type') || '';
     return ct.includes('json') ? r.json() : r.text();
   } catch (e) {
     if (controller && e instanceof DOMException && e.name === 'AbortError') {
-      throw new Error(`请求超时：${Math.round((timeoutMs ?? 0) / 1000)} 秒内未响应（后台服务可能仍在处理或已重启，请查看运行日志）`, { cause: e });
+      throw new ApiError(`请求超时：${Math.round((timeoutMs ?? 0) / 1000)} 秒内未响应（后台服务可能仍在处理或已重启，请查看运行日志）`, { code: 'timeout', cause: e });
     }
     throw e;
   } finally {

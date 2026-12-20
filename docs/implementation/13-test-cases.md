@@ -1,6 +1,6 @@
 # 13 · 测试用例设计
 
-> 现行结构（2026-12-13）：全量 37 个测试文件、386 条用例（`pnpm test`，含覆盖率门槛）。目录：`tests/unit/`（domain 纯逻辑：text 规则、resolve-entry-state、send-text 等）、`tests/integration/http/`（Fastify 路由集成：task-import、zip-import、ledger-validate、smoke-routes 等）、`tests/integration/storage/`（迁移/backfill）、`tests/integration/translation/`（结构耗尽等翻译结算）。`pnpm lint` 含 eslint + 三套 tsc（main/test/web）。下文为早期测试设计稿，类名（PipelineOrchestrator 等）为规划态，以现行代码与测试目录为准。
+> 现行结构（2026-12-21）：Vitest 全量 99 个测试文件、1171 条用例（`pnpm test`）；覆盖率门槛由 `pnpm test:coverage` 显式启用。目录：`tests/unit/`（纯逻辑与 Web 页面状态、请求错误归一化与异步生命周期）、`tests/integration/http/`（Fastify 路由集成）、`tests/integration/storage/`（迁移/backfill）、`tests/integration/translation/`（翻译结算）以及 `tests/e2e/`（Playwright 浏览器回归，`pnpm test:e2e`）。`pnpm lint` 含 eslint + 三套 tsc（main/test/web）。下文早期设计稿中的类名（PipelineOrchestrator 等）为规划态，以现行代码与测试目录为准。
 
 ## 单元测试（Domain）
 
@@ -33,13 +33,12 @@
 
 ## E2E 测试
 
-- 完整任务：source → queue → translate → QA → merge → output，断点恢复一次。
-- 增量：二次运行仅翻译新增。
-- 大规模：10⁵ 条目内存与 IO 指标。
+- `pnpm test:e2e` 先构建，再由 `scripts/run-e2e-server.mjs` 清理测试库后启动真实守护进程。现有用例覆盖健康检查、导航冒烟及各管理页的页面交互；任务页另有真实后端链路 `tasks-real-flow.spec.ts`：通过登录后的 API 导入带译文的 JSON 任务并等待完成，在任务列表筛选该任务并通过按钮下载，核对导出文件内容与产物登记，再到产物管理页通过按钮下载同一产物。CI 的 `e2e` job 在 Ubuntu 上安装 Chromium 后执行同一命令，并保留 7 天 `playwright-report/` 与 `test-results/` 诊断产物；本地未设置 `PLAYWRIGHT_CHROMIUM_PATH` 时需先执行 `pnpm exec playwright install chromium`。
+- 早期规划中的真实外部翻译节点链路、断点恢复全链路、大规模内存/IO E2E 未自动化；节点验证仍需手工报告。
 
 
 ## 限制与约束
-- 无独立 E2E 测试目录；API/集成测试在 `tests/integration/`（见文首现行结构）；翻译节点验证为手工报告（`tests/results/verification-*.md`）。
+- 浏览器 E2E 依赖本地构建产物与 Chromium/Edge，不纳入默认 Vitest，但由 CI 的 `e2e` job 作为必需检查与覆盖率 job 并行执行；API/集成测试在 `tests/integration/`（见文首现行结构）；翻译节点验证为手工报告（`tests/results/verification-*.md`）。
 - `promoteTerm`/跨任务提升未实现，对应测试不适用。
 
 - SQLite 写入吞吐（批大小 vs fsync）。
@@ -59,12 +58,16 @@ tests/
 │   ├── scenario/
 │   ├── scheduler/
 │   ├── term/ (cluster-enhanced, term-gate, term-normalize)
+│   ├── web/ (runtime-smoke, api-error, async-lifecycle, task-view, node-format 等)
 │   └── text/ (special)
 ├── integration/
 │   ├── checkpoint/ (recovery)
+│   ├── http/ (Fastify 路由、校验、导入与日志边界)
 │   ├── storage/
-│   └── task/
+│   ├── task/
+│   └── translation/
+├── e2e/ (Playwright 浏览器回归；含 tasks-real-flow)
 └── perf/ (basic, bench)
 ```
 
-> 旧文档中的 `unit/domain`、`integration/application`、`nodes/`、`api/`、`e2e/` 目录不存在；翻译节点验证报告在 `tests/results/verification-*.md`。
+> 旧文档中的部分规划目录并未实现；现行测试目录以仓库实际文件为准，根级 `tests/e2e/` 为 Playwright 用例；翻译节点验证报告在 `tests/results/verification-*.md`。

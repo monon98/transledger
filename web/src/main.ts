@@ -2,6 +2,9 @@ import { pageSizeFor } from './state';
 import { esc, formatBytes, importStageZh, formatCheckCounts } from './utils';
 import { state } from './state';
 import { ensureAuth, api } from './api';
+import { apiResponseError } from './api';
+import { ApiError, assertApiSuccess } from './api-error';
+import { RecurringPoller } from './async-lifecycle';
 import { setToken } from './auth';
 import { showToast, pager } from './ui';
 interface AppContext {
@@ -175,7 +178,8 @@ else if (currentRoute() === 'terms') glossaryPage.enterGlossary(ctx);
 else if (currentRoute() === 'tasks') tasksPage.enterTasks(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
-  const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
+  try {
+    const res = assertApiSuccess(await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
     { idx: 0, source: 'Hello world, welcome to DeepSeek Translate.' },
     { idx: 1, source: 'This is a test sentence for the translation pipeline.' },
     { idx: 2, source: 'Good morning, Alice and Bob.' },
@@ -201,9 +205,17 @@ document.getElementById('createTaskBtn')!.addEventListener('click', async () => 
     { idx: 22, source: 'Punctuation-heavy: hello, world! how are you? (test) [brackets] {braces}.' },
     { idx: 23, source: 'Tab\there and newline\nembedded text.' },
     { idx: 24, source: 'Null-ish empty placeholder: N/A, n/a, none, null.' }
-  ] }) }).catch(()=>null);
-  if (res && res.id) showToast('任务 ' + res.id + ' 已创建，确认术语后点击「开始翻译」', 'ok');
-  scheduleLoadAll();
+    ] }) }));
+    if (!res || res.id === undefined || res.id === null || res.id === '') {
+      throw new ApiError('创建任务响应缺少 id', { code: 'invalid_response', payload: res });
+    }
+    showToast('任务 ' + res.id + ' 已创建，确认术语后点击「开始翻译」', 'ok');
+  } catch (e) {
+    const message = e instanceof Error && e.message ? e.message : String(e || '未知错误');
+    showToast('创建任务失败：' + message, 'error');
+  } finally {
+    scheduleLoadAll();
+  }
 });
 
 
@@ -399,11 +411,16 @@ async function parseFileToEntries(file: File) {
 async function submitImportPayload(payload: Record<string, unknown>) {
   setImportProgress({ stage: '提交任务', pct: 85, detail: '正在提交到后端（词条 ' + (payload.entries ? (payload.entries as { length?: number }).length || 0 : 0) + '）…' });
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-  if (!res || res.error) {
-    const err = (res && res.error) ? res.error : '未知错误';
-    throw new Error(err + ((res && res.id) ? (' (id=' + res.id + ')') : ''));
+  try {
+    return assertApiSuccess(res);
+  } catch (e) {
+    if (e instanceof ApiError && res && res.id) {
+      throw new ApiError(e.message + ' (id=' + String(res.id) + ')', {
+        status: e.status, code: e.code, detail: e.detail, payload: res, cause: e,
+      });
+    }
+    throw e;
   }
-  return res;
 }
 
 function termStatusHtml(stage: unknown, done: boolean, failed: boolean) {
@@ -454,8 +471,12 @@ async function runTaskAfterImport(taskId: unknown) {
   // only call run when import is truly finished
   setImportProgress({ stage: '启动翻译', pct: 99, detail: '导入完成，正在启动翻译…', termStatus: termStatusHtml('done', true, false) });
   const r = await api('/tasks/' + encodeURIComponent(String(String(taskId))) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
-  if (r && (r as Record<string, unknown>).error) throw new Error('启动翻译失败：' + (r as Record<string, unknown>).error + (((r as Record<string, unknown>).message) ? ('，' + (r as Record<string, unknown>).message) : ''));
-  return r;
+  try {
+    return assertApiSuccess(r);
+  } catch (e) {
+    const message = e instanceof Error && e.message ? e.message : '操作失败';
+    throw new ApiError('启动翻译失败：' + message, { code: e instanceof ApiError ? e.code : '', cause: e });
+  }
 }
 
 async function startImportFlow(file: File | null, existingPayload: Record<string, unknown> | null) {
@@ -545,7 +566,8 @@ async function startZipImportFlow(file: File) {
     fd.append('file', file);
     const r = await fetch('/tasks/import-zip', { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: fd });
     const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!r.ok) throw new Error(String(body.message || body.error || (r.status + ' ' + r.statusText)));
+    if (!r.ok) throw await apiResponseError(r);
+    assertApiSuccess(body);
     const report = (body.report ?? {}) as { files?: Array<{ name: string; status: string; reason?: string; entries?: number }>; totalEntries?: number };
     const taskId = body.id != null ? String(body.id) : '';
     const reportFiles = report.files ?? [];
@@ -786,15 +808,14 @@ document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
 
 
 scheduleLoadAll();
-// 任务页轮询兜底：WS 未连接（断线/未握手）时，每 4 秒仅在任务页可见、页面未隐藏且有运行中/导入中任务时拉列表；
-// WS 正常时由 progress 定时推送驱动 loadAll，此处跳过避免双重请求。
-setInterval(() => {
-  if (state.wsConnected) return;
-  if (document.hidden) return;
-  if (currentRoute() !== 'tasks') return;
-  if (!state.hasActiveTasks) return;
-  loadTasks();
-}, 4000);
+// 任务页轮询兜底：仅 WS 断开、页面可见且存在导入/运行中任务时拉列表；
+// 上一次请求完成后才安排下一次，慢请求不会因固定间隔而重叠。
+const tasksFallbackPoller = new RecurringPoller({
+  intervalMs: 4000,
+  shouldPoll: () => !state.wsConnected && !document.hidden && currentRoute() === 'tasks' && state.hasActiveTasks,
+  poll: () => loadTasks(),
+});
+tasksFallbackPoller.start();
 // 仅作兜底（WS 断线/漏事件时），避免频繁全量重建 DOM 影响编辑
 export { loadAll, scheduleLoadAll, loadTasks };
 export { waitForImportCompletion };

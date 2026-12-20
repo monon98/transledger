@@ -46,6 +46,10 @@ dist-web/
 # Coverage reports
 coverage/
 
+# Playwright reports and diagnostic artifacts
+playwright-report/
+test-results/
+
 # Temp workspace dirs
 tmp/
 tmp_run/

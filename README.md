@@ -145,6 +145,7 @@ data/              运行时数据：台账数据库、任务侧车文件、最�
 | `pnpm lint` | ESLint + 三套 tsconfig 类型检查（main/test/web） |
 | `pnpm test` | Vitest 全量测试 |
 | `pnpm test:coverage` | 带覆盖率阈值的测试（CI 同款） |
+| `pnpm test:e2e` | Playwright 浏览器回归（先构建并启动真实守护进程；CI 的 `e2e` job 执行，本地需安装 Chromium） |
 | `pnpm cli` | 命令行运行入口（`src/presentation/cli/run.ts`） |
 | `pnpm merge` | 译文合并导出工具 |
 

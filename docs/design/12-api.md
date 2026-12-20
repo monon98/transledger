@@ -9,6 +9,11 @@
 - `GET /web/*`：静态资源
 - `POST /auth/login` {username,password} → `{token}`（认证开启时）
 
+## 前端错误契约（Web 请求层）
+- HTTP 非 2xx 由 `web/src/api.ts` 的 `apiResponseError` 归一化为 `ApiError`：保留 HTTP 状态码作为展示前缀，并从响应体提取 `message`/`error`（优先 `message`，截断至 240 字）及可选 `code`、`detail`、`payload`；`downloadWithAuth` 失败同样走该结构化错误，客户端超时抛 `code='timeout'` 的 `ApiError`。
+- 业务失败仍可能以 HTTP 200 + `{ ok: false, error, message?, code? }` 返回。页面写操作统一调用 `assertApiSuccess(payload)`：成功原样返回；失败抛出 `ApiError`，`code` 优先取响应体字符串 `code`，否则在 `ok === false` 时取字符串 `error`，`detail` 取 `extractApiFailureMessage`。页面按操作前缀提示，不得把业务失败当成功。
+- 该处理属于前端兼容层，不代表后端所有业务错误已改为非 2xx 状态码；新增接口或页面仍按实际响应契约处理。
+
 ## 任务
 - `GET /tasks`：任务列表；支持 `?excludePendingDelete=true|1` 排除 `pending_delete`，以及 `?status=<状态>` 精确筛选。每行附聚合进度、状态计数、运行耗时及运行中的在途负载（若有）。
 - `POST /tasks`：创建任务（body: profile, entries, skipTermAnalysis, baseTaskId?, forceReanalyzeTerms?, name?, fileName? 等；name 未提供时默认 `{fileName}-{serializedTime}`。`baseTaskId` 触发术语继承+补充/翻译复用；`forceReanalyzeTerms=true` 时不继承术语只重新分析）

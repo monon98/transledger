@@ -16,11 +16,16 @@ export default defineConfig({
       // 用相对路径时报告会落到临时目录并被清理，导致根目录拿不到 coverage-summary.json。
       reportsDirectory: fileURLToPath(new URL('./coverage', import.meta.url)),
       reporter: ['text-summary', 'json-summary'],
+      // 只度量产品源码。测试会加载 tmp/ 下的运维脚本、构建产物与测试期间生成的副本，
+      // 不限定 include 时 V8 会把它们都按 0% 计入，门禁数字并不代表真实覆盖率。
+      include: ['src/**/*.ts', 'web/src/**/*.ts'],
       thresholds: {
-        statements: 55,
-        branches: 64,
-        functions: 67,
-        lines: 55,
+        // 仅统计真实源码后的基线（2026-12-20）：语句/行 66.22%，分支 74.86%，函数 74.98%。
+        // 阈值贴近基线，新增代码应同时带测试，不能让历史生成物拉低门禁。
+        statements: 66,
+        branches: 74,
+        functions: 74,
+        lines: 66,
       },
     },
   },
