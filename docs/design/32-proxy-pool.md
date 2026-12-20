@@ -10,6 +10,7 @@
 ```mermaid
 flowchart TD
     A[订阅 URL / 本地 Clash YAML 导入] --> B[全池 endpoints<br/>host+port+protocol 去重]
+    M[代理页「手动添加端点」] --> B
     A --> C[订阅表 subscriptions<br/>failCount / lastError]
     C -- 定时或手动刷新 --> D{刷新成功?}
     D -- 是 --> B
@@ -40,7 +41,7 @@ flowchart TD
 
 | 列 | 类型/默认 | 说明 |
 | --- | --- | --- |
-| `id` | TEXT PK | Clash 条目 `name`，缺失时 `host:port` |
+| `id` | TEXT PK | Clash 条目 `name`，缺失时 `host:port`；手动添加端点生成 `manual-<protocol>-<host>-<port>`（非法字符替换为 `-`，与已有 id 冲突时追加 `-2`、`-3` 等后缀） |
 | `host` / `port` / `protocol` | TEXT / INTEGER / TEXT | `protocol` 仅 `http` / `socks5`（`type==='socks5'` 才为 socks5，其余归 http） |
 | `healthy` | INTEGER DEFAULT 1 | 健康标志（0/1） |
 | `latency` | INTEGER DEFAULT -1 | 最近 ping 延迟 ms；-1 = 未测/失败（排序视作 99999） |
@@ -73,6 +74,12 @@ flowchart TD
 - 启动恢复顺序：先读 `proxy_settings`（逐键，缺失走池默认值）→ 端点 → 订阅（回填全部元数据）→ 端点上游按 url/id 归一为订阅 id → 按 `maxActive` 裁剪激活池。两张空表时一次性迁移旧 `data/proxy.json`（端点、订阅、enabled）并立即 `saveProxy()`。
 
 ## 2. 详细：订阅管理
+
+### 2.0 手动添加端点
+
+- `POST /proxy/add-endpoint` `{host, port, protocol, username?, password?}` 直接向全池添加一个不依赖订阅的端点，不创建订阅记录，也不参与订阅刷新或随订阅删除。成功返回 `{ok:true, endpoint, total}`：`endpoint` 与 `GET /proxy` 同口径净化，只含 `hasCredentials`、不含 `username/password` 明文；`total` 为全池当前端点数。新增后立即 `saveProxy()` 全量落盘，重启后仍存在。
+- 校验在池的 `addManualEndpoint` 中执行，非法输入返回 `{error}` 且不改池、不落盘：`host` 去首尾空白并转小写，只接受合法主机名、IPv4 或方括号包裹的 IPv6（不接受协议、端口、路径、下划线或空标签；空主机提示填写）；`port` 必须是 1–65535 的整数；`protocol` 仅 `http` / `socks5`；`username/password` 为非空字符串时保留、空字符串视为未提供，密码不得脱离用户名单独提供。与已有端点 `(protocol, host, port)` 重复（host 不区分大小写）返回含已有端点 id 的错误，不覆盖原端点。
+- 新端点初始状态与导入一致：`healthy=true, latency=-1, lastCheck=0, lastSuccessAt=0, pingFailCount=0, failCount=0, priority=100, active=false, upstreamSubscription=null`，带凭据时同时保存 username/password（与导入共用 `proxy_endpoints` 明文列，不回传明文）；因此新端点默认只进入全池，不自动激活到备选池，后续经全池「启用」或健康检查补齐参与调度。生成 id 若与已有端点冲突会追加序号，不能用 id 判断端点来源。
 
 ### 2.1 导入
 
@@ -123,7 +130,7 @@ flowchart TD
 
 ### 3.2 兜底 ping 与移除
 
-达 remove 阈值的端点立即再 ping 一次（10s）：成功 → 同上全量重置并 `active=true`；失败 → 从全池删除该端点，记入 `removedEndpoints`，路由侧写审计 `endpoint_removed_ping_failed` 与 daemon.log。端点删除无恢复探测/半开，删除即消失（需重新导入）。
+达 remove 阈值的端点立即 `finalPing` 一次（10s）：成功 → 同上全量重置并 `active=true`；失败 → 不删除，转为休眠（`active=false、healthy=false`，记录 `dormantSince/probeAttempts` 并按 30 分钟起指数退避设置 `probeAfter`，上限 24 小时）。`healthCheck` 每轮最多取 3 个到期的休眠端点直连探测：成功则重置健康统计、清空休眠字段并在备选池未满时重新激活；失败继续退避。休眠端点不参与备选池补齐（`refill` 跳过 `probeAfter != null` 的项），但仍保留在全池并可手动清理；只有订阅/端点删除或刷新合并逻辑才会移除端点记录。
 
 ### 3.3 备选池补齐与裁剪
 
@@ -137,7 +144,7 @@ flowchart TD
 - `pick()` 规则（`proxy-pool.ts`）：禁用返回 `undefined`；候选顺序为 `healthy && active` → `healthy`（任意）→ 空返回 `undefined`；候选按 latency 升序后 round-robin 轮取。也可单独 `POST /proxy/pick` 试取。
 - **失败只换翻译节点、不换代理**（现行代码注释与实现一致：`fixedProxyArg` 全程不变）。旧文档「node_error 换代理重试 `maxProxyRetries` 次」已无代码对应：`maxProxyRetries` 仅余设置项与一处声明变量，不参与调度循环——不要按旧述理解。全部翻译节点失败后统一冷却：`rate_limited` 按（代理+翻译节点）组合冷却 60s 不冷却翻译节点本身；`quota_exhausted` 时翻译节点冷却 12h；其余翻译节点进默认失败冷却。
 - **备选不足封顶**：认领前比较 `activeCount()` 与全局条数（`entryConcurrency`），启用代理且备选数更小则以备选数为在飞批次数上限，并发 `concurrency-capped` 广播 + warn 日志提示。与 `entryConcurrency` 的全局口径细则见翻译节点文档，此处只说明接口关系。
-- 审计：仅订阅移除、订阅自动移除、端点兜底移除写审计；无 per-request 代理使用审计。代理仅用于翻译请求，不代理管理 API；日志不打印代理凭证（端点无 username/password 字段，凭据不支持、不加密存储问题不存在于现行模型）。
+- 审计：订阅移除、订阅自动移除等管理动作写审计；无按每次请求代理使用单独审计。代理仅用于翻译请求，不代理管理 API；日志与 API 不打印/回传代理凭据明文。导入与手动添加的凭据共用 `proxy_endpoints` 的 username/password 明文列存储，访问控制依赖数据目录与数据库权限。
 
 ## 5. 详细：配置项
 
@@ -164,6 +171,7 @@ flowchart TD
 页面 `web/src/pages/proxy.ts`（`loadProxy` 渲染，模板骨架在 web 壳文件），数据来自 `GET /proxy`（`enabled/maxParallel/maxActive/refreshIntervalMs/autoRefresh/pingIntervalMs/thresholds/endpoints/subscriptions/subscriptionUrls`，端点已按 §3.3 排序、订阅已派生计数）。
 
 - **状态汇总**：一行状态文本「全池 N 个端点 · 备选（已启用）M 个 · 订阅 S 个」，有休眠端点时追加「休眠探测 D 个」，再显示代理已启用/已停用及刷新进度；代理启用开关（`proxyToggle`）独立常驻可操作。
+- **手动添加端点**：页面「手动添加端点」区块提供主机、端口、协议（HTTP / SOCKS5）与可选用户名、密码。提交前由 `validateProxyManualEndpoint` 按与后端相同的规则在浏览器校验并规范化主机/端口/可选凭据，非法时不发请求，在 `proxyManualError` 行内提示并 toast，已填内容保留，修改任一输入即清除旧错误。请求进行中禁用提交按钮并显示「添加中…」，防重复提交；成功后重置表单、toast「端点已添加，可在全池中启用」并重载代理数据，状态区提示「已添加端点 host:port，可在全池中启用；当前共 N 个端点」。后端拒绝或网络失败时保留输入，行内与 toast 显示「添加端点失败：<真实错误>」。
 - **订阅表**（分页）：URL、端点计数、激活计数（前端派生）、失败次数、上次刷新时间、状态；行操作「刷新」（发 `{id, url}` 到 `refresh-subscription`，请求中禁用并显示「刷新中…」，失败 toast 显示后端真实错误含自动移除原因，无论成功失败均重载列表）、「删除」（确认文案明示「代理将保留，仅置为无上游」，发 `remove-subscription` 并提示受影响端点数）。「刷新全部订阅」按钮请求中禁用并显示进度 `completed/total`，完成后按 `failures`/`removedSubscriptions` 汇总提示。
 - **备选池表**（`active=true` 过滤）与**全池表**（全部端点）两张同构表（各自分页，页码越界自动夹紧）：列 ID、host、port、协议与凭据状态（`协议 · 已配置凭据/未配置凭据`）、状态（健康/降级/失效/休眠探测：有 `probeAfter/dormantSince` 为休眠，健康且 priority≥60 为健康，priority>0 为降级，否则失效）、延迟（有限非负值四舍五入为 `N ms`，null/空/非法值显示「未测」）、优先级、Ping 失败次数、上游订阅；操作「启用/停用」（`set-active`，备选满时后端返回错误并 toast）、「删除」（`delete-endpoint`）。全池表支持按 ID/host/port/上游订阅关键词（空白分词 AND）和状态筛选，并显示「筛选结果 X / N 个端点」；重置清空关键词与状态。
 - **编辑保存模型**：设置区统一放在页面顶部（池策略、自动刷新、健康与休眠探测），默认只读；全部 `.proxy-setting` 控件（备选池大小、轮换策略、重试次数、自动刷新开关、刷新间隔分钟、探测间隔毫秒与四个阈值）由 `state.proxyEditing` 一起启用/禁用。点击「编辑设置」进入编辑态，按钮变为「取消编辑」，显示「保存设置」；取消恢复最近加载的有效值并清除错误。保存前前端以与后端相同的范围/顺序规则校验全部可见字段，并把刷新分钟换算为 `refreshIntervalMs`；任一字段非法时在 `proxySettingsError` 一次列出全部错误并 toast，不发送请求。校验通过后用一次 `POST /proxy/settings` 原子提交完整可见字段（`refreshIntervalMs/autoRefresh/pingIntervalMs/maxProxyRetries/maxActive/pickStrategy/thresholds`），成功退出编辑态、toast「设置已保存，将在下次开始翻译时生效」并重载；`pending=true` 时显示「已保存的待应用设置将在下次开始翻译时统一生效；当前运行中的代理池保持不变。」。后端拒绝或请求失败保留编辑态并显示错误。`proxyToggle` 独立即时保存，不随编辑态禁用。
@@ -172,7 +180,7 @@ flowchart TD
 
 - 端点凭据：Clash 导入保留 username/password；proxy_endpoints 加凭据两列（ensureColumns 补列）；订阅刷新给存量端点补填；proxy-fetch 构造带认证 URL（agent 使用）；GET /proxy 只回 hasCredentials 布尔、不回明文，前端端点行加 🔐。
 - per-IP 令牌桶：proxy-fetch 按代理端点隔离，env PROXY_IP_RATE_PER_SEC（默认 10）/PROXY_IP_BURST（默认 20，0 关闭），桶空时等待不拒绝，与既有换代理重试叠加。
-- 轮换策略可配置：pick_strategy 设置（app_settings 落库即时生效），可选 latency_rr（默认，按延迟排序轮取）/round_robin/fastest；前端代理设置区下拉 + 各策略适用说明。
+- 轮换策略可配置：`pickStrategy` 可选 `latency_rr`（默认，按延迟排序轮取）/`round_robin`/`fastest`，与其余代理设置一起经待应用快照落盘，下次翻译 run 开始时生效（见 §5）；前端代理设置区下拉提供各策略选项。
 - per-request 审计：proxy-fetch 每请求落结构化日志（目标主机、脱敏端点、状态、耗时、桶等待时长）。
 - 休眠探测：§3.2 的兜底 ping 失败即移除语义自本节起改为休眠：finalPing 失败转 dormant（30 分钟起指数退避、上限 24 小时），healthCheck 每轮至多探测 3 个到期休眠端点，成功按 active 空位恢复并清休眠字段，refill 跳过未到期项。
 

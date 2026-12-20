@@ -21,6 +21,7 @@
 
 ## 代理池
 - Clash 订阅导入：`POST /proxy/import-url` {url}；批量刷新：`POST /proxy/refresh`
+- 手动添加端点：`POST /proxy/add-endpoint` {host, port, protocol, username?, password?}（新端点默认未激活，可在代理页全池中启用）
 - 健康检查：`POST /proxy/health`；自动 ping 每 2 分钟（仅代理启用时）
 - 端点连续失败 3 次被移除；备选池大小 maxActive（默认 10）
 

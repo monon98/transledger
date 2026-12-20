@@ -212,6 +212,18 @@ function parseSubscriptionContent(rawText: string): ParsedSubscription {
   return { entries, unsupported, invalid };
 }
 
+export interface ManualProxyEndpointInput {
+  host?: unknown;
+  port?: unknown;
+  protocol?: unknown;
+  username?: unknown;
+  password?: unknown;
+}
+
+export type AddManualProxyEndpointResult =
+  | { ok: true; endpoint: ProxyEndpoint }
+  | { ok: false; error: string };
+
 export interface ProxyPool {
   enabled: boolean;
   maxParallel: number;
@@ -229,6 +241,7 @@ export interface ProxyPool {
   removedSubscriptions: string[];
   removedEndpoints: string[];
   importFromClashYaml(yamlText: string, upstreamSubscription?: string | null): number;
+  addManualEndpoint(input: ManualProxyEndpointInput): AddManualProxyEndpointResult;
   importFromUrl(url: string): Promise<number>;
   addSubscription(url: string, id?: string): void;
   removeSubscription(id: string): void;
@@ -345,6 +358,56 @@ export function createProxyPool(
     return added;
   };
 
+  const isValidManualHost = (host: string): boolean => {
+    if (/^\[[0-9a-f:.]+\]$/.test(host)) {
+      try {
+        new URL('http://' + host);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (host.length > 253 || host.includes(':') || host.includes('..')) return false;
+    return host.split('.').every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+  };
+
+  const addManualEndpointFn = (input: ManualProxyEndpointInput): AddManualProxyEndpointResult => {
+    const host = typeof input.host === 'string' ? input.host.trim().toLowerCase() : '';
+    if (!host) return { ok: false, error: '请填写代理主机（仅主机名或 IP，不含协议、端口和路径）' };
+    if (!isValidManualHost(host)) return { ok: false, error: '代理主机格式不正确（仅填写主机名、IPv4 或方括号包裹的 IPv6，不含协议、端口和路径）' };
+    const port = typeof input.port === 'number' ? input.port : Number.NaN;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: '代理端口必须为 1–65535 的整数' };
+    if (input.protocol !== 'http' && input.protocol !== 'socks5') return { ok: false, error: '代理协议仅支持 http 或 socks5' };
+    const protocol = input.protocol;
+    let username: string | undefined;
+    let password: string | undefined;
+    if (input.username !== undefined && input.username !== null) {
+      if (typeof input.username !== 'string') return { ok: false, error: '用户名必须是字符串' };
+      if (input.username !== '') username = input.username;
+    }
+    if (input.password !== undefined && input.password !== null) {
+      if (typeof input.password !== 'string') return { ok: false, error: '密码必须是字符串' };
+      if (input.password !== '') password = input.password;
+    }
+    if (password && !username) return { ok: false, error: '填写密码前请先填写用户名（代理认证仅支持用户名，或用户名和密码）' };
+    const existing = endpoints.find((e) => e.host.toLowerCase() === host && e.port === port && e.protocol === protocol);
+    if (existing) return { ok: false, error: '已存在相同协议、主机和端口的代理端点：' + existing.id };
+    const baseId = ('manual-' + protocol + '-' + host + '-' + port).replace(/[^a-zA-Z0-9.-]+/g, '-');
+    let id = baseId;
+    let suffix = 2;
+    while (endpoints.some((e) => e.id === id)) id = baseId + '-' + suffix++;
+    const endpoint: ProxyEndpoint = {
+      id, host, port, protocol, healthy: true, latency: -1, lastCheck: 0,
+      lastSuccessAt: 0, pingFailCount: 0, failCount: 0, priority: 100, active: false,
+      upstreamSubscription: null,
+      ...(username !== undefined ? { username } : {}),
+      ...(password !== undefined ? { password } : {}),
+    };
+    endpoints.push(endpoint);
+    sortEps();
+    return { ok: true, endpoint };
+  };
+
   const finalPing = async (ep: ProxyEndpoint): Promise<boolean> => {
     const start = Date.now();
     try {
@@ -366,7 +429,7 @@ export function createProxyPool(
     }
   };
 
-  // 恢复探测（19 号清单 #9）：finalPing 失败不再永久摘除，改休眠并指数退避复测；
+  // 恢复探测：finalPing 失败不再永久摘除，改休眠并指数退避复测；
   // 复测成功恢复 healthy（有空位时重新 active），失败继续退避（上限 24h）。
   const markDormant = (ep: ProxyEndpoint) => {
     const attempts = (ep.probeAttempts ?? 0) + 1;
@@ -617,6 +680,9 @@ export function createProxyPool(
     removedEndpoints,
     importFromClashYaml(yamlText: string, upstreamSubscription: string | null = null): number {
       return importYaml(yamlText, upstreamSubscription);
+    },
+    addManualEndpoint(input: ManualProxyEndpointInput): AddManualProxyEndpointResult {
+      return addManualEndpointFn(input);
     },
     async importFromUrl(url: string): Promise<number> {
       const text = await fetchText(url);

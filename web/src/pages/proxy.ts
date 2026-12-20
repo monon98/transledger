@@ -11,6 +11,7 @@ import {
   proxyProtocolText,
   proxySubscriptionStatus,
   proxyTimeText,
+  validateProxyManualEndpoint,
   validateProxySettingsDraft,
   type ProxySettingsDraft,
 } from '../proxy-format';
@@ -26,6 +27,7 @@ let settingsSaving = false;
 let toggleSaving = false;
 let urlImportRunning = false;
 let yamlImportRunning = false;
+let manualAddRunning = false;
 let subActionRunning = false;
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -55,6 +57,12 @@ function showSettingsErrors(errors: string[]): void {
   const box = byId('proxySettingsError');
   box.innerHTML = errors.length ? `<ul>${errors.map((error) => `<li>${esc(error)}</li>`).join('')}</ul>` : '';
   box.hidden = errors.length === 0;
+}
+
+function setManualError(message: string): void {
+  const box = byId('proxyManualError');
+  box.textContent = message;
+  box.hidden = !message;
 }
 
 function applySettingsValues(settings: Record<string, unknown>, proxy: Record<string, unknown>): void {
@@ -430,6 +438,48 @@ export function initProxyHandlers(ctx: AppContext): void {
       syncEditControls();
     }
     await ctx.loadProxy();
+  });
+
+  const manualForm = byId<HTMLFormElement>('proxyManualForm');
+  manualForm.addEventListener('input', () => { if (!byId('proxyManualError').hidden) setManualError(''); });
+  manualForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (manualAddRunning) return;
+    const checked = validateProxyManualEndpoint({
+      host: byId<HTMLInputElement>('proxyManualHost').value,
+      port: byId<HTMLInputElement>('proxyManualPort').value,
+      protocol: byId<HTMLSelectElement>('proxyManualProtocol').value,
+      username: byId<HTMLInputElement>('proxyManualUsername').value,
+      password: byId<HTMLInputElement>('proxyManualPassword').value,
+    });
+    if (!checked.ok) {
+      setManualError(checked.error);
+      showToast(checked.error, 'error');
+      return;
+    }
+    manualAddRunning = true;
+    setManualError('');
+    const button = byId<HTMLButtonElement>('proxyManualSubmit');
+    button.disabled = true;
+    button.textContent = '添加中…';
+    try {
+      const result = await api('/proxy/add-endpoint', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(checked.value),
+      });
+      if (result?.error) throw new Error(String(result.error));
+      manualForm.reset();
+      const msg = '已添加端点 ' + checked.value.host + ':' + checked.value.port + '，可在全池中启用；当前共 ' + (Number(result.total) || 0) + ' 个端点';
+      await ctx.loadProxy();
+      byId('proxyStatus').textContent = msg;
+      showToast('端点已添加，可在全池中启用', 'ok');
+    } catch (e) {
+      const msg = '添加端点失败：' + errorMessage(e);
+      setManualError(msg);
+      showToast(msg, 'error');
+    } finally {
+      manualAddRunning = false;
+      if (button.isConnected) { button.disabled = false; button.textContent = '添加端点'; }
+    }
   });
 
   byId<HTMLButtonElement>('proxyImportUrlBtn').addEventListener('click', async () => {

@@ -9,6 +9,7 @@ import {
   proxyStrategyLabel,
   proxySubscriptionStatus,
   proxyTimeText,
+  validateProxyManualEndpoint,
   validateProxySettingsDraft,
   type ProxySettingsDraft,
 } from '../../../web/src/proxy-format.js';
@@ -164,5 +165,56 @@ describe('代理池筛选与分页', () => {
     expect(paginateProxyItems(endpoints, Number.NaN, 6)).toMatchObject({ page: 1, pages: 1 });
     expect(paginateProxyItems(endpoints, 2, 0)).toMatchObject({ page: 1, pages: 1, total: 4 });
     expect(paginateProxyItems([], 5)).toEqual({ page: 1, pages: 1, total: 0, items: [] });
+  });
+});
+
+describe('手动添加代理端点草稿校验', () => {
+  const manualDraft = (overrides: Record<string, string> = {}) => ({
+    host: ' proxy.example.com ',
+    port: '7890',
+    protocol: 'http',
+    username: '',
+    password: '',
+    ...overrides,
+  });
+
+  it('规范化主机并转换端口，仅携带已填写的可选凭据', () => {
+    expect(validateProxyManualEndpoint(manualDraft())).toEqual({
+      ok: true,
+      value: { host: 'proxy.example.com', port: 7890, protocol: 'http' },
+    });
+    expect(validateProxyManualEndpoint(manualDraft({ protocol: 'socks5', username: 'alice', password: 'secret' }))).toEqual({
+      ok: true,
+      value: { host: 'proxy.example.com', port: 7890, protocol: 'socks5', username: 'alice', password: 'secret' },
+    });
+    expect(validateProxyManualEndpoint(manualDraft({ host: ' [::1] ', port: ' 1080 ', username: 'alice' }))).toEqual({
+      ok: true,
+      value: { host: '[::1]', port: 1080, protocol: 'http', username: 'alice' },
+    });
+  });
+
+  it('拒绝空主机、含协议/端口/路径的主机及非法域名格式', () => {
+    for (const host of ['', '   ', 'http://127.0.0.1', '127.0.0.1:7890', 'proxy.example.com/path', 'bad_host', 'a..b', '-proxy.example.com', '[127.0.0.1]', '[::1', '主机.example.com']) {
+      const result = validateProxyManualEndpoint(manualDraft({ host }));
+      expect(result.ok, host).toBe(false);
+      if (!result.ok) expect(result.error).toContain('代理主机');
+    }
+  });
+
+  it('拒绝非整数、越界端口与未知协议', () => {
+    for (const port of ['', '  ', 'abc', '80.5', '-1', '0', '65536', '1e3']) {
+      const result = validateProxyManualEndpoint(manualDraft({ port }));
+      expect(result.ok, port).toBe(false);
+      if (!result.ok) expect(result.error).toContain('1–65535');
+    }
+    const badProtocol = validateProxyManualEndpoint(manualDraft({ protocol: 'https' }));
+    expect(badProtocol).toEqual({ ok: false, error: '代理协议仅支持 http 或 socks5' });
+  });
+
+  it('密码不能脱离用户名，只有用户名或两者都有才允许', () => {
+    const passwordOnly = validateProxyManualEndpoint(manualDraft({ password: 'secret' }));
+    expect(passwordOnly).toEqual({ ok: false, error: '填写密码前请先填写用户名（代理认证仅支持用户名，或用户名和密码）' });
+    expect(validateProxyManualEndpoint(manualDraft({ username: 'alice', password: 'secret' })).ok).toBe(true);
+    expect(validateProxyManualEndpoint(manualDraft({ username: 'alice', password: '' })).ok).toBe(true);
   });
 });

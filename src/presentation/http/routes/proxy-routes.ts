@@ -309,6 +309,16 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     proxyLog(`proxy maxActive saved (pending apply at next run): ${pendingMa.maxActive}`);
     return { ok: true, applied: false, maxActive: pendingMa.maxActive };
   });
+  app.post('/proxy/add-endpoint', { schema: { body: { type: 'object', required: ['host', 'port', 'protocol'], properties: { host: { type: 'string' }, port: { type: 'number' }, protocol: { type: 'string' }, username: { type: 'string' }, password: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = proxyPool.addManualEndpoint(body);
+    if (!result.ok) return { error: result.error };
+    const endpoints = sortEndpoints();
+    saveProxy();
+    const endpoint = endpoints.find((e) => e.id === result.endpoint.id) ?? null;
+    proxyLog('added manual endpoint ' + result.endpoint.id + ' (total ' + proxyPool.endpoints.length + ')');
+    return { ok: true, endpoint, total: proxyPool.endpoints.length };
+  });
   app.post('/proxy/import', { schema: { body: { type: 'object', properties: { subscriptionUrl: { type: 'string' }, yaml: { type: 'string' } } } } }, async (req) => {
     const body = (req.body ?? null) as { subscriptionUrl?: unknown; yaml?: unknown } | null;
     const subUrl = body?.subscriptionUrl ?? null;

@@ -316,4 +316,71 @@ describe('proxy pool (WP2.7)', () => {
     expect(n).toBe(2);
     expect(pool.subscriptionUrls).toContain(url);
   });
+
+  it('adds a manual endpoint as inactive with safe defaults and normalized identity', () => {
+    const pool = createProxyPool(true);
+    const result = pool.addManualEndpoint({ host: ' Proxy.Example.COM ', port: 7890, protocol: 'http' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.endpoint).toMatchObject({
+      id: 'manual-http-proxy.example.com-7890',
+      host: 'proxy.example.com',
+      port: 7890,
+      protocol: 'http',
+      healthy: true,
+      latency: -1,
+      active: false,
+      priority: 100,
+      upstreamSubscription: null,
+    });
+    expect(result.endpoint.username).toBeUndefined();
+    expect(result.endpoint.password).toBeUndefined();
+    expect(pool.endpoints).toContain(result.endpoint);
+  });
+
+  it('adds SOCKS5 manual endpoints with optional credentials and suffix ids on collision', () => {
+    const pool = createProxyPool(true);
+    const imported = `proxies:
+  - name: manual-http-1.2.3.4-8080
+    type: http
+    server: 9.9.9.9
+    port: 9090
+`;
+    pool.importFromClashYaml(imported);
+    const first = pool.addManualEndpoint({ host: '1.2.3.4', port: 8080, protocol: 'http' });
+    expect(first.ok).toBe(true);
+    if (first.ok) expect(first.endpoint.id).toBe('manual-http-1.2.3.4-8080-2');
+    const socks = pool.addManualEndpoint({ host: '[::1]', port: 1080, protocol: 'socks5', username: 'alice', password: 'secret' });
+    expect(socks.ok).toBe(true);
+    if (socks.ok) expect(socks.endpoint).toMatchObject({ protocol: 'socks5', username: 'alice', password: 'secret' });
+  });
+
+  it('rejects invalid hosts, ports, protocols and credential shapes', () => {
+    const pool = createProxyPool(true);
+    const add = (input: Parameters<typeof pool.addManualEndpoint>[0]) => pool.addManualEndpoint(input);
+    for (const host of ['', 'http://127.0.0.1', '127.0.0.1:7890', 'proxy.example.com/path', 'bad_host', 'a..b', '-proxy.example.com', '[127.0.0.1]', '[::1', '主机.example.com']) {
+      expect(add({ host, port: 7890, protocol: 'http' }).ok, host).toBe(false);
+    }
+    for (const port of [0, 65536, 8080.5, '8080', Number.NaN]) {
+      expect(add({ host: '127.0.0.1', port, protocol: 'http' }).ok, String(port)).toBe(false);
+    }
+    expect(add({ host: '127.0.0.1', port: 7890, protocol: 'https' }).ok).toBe(false);
+    expect(add({ host: '127.0.0.1', port: 7890, protocol: 'http', username: 123 }).ok).toBe(false);
+    expect(add({ host: '127.0.0.1', port: 7890, protocol: 'http', password: 123 }).ok).toBe(false);
+    expect(add({ host: '127.0.0.1', port: 7890, protocol: 'http', password: 'secret' })).toEqual({
+      ok: false,
+      error: '填写密码前请先填写用户名（代理认证仅支持用户名，或用户名和密码）',
+    });
+    expect(pool.endpoints).toHaveLength(0);
+  });
+
+  it('rejects duplicate manual endpoints regardless of host case', () => {
+    const pool = createProxyPool(true);
+    expect(pool.addManualEndpoint({ host: 'proxy.example.com', port: 7890, protocol: 'http' }).ok).toBe(true);
+    const duplicate = pool.addManualEndpoint({ host: 'PROXY.EXAMPLE.COM', port: 7890, protocol: 'http' });
+    expect(duplicate).toEqual({ ok: false, error: '已存在相同协议、主机和端口的代理端点：manual-http-proxy.example.com-7890' });
+    expect(pool.addManualEndpoint({ host: 'proxy.example.com', port: 7891, protocol: 'http' }).ok).toBe(true);
+    expect(pool.addManualEndpoint({ host: 'proxy.example.com', port: 7890, protocol: 'socks5' }).ok).toBe(true);
+    expect(pool.endpoints).toHaveLength(3);
+  });
 });

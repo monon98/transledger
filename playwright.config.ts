@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 
-// 浏览器回归（19 号清单 #18）：构建后以临时库启动守护进程，验证页面真实渲染、交互与任务闭环。
+// 浏览器回归：构建后以临时库启动守护进程，验证页面真实渲染、交互与任务闭环。
 // 不进默认 vitest（*.spec.ts）；本地运行 pnpm test:e2e，CI 由 e2e job 安装 Chromium 后执行。
 export default defineConfig({
   testDir: './tests/e2e',

@@ -540,6 +540,34 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
       <p class="hint proxy-settings-note">设置修改后在下次开始翻译时统一生效；探测间隔 10000–2147483647 毫秒，健康阈值须满足 降级 ≤ 不健康 ≤ 移除。</p>
       <div id="proxySettingsError" class="proxy-form-error" role="alert" hidden></div>
 
+      <details open id="proxy-nav-manual" class="panel-block">
+        <summary><h3>手动添加端点</h3></summary>
+        <p class="hint">不依赖订阅，直接向全池添加 HTTP 或 SOCKS5 端点；新端点默认未启用，可稍后在全池中启用。</p>
+        <form id="proxyManualForm" class="proxy-manual-form" novalidate>
+          <div class="proxy-manual-grid">
+            <label>主机 <input id="proxyManualHost" name="host" type="text" autocomplete="off" placeholder="例如 127.0.0.1 或 proxy.example.com" aria-describedby="proxyManualHint"/></label>
+            <label>端口 <input id="proxyManualPort" name="port" type="text" inputmode="numeric" autocomplete="off" placeholder="例如 7890"/></label>
+            <label>协议
+              <select id="proxyManualProtocol" name="protocol">
+                <option value="http">HTTP</option>
+                <option value="socks5">SOCKS5</option>
+              </select>
+            </label>
+          </div>
+          <div class="proxy-manual-grid proxy-manual-credentials">
+            <label>用户名（可选） <input id="proxyManualUsername" name="username" type="text" autocomplete="off" spellcheck="false" placeholder="未使用认证可留空"/></label>
+            <label>密码（可选） <input id="proxyManualPassword" name="password" type="password" autocomplete="new-password" placeholder="未使用认证可留空"/></label>
+          </div>
+          <div class="row toolbar">
+            <div class="toolbar-group">
+              <button id="proxyManualSubmit" type="submit" class="btn-primary">添加端点</button>
+            </div>
+            <p id="proxyManualHint" class="hint toolbar-note">仅填写主机名或 IP，不含协议、端口和路径；设置密码前需填写用户名。</p>
+          </div>
+          <div id="proxyManualError" class="proxy-form-error" role="alert" hidden></div>
+        </form>
+      </details>
+
       <details open id="proxy-nav-subs" class="panel-block">
         <summary><h3>订阅链接池</h3></summary>
         <div class="row toolbar">

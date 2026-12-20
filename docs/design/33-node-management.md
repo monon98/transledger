@@ -133,7 +133,7 @@ flowchart TD
 | `quota_exhausted` | 翻译节点冷却 `recordFailure` | 12h |
 | 其余（`node_error`/`rejected`/`invalid_result`/`unknown` 等） | 翻译节点冷却 `recordFailure` | 默认 30s（`cooldownMs`） |
 
-成功结算：落库 `failure_count=0`，调度器 `recordSuccess` 清内存失败计数、`recordPairSuccess` 清该组合冷却。注意运行路径只写 `failure_count`/`last_failure_type` 两列，§1.1 的 `circuit`/`cooldown_until` 持久列不被运行路径读写（`node-service.ts` 的熔断写逻辑不在运行路径上）。
+成功结算：落库 `failure_count=0`，调度器 `recordSuccess` 清内存失败计数、`recordPairSuccess` 清该组合冷却。注意运行路径只写 `failure_count`/`last_failure_type` 两列，§1.1 的 `circuit`/`cooldown_until` 持久列不被运行路径读写；原 `node-service.ts` 已删除，熔断状态汇总至 Scheduler（见附录）。
 
 失败条目的后续去向（回队列/终态）属结算状态机，见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §3，不在本文展开。
 
@@ -195,4 +195,4 @@ flowchart TD
 | [30-filtering-and-gates.md](30-filtering-and-gates.md) §1、§3 | 单行调用等文本保护谓词与结算状态机仍以 30 号为准，本文 §4 只指针衔接 |
 
 - 熔断汇总（2026-12-16）：原 node-service 的 CircuitState 与 Scheduler 的失败冷却重叠，汇总为 Scheduler 一份实现——recordFailure 连续失败 ≥3 次升级 5 分钟长冷却（OPEN），到期自然放行试探（HALF_OPEN），recordSuccess 清计数与冷却（CLOSED）；显式 cooldownMs 优先（如配额耗尽 12h）；circuitState()/failureCount() 为只读观测视图。node-service.ts 已删，nodes 表三列保留未用。单测 tests/unit/scheduler/circuit.test.ts。
-- 任务耗时汇总日志（#21，2026-12-16）：task run done 落 durationMs（全程）/claimMs（claimBatch 累计）/translateMs（各翻译节点翻译累计）/otherMs（结算+预算等待等余量）四段，nodeStats 每翻译节点含 totalMs，供 load-aware 调参分析。
+- 任务耗时汇总日志（2026-12-16）：task run done 落 durationMs（全程）/claimMs（claimBatch 累计）/translateMs（各翻译节点翻译累计）/otherMs（结算+预算等待等余量）四段，nodeStats 每翻译节点含 totalMs，供 load-aware 调参分析。

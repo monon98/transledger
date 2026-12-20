@@ -57,6 +57,7 @@
 - `POST /proxy/enabled` {enabled}
 - `POST /proxy/max-parallel` {maxParallel}
 - `POST /proxy/max-active` {maxActive}
+- `POST /proxy/add-endpoint` `{host, port, protocol, username?, password?}`：向全池手动添加一个未激活、无上游订阅的端点并落盘。`host` 只接受主机名/IPv4/方括号 IPv6（去空白、转小写），`port` 为 1–65535 的整数，`protocol` 仅 `http/socks5`；凭据可选，密码不能脱离用户名。成功返回 `{ok:true, endpoint, total}`，`endpoint` 只含 `hasCredentials` 不回传凭据明文；业务校验失败（含同协议+主机+端口已存在、覆盖原端点被拒绝）返回 `{error}`，缺必填字段/类型不符/未知字段由 Fastify schema 返回 400。详见 32 号 §2.0。
 - `POST /proxy/import` {yaml, subscriptionUrl?}
 - `POST /proxy/import-url` {url} → `{imported, updated, total, subscription}`
 - `POST /proxy/remove-subscription` {url} → `{removedSubscription, affectedEndpoints, subscriptions}`（默认不删端点）

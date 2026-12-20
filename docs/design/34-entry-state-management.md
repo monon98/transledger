@@ -142,7 +142,7 @@ stateDiagram-v2
 - retranslated 待选择语义：门禁失败（首译/重译）统一 retranslated 表示待选择（全部引擎候选入册、无选中版本、导出以源文、增量复用与全量校验不按已采纳处理）；存量已采纳 retranslated 行已迁 translated；过门禁重译与选版恒落 translated 并清版本行。重译管理筛选只含待选择+需重译；重译率改版本>=2 历史口径。
 - gate_failed 退休与全翻译节点收集（2026-12-16）：迁移 v6 将存量 gate_failed/retranslated 转 untranslated（清 target/state_reason/error、删版本行、补 queue pending、任务 done→pending）；运行期门禁失败先串行遍历未试翻译节点收集候选，任一通过即采纳清版，全败待选择且 error 为最后一个被评估候选的失败名。人工应用/选版采纳同口径清版本。
 - 增量校验签名：ledger.validate_sig 存 sigOf(source,target)（含适用术语集摘要 termsDigest 与 RULES_VERSION），仅 translated 行参与；签名一致跳过文本规则与门禁、计数口径不变，术语集/原文/译文/规则版本任一变化即失效重检。
-- 版本对比：重译管理每版本「对比」双栏词元高亮（diffTokens）；版本号回滚经确认取消不做（选版删其他版本即采纳路径）。任务级耗时汇总日志未做，见 19 号清单。
+- 版本对比：重译管理每版本「对比」双栏词元高亮（diffTokens）；版本号回滚经确认取消不做（选版删其他版本即采纳路径）。
 ## 附录：与旧文档的关系
 
 | 旧文档 | 与本文关系 |

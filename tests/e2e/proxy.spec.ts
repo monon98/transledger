@@ -46,6 +46,7 @@ async function openProxy(page: Page, request: APIRequestContext) {
   await page.addInitScript((t) => { try { localStorage.setItem('authToken', t); } catch {} }, token);
   const mock = defaultSettings();
   const posts: Record<string, unknown>[] = [];
+  const added: Record<string, unknown>[] = [];
   await page.route((url) => url.pathname === '/proxy', async (route) => {
     const { pending: _pending, ...proxy } = mock;
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(proxy) });
@@ -60,7 +61,26 @@ async function openProxy(page: Page, request: APIRequestContext) {
     }
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mock) });
   });
-  return { mock, posts };
+  await page.route((url) => url.pathname === '/proxy/add-endpoint', async (route) => {
+    const body = route.request().postDataJSON() as { host: string; port: number; protocol: string; username?: string; password?: string };
+    added.push(body);
+    const endpoint = {
+      id: 'manual-' + body.protocol + '-' + body.host + '-' + body.port,
+      host: body.host,
+      port: body.port,
+      protocol: body.protocol,
+      hasCredentials: Boolean(body.username || body.password),
+      healthy: true,
+      active: false,
+      priority: 100,
+      latency: -1,
+      pingFailCount: 0,
+      upstreamSubscription: null,
+    };
+    mock.endpoints.push(endpoint);
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, endpoint, total: mock.endpoints.length }) });
+  });
+  return { mock, posts, added };
 }
 
 test('代理池页：默认只读、原子校验与保存、待应用提示、端点筛选与分页夹紧', async ({ page, request }) => {
@@ -152,4 +172,58 @@ test('代理池页：默认只读、原子校验与保存、待应用提示、�
   await expect(page.locator('#proxyAutoRefresh')).toBeChecked();
   await expect(maxActive).toBeDisabled();
   expect(mock.pending).toBe(true);
+});
+
+test('代理池页：手动端点前端校验、凭据提交、成功回显与表单复位', async ({ page, request }) => {
+  const { added } = await openProxy(page, request);
+  await page.goto('/ui#/proxy');
+  await expect(page.getByRole('heading', { name: '手动添加端点', exact: true })).toBeVisible();
+
+  const host = page.locator('#proxyManualHost');
+  const port = page.locator('#proxyManualPort');
+  const username = page.locator('#proxyManualUsername');
+  const password = page.locator('#proxyManualPassword');
+  const submit = page.locator('#proxyManualSubmit');
+  const error = page.locator('#proxyManualError');
+
+  await host.fill('http://127.0.0.1');
+  await port.fill('7890');
+  await submit.click();
+  await expect(error).toBeVisible();
+  await expect(error).toContainText('代理主机格式不正确');
+  expect(added).toHaveLength(0);
+
+  // 修改输入会清除旧错误；新的本地校验失败也不会发出请求或清空已填写内容。
+  await host.fill('127.0.0.1');
+  await expect(error).toBeHidden();
+  await port.fill('70000');
+  await submit.click();
+  await expect(error).toContainText('代理端口必须为 1–65535 的整数');
+  await expect(host).toHaveValue('127.0.0.1');
+  expect(added).toHaveLength(0);
+
+  await port.fill('7890');
+  await password.fill('secret');
+  await submit.click();
+  await expect(error).toContainText('填写密码前请先填写用户名');
+  await expect(password).toHaveValue('secret');
+  expect(added).toHaveLength(0);
+
+  await username.fill('alice');
+  await expect(error).toBeHidden();
+  await submit.click();
+  await expect.poll(() => added.length).toBe(1);
+  expect(added[0]).toEqual({ host: '127.0.0.1', port: 7890, protocol: 'http', username: 'alice', password: 'secret' });
+  await expect(page.locator('#toast')).toContainText('端点已添加，可在全池中启用');
+  await expect(page.locator('#proxyStatus')).toContainText('已添加端点 127.0.0.1:7890');
+  await expect(page.locator('#proxyStatus')).toContainText('当前共 3 个端点');
+  await expect(page.locator('#fullBody')).toContainText('127.0.0.1');
+  await expect(host).toHaveValue('');
+  await expect(port).toHaveValue('');
+  await expect(username).toHaveValue('');
+  await expect(password).toHaveValue('');
+  await expect(page.locator('#proxyManualProtocol')).toHaveValue('http');
+  await expect(submit).toBeEnabled();
+  await expect(submit).toHaveText('添加端点');
+  await expect(error).toBeHidden();
 });

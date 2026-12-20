@@ -13,6 +13,26 @@ const DEFAULT_PAGE_SIZE = 10;
 
 export type ProxyEndpointState = 'healthy' | 'degraded' | 'failed' | 'dormant';
 
+export interface ProxyManualEndpointDraft {
+  host: string;
+  port: string;
+  protocol: string;
+  username: string;
+  password: string;
+}
+
+export interface ProxyManualEndpointPayload {
+  host: string;
+  port: number;
+  protocol: 'http' | 'socks5';
+  username?: string;
+  password?: string;
+}
+
+export type ProxyManualEndpointValidation =
+  | { ok: true; value: ProxyManualEndpointPayload }
+  | { ok: false; error: string };
+
 export interface ProxyEndpointStateInfo {
   state: ProxyEndpointState;
   label: string;
@@ -161,6 +181,44 @@ export function validateProxySettingsDraft(draft: ProxySettingsDraft): ProxySett
         pingRemove: pingRemove as number,
         subscriptionFailRemove: subscriptionFailRemove as number,
       },
+    },
+  };
+}
+
+function isValidManualProxyHost(host: string): boolean {
+  if (/^\[[0-9a-f:.]+\]$/.test(host)) {
+    try {
+      new URL('http://' + host);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (host.length > 253 || host.includes(':') || host.includes('..')) return false;
+  return host.split('.').every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+}
+
+/** Validate and normalize the manual proxy endpoint form before POST /proxy/add-endpoint. */
+export function validateProxyManualEndpoint(draft: ProxyManualEndpointDraft): ProxyManualEndpointValidation {
+  const host = draft.host.trim().toLowerCase();
+  if (!host) return { ok: false, error: '请填写代理主机（仅主机名或 IP，不含协议、端口和路径）' };
+  if (!isValidManualProxyHost(host)) return { ok: false, error: '代理主机格式不正确（仅填写主机名、IPv4 或方括号包裹的 IPv6，不含协议、端口和路径）' };
+  const portText = draft.port.trim();
+  if (!/^\d+$/.test(portText)) return { ok: false, error: '代理端口必须为 1–65535 的整数' };
+  const port = Number(portText);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return { ok: false, error: '代理端口必须为 1–65535 的整数' };
+  if (draft.protocol !== 'http' && draft.protocol !== 'socks5') return { ok: false, error: '代理协议仅支持 http 或 socks5' };
+  const username = draft.username !== '' ? draft.username : undefined;
+  const password = draft.password !== '' ? draft.password : undefined;
+  if (password && !username) return { ok: false, error: '填写密码前请先填写用户名（代理认证仅支持用户名，或用户名和密码）' };
+  return {
+    ok: true,
+    value: {
+      host,
+      port,
+      protocol: draft.protocol,
+      ...(username !== undefined ? { username } : {}),
+      ...(password !== undefined ? { password } : {}),
     },
   };
 }

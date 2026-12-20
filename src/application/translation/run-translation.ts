@@ -299,7 +299,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         nodeRegistry.add(new LocalLlamaNode());
         const adapterMap = new Map<string, TranslationNode>(nodeRegistry.list().map((n) => [n.id, n]));
         const dbNodes = NodeRowSchema.partial().array().parse(storage.db.prepare('SELECT id, type, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes').all());
-        // Profile 三开关接线（19 号清单 #10）：按任务 profile 名读 config/profiles/<name>.json；
+        // Profile 三开关接线：按任务 profile 名读 config/profiles/<name>.json；
         // 文件缺失全开（保持守护进程现行行为），文件存在时尊重开关（缺省同 profile-loader：local/paid 关、batch 开）。
         let profSwitches = { localEnabled: true, paidEnabled: true, batchEnabled: true };
         try {
@@ -1052,7 +1052,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             const text = byIdx.get(r.idx ?? 0)?.source ?? '';
             // t8f：空源文永不入批（认领时过滤并删队列行，残留空源不会被反复领取）
             if (!text.trim()) { try { deleteQueueEntry(storage.db, id, r.idx ?? 0); } catch (e) { logSwallowed('run-translation.ts', e); } continue; }
-            // 同批同 hash 去重（19 号清单 #13）：同批只送一份，其余留队列，下一批由运行复用缓存/兄弟行直接复用、不再送翻译节点
+            // 同批同 hash 去重：同批只送一份，其余留队列，下一批由运行复用缓存/兄弟行直接复用、不再送翻译节点
             const rh = String(r.source_hash ?? '');
             if (rh) { if (seenHashes.has(rh)) continue; seenHashes.add(rh); }
             const ph = applyTermPlaceholders(text, batchTerms);

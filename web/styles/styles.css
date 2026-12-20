@@ -921,6 +921,29 @@ div[id$="Pager"] { margin-top: 10px; color: var(--text-2); font-size: 13px; }
   line-height: 1.6;
 }
 .proxy-settings-note { margin: -4px 2px 12px; width: auto; }
+.proxy-manual-grid {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) minmax(110px, 1fr) minmax(130px, 1fr);
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+.proxy-manual-credentials { grid-template-columns: repeat(2, minmax(180px, 1fr)); }
+.proxy-manual-form label { align-items: stretch; flex-direction: column; gap: 4px; min-width: 0; }
+.proxy-manual-form input[type="text"], .proxy-manual-form input[type="password"] { width: 100%; min-width: 0; box-sizing: border-box; }
+.proxy-manual-form input[type="password"] {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  padding: 6px 9px;
+}
+.proxy-manual-form input[type="password"]:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, .16);
+}
 .proxy-form-error {
   margin: 0 0 12px;
   padding: 8px 11px;
@@ -1242,6 +1265,7 @@ div[id$="Pager"] { margin-top: 10px; color: var(--text-2); font-size: 13px; }
   .audit-detail-grid dt { margin-top: 8px; }
   .audit-detail-grid dt:first-child { margin-top: 0; }
   .proxy-edit-actions { margin-left: 0; }
+  .proxy-manual-grid, .proxy-manual-credentials { grid-template-columns: 1fr; }
   .proxy-filter-bar input[type="search"] { width: 100%; }
   .nodes-toolbar .toolbar-title { width: 100%; }
   .nodes-status-row { flex-direction: column; }
