@@ -410,8 +410,8 @@ export function resetLedgerToUntranslated(db: DatabaseSync, taskId: string, idx:
   return n;
 }
 
-export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown; state_reason?: unknown } | undefined {
-  return cachedGet<{ state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown; state_reason?: unknown }>(db, 'SELECT state, target, origin, node_id, state_reason FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
+export function getLedgerState(db: DatabaseSync, taskId: string, idx: number): { state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown; state_reason?: unknown; error?: unknown } | undefined {
+  return cachedGet<{ state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown; state_reason?: unknown; error?: unknown }>(db, 'SELECT state, target, origin, node_id, state_reason, error FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
 }
 
 export interface FailedLedgerRow { idx: number; source_hash?: unknown; target?: unknown }
@@ -420,8 +420,9 @@ export function listFailedLedgerRows(db: DatabaseSync, taskId: string): FailedLe
   return cachedAll<FailedLedgerRow>(db, "SELECT idx, source_hash, target FROM ledger WHERE task_id=? AND state='failed'", taskId);
 }
 
-export function clearLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number): void {
-  cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
+export function clearLedgerRetranslate(db: DatabaseSync, taskId: string, idx: number): number {
+  const info = cachedPrepare(db, "UPDATE ledger SET state=CASE WHEN target IS NOT NULL AND target != '' THEN 'translated' ELSE 'untranslated' END, state_reason=NULL WHERE task_id=? AND idx=? AND state='needs_retranslate'").run(taskId, idx);
+  return Number(info?.changes ?? 0);
 }
 
 /** 批量置为翻译完成专用：与逐行设为翻译完成的语义相同（仅 needs_retranslate 生效，空译文降 untranslated），并清失败原因与队列行。 */

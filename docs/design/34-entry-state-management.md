@@ -88,6 +88,8 @@ stateDiagram-v2
 
 注：全量校验（`POST /ledger/validate-all`）复检全部条目（人工录入译文/人工保留原文等最终状态除外），转移见 30 号 §4.3：翻译完成类复检未过→`needs_retranslate`(term/qa/term+qa)（进入需重译清译文版本行，只留台账原文与译文）；`needs_retranslate` 复检通过→恢复翻译完成，译文为空→`untranslated`；自动 kept 不再命中 keep 词→`needs_retranslate`(revalidate)；待选择/人工标记/未翻译存量重分类命中跳过→`no_translation`，无候选版本的待选择其余存量→`needs_retranslate`(revalidate) 入队重跑，有候选版本继续保留供人工选版；无需翻译重判不命中→`untranslated` 并入队。校验汇总区分 `needsRetranslate`（本次新置）、`existingNeedsRetranslate`（复检仍未过）并返回当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`。跳过规则或校验逻辑变化时须递增 `RULES_VERSION`（当前 `rv5`，2026-12-19 第三轮扩展 code-expression/shader-code/plugin-diagnostic/css-declaration/quote-fragment/id-token）使增量校验签名失效、存量 `no_translation` 重判释放。
 
+审校页的批量动作只提交当前页词条，后端逐条按上表规则处理并回报实际结果：设为需重译区分 `affected/unchanged/skippedManual/invalid`，保留原文区分 `affected/unchanged/skipped（无需翻译）/invalid/backupsSaved`（重复保留同一词条为无变化，不重复写备份或审计），设为翻译完成只处理 `needs_retranslate` 并区分 `affected/unchanged/invalid`。候选翻译仅生成建议、不写台账；人工采纳候选与手工输入同走 `apply-translation`，只有 `changed` 明确为真才视为保存成功。全量校验异步执行时仅允许一个后台任务运行，取消由任务状态确认，进度获取失败不改变词条状态。
+
 ## 3. 详细：配套字段语义
 
 - **`channel` 纯溯源**（不表达状态）：`free`（翻译节点翻译）/ `reused`（增量复用与运行复用）/ `imported`（导入带译文）/ `manual`（人工应用）/ 具体翻译节点 id（人工应用选翻译节点时）。禁止再写 `pending`、`no-translation`。

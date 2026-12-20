@@ -50,7 +50,6 @@ function renderRoute() {
   lastRoute = r;
   if (entered) {
     if (r === 'tasks') loadTasks();
-    else if (r === 'review') loadReview();
     else if (r === 'glossary') loadGlossary();
     else if (r === 'proxy') loadProxy();
     else if (r === 'audit') loadAudit();
@@ -72,6 +71,11 @@ function renderRoute() {
   } else if (ctxReady) {
     artifactsPage.leaveArtifacts();
   }
+  if (r === 'review') {
+    if (ctxReady) reviewPage.enterReview(ctx);
+  } else {
+    reviewPage.leaveReview();
+  }
 }
 let lastRoute: string | null = null;
 let ctxReady = false;
@@ -91,11 +95,6 @@ function loadArtifacts() { return artifactsPage.loadArtifacts(ctx); }
 
 
 
-
-document.getElementById('reviewLoadBtn')!.addEventListener('click', () => { state.pageState.review = 1; loadReview(); });
-for (const _id of ['reviewSourceKeyword', 'reviewTargetKeyword']) document.getElementById(_id)!.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.pageState.review = 1; loadReview(); } });
-document.getElementById('reviewStatusFilter')!.addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
-document.getElementById('reviewTaskSelect')?.addEventListener('change', () => { state.pageState.review = 1; loadReview(); });
 
 document.getElementById('rtLoadBtn')!.addEventListener('click', () => { state.pageState.retranslate = 1; loadRetranslate(); });
 // init task select on first show
@@ -122,7 +121,8 @@ async function loadAll() {
     const nodesRefresh = currentRoute() === 'nodes' ? loadNodes() : Promise.resolve();
     const artifactsRefresh = currentRoute() === 'artifacts' ? artifactsPage.loadArtifacts(ctx, { background: true }) : Promise.resolve();
     if (currentRoute() === 'retranslate') retranslatePage.scheduleRetranslateRefresh();
-    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadGlossary(), loadProxy(), loadReview()]);
+    if (currentRoute() === 'review') reviewPage.scheduleReviewRefresh();
+    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadGlossary(), loadProxy()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -168,6 +168,7 @@ else if (currentRoute() === 'logs') logsPage.enterLogs(ctx);
 else if (currentRoute() === 'nodes') loadNodes();
 else if (currentRoute() === 'artifacts') artifactsPage.enterArtifacts(ctx);
 else if (currentRoute() === 'retranslate') retranslatePage.enterRetranslate(ctx);
+else if (currentRoute() === 'review') reviewPage.enterReview(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [

@@ -63,7 +63,7 @@ describe('ledger validate-all + batch-keep-original', () => {
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body).toMatchObject({ ok: true, affected: 2 });
+    expect(body).toMatchObject({ ok: true, affected: 1, unchanged: 0, skipped: 1, invalid: 1, backupsSaved: 1 });
     const row1 = storage.db.prepare("SELECT target, state, state_reason FROM ledger WHERE task_id='T' AND idx=1").get() as { target: string; state: string; state_reason: string | null };
     expect(row1).toMatchObject({ target: 'You have 10 mana', state: 'kept_original', state_reason: 'manual_keep' });
     // 统一口径：人工保留原文清空候选版本，旧译文写入单条备份表并审计
@@ -78,6 +78,12 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(JSON.parse(audit[0].meta)).toMatchObject({ state: 'kept_original', prevTarget: '你有10点魔力', backup: true, batch: true });
     const row5 = storage.db.prepare("SELECT state FROM ledger WHERE task_id='T' AND idx=5").get() as { state: string };
     expect(row5.state).toBe('no_translation');
+    const again = JSON.parse((await app.inject({
+      method: 'POST',
+      url: '/ledger/batch-keep-original',
+      payload: { entries: [{ taskId: 'T', idx: 1 }, { taskId: 'T', idx: 5 }, { taskId: 'T', idx: 99 }] },
+    })).payload);
+    expect(again).toMatchObject({ ok: true, affected: 0, unchanged: 1, skipped: 1, invalid: 1, backupsSaved: 0 });
   });
 
   it('batch-translated clears needs_retranslate marks to translated (empty target to untranslated)', async () => {

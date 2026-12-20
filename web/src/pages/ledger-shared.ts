@@ -39,7 +39,7 @@ function ledgerEntryPath(taskId: unknown, idx: unknown, action: string): string 
   return '/ledger/' + encodeURIComponent(String(taskId)) + '/' + String(idx) + '/' + action;
 }
 
-async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknown): Promise<{ tasks: Record<string, unknown>[]; tid: string; loadError: string | null }> {
+async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknown, opts: { keepOptions?: boolean } = {}): Promise<{ tasks: Record<string, unknown>[]; tid: string; loadError: string | null }> {
   let raw: unknown;
   try {
     raw = await api('/tasks');
@@ -49,6 +49,17 @@ async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknow
   }
   const tasks = (Array.isArray(raw) ? raw : []) as Record<string, unknown>[];
   const current = requestedTaskId || select.value;
+  const activeTasks = tasks.filter((t) => !INACTIVE_TASK_STATUSES.includes(t.status as string));
+  const existingOptions = Array.from(select.options).filter((o) => !o.disabled && o.value);
+  if (opts.keepOptions
+    && existingOptions.length === activeTasks.length
+    && existingOptions.every((o, i) => o.value === String(activeTasks[i]?.id))) {
+    // 后台刷新只更新选项文案，不重建用户正在操作的下拉框，也不改变已选任务。
+    activeTasks.forEach((t, i) => {
+      existingOptions[i].textContent = '任务 ' + String(t.id) + '（' + statusZh(t.status) + '）';
+    });
+    return { tasks, tid: select.value || '', loadError: null };
+  }
   select.innerHTML = '';
   let activeCount = 0;
   for (const t of tasks) {

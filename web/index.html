@@ -224,8 +224,10 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
           <button id="reviewRetryFailedBtn">重试失败</button>
         </div>
       </div>
-      <div id="reviewSummary" class="muted"></div>
-      <div id="reviewValidateSummary" style="display:none"></div>
+      <div id="reviewAlert" class="rt-alert review-alert" role="alert" hidden><span id="reviewAlertText"></span><button type="button" id="reviewAlertRetry" class="small-btn">重试</button></div>
+      <div id="reviewSummary" class="muted review-summary" aria-live="polite"></div>
+      <div id="reviewValidateSummary" class="review-validate-summary" role="status" aria-live="polite" style="display:none"></div>
+      <div id="reviewValidateRetryRow" class="hint" hidden><button type="button" id="reviewValidateRetry" class="small-btn">重试获取校验进度</button></div>
       <div class="table-wrap"><table><thead><tr><th>序号</th><th>原文</th><th>当前译文</th><th>状态 / 失败类型</th><th>操作</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
       <div id="reviewPager"></div>
     </section>
@@ -591,6 +593,21 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
     </section>
   </div>
 </main>
+
+<div id="reviewEditDialog" class="review-modal" role="dialog" aria-modal="true" aria-labelledby="reviewEditTitle" hidden>
+  <div class="review-modal-card">
+    <h3 id="reviewEditTitle">修改译文</h3>
+    <p class="hint">保存后此译文会作为人工采纳译文写入台账，并经旧译文备份机制保留原值（如可备份）。</p>
+    <textarea id="reviewEditText" rows="6" aria-label="译文内容"></textarea>
+    <div id="reviewCandidateList" class="review-candidate-list" hidden></div>
+    <div id="reviewCandidateMissing" class="review-candidate-missing" role="status" hidden></div>
+    <div id="reviewEditError" class="review-edit-error" role="alert" hidden></div>
+    <div class="review-modal-actions">
+      <button type="button" id="reviewEditSave">保存译文</button>
+      <button type="button" id="reviewEditCancel">取消</button>
+    </div>
+  </div>
+</div>
 
 <script type="module" src="/src/main.ts"></script>
 </body>
