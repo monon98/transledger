@@ -100,7 +100,7 @@ flowchart TD
 
 两个独立定时器（`proxy-routes.ts`，`setTimeout` 自重臂）：
 
-- 订阅刷新：`enabled && autoRefresh` 才执行 `refreshAll`；间隔 `refreshIntervalMs`（池当前值，被待应用快照延迟到下次 run，见 §5）。`autoRefresh` 与代理启用开关、刷新间隔是三个独立控件（UI 上均不随编辑态禁用）。
+- 订阅刷新：`enabled && autoRefresh` 才执行 `refreshAll`；间隔 `refreshIntervalMs`（池当前值，被待应用快照延迟到下次 run，见 §5）。`autoRefresh` 与刷新间隔归入代理页顶部的统一设置区，随编辑态启用/禁用并一起原子保存；代理启用开关 `proxyToggle` 是唯一独立即时保存的控件。
 - Ping：`enabled` 才执行 `healthCheck`；间隔 `pingIntervalMs`（同上待应用语义）。两路均完成后 `saveProxy()` 落盘。
 
 ## 3. 详细：Ping 健康与降级移除
@@ -146,27 +146,27 @@ flowchart TD
 | 设置键 | `proxy_settings` 键 | 默认值 | 校验/生效 |
 | --- | --- | --- | --- |
 | `enabled` | `enabled` | `false`（env/`proxyEnabled`） | `POST /proxy/enabled` **立即生效**并落盘 |
-| `maxParallel` | `max_parallel` | 5 | 待应用（见下）；路由校验 ≥1，池 setter 下限 1 |
-| `maxActive` | `max_active` | 10 | 待应用；≥1；应用时触发备选池按 healthy+latency 裁剪；`setActive` 激活达上限拒绝 |
+| `maxParallel` | `max_parallel` | 5 | 待应用（见下）；`POST /proxy/settings` 校验安全整数 ≥1（旧专用路由只校验有限数 ≥1），池 setter 下限 1 |
+| `maxActive` | `max_active` | 10 | 待应用；`POST /proxy/settings` 校验安全整数 ≥1（旧专用路由只校验有限数 ≥1）；应用时触发备选池按 healthy+latency 裁剪；`setActive` 激活达上限拒绝 |
 | `refreshIntervalMs` | `refresh_interval_ms` | 86400000（24h） | 待应用；校验 60000–86400000 |
 | `autoRefresh` | `auto_refresh` | false | 待应用；定时刷新总闸（且需 `enabled`） |
-| `pingIntervalMs` | `ping_interval_ms` | 600000（10min） | 待应用；校验 ≥10000（池 setter 下限同） |
-| `maxProxyRetries` | `max_proxy_retries` | 3 | 待应用；校验 ≥0；现行调度未消费（见 §4） |
-| `thresholds.pingDegraded` | `ping_degraded_threshold` | 3 | 待应用；路由不做范围校验，`Number()` 直赋 |
+| `pingIntervalMs` | `ping_interval_ms` | 600000（10min） | 待应用；校验 10000–2147483647（避免 Node 定时器溢出） |
+| `maxProxyRetries` | `max_proxy_retries` | 3 | 待应用；校验安全整数 ≥0；现行调度未消费（见 §4） |
+| `thresholds.pingDegraded` | `ping_degraded_threshold` | 3 | 待应用；安全整数 ≥1，且须满足 降级 ≤ 不健康 ≤ 移除 |
 | `thresholds.pingUnhealthy` | `ping_unhealthy_threshold` | 6 | 同上 |
 | `thresholds.pingRemove` | `ping_remove_threshold` | 9 | 同上 |
-| `thresholds.subscriptionFailRemove` | `subscription_fail_remove_threshold` | 5 | 同上；达阈值自动移除订阅（§2.3） |
+| `thresholds.subscriptionFailRemove` | `subscription_fail_remove_threshold` | 5 | 待应用；安全整数 ≥1；达阈值自动移除订阅（§2.3） |
 
-**待应用快照语义**（核心约定）：`POST /proxy/settings`、`POST /proxy/max-parallel`、`POST /proxy/max-active` 保存时只写入内存快照 `pendingProxySettings` 并以**有效值（快照优先）**落盘，返回 `applied:false`；池的当前运行值不变。下次翻译 run 开始时 `applyProxySettingsSnapshot()` 才统一把快照赋给池（含重设 `maxActive` 触发裁剪）、清空快照并 `saveProxy()`。`GET /proxy/settings` 返回有效值并带 `pending` 标志；`GET /proxy` 除 `autoRefresh` 取有效值外，其余字段为池现行值。定时 ping/refresh 路径的 `saveProxy()` 写有效值，防止没保存的池现值把待应用草稿冲回。
+**待应用快照语义**（核心约定）：`POST /proxy/settings`、`POST /proxy/max-parallel`、`POST /proxy/max-active` 保存时只写入内存快照 `pendingProxySettings` 并以**有效值（快照优先）**落盘，返回 `applied:false`；池的当前运行值不变。合并与校验在 `src/domain/proxy/proxy-settings.ts` 的纯函数 `validateProxySettingsPatch` 中完成：以当前有效值为 base 做部分合并，未知阈值键、非安全整数、越界值或阈值顺序不合法均拒绝整次更新，不改动 `pendingProxySettings`；`pickStrategy` 只接受 `latency_rr` / `round_robin` / `fastest`。首次设置或任一后续更新均保存完整快照，随后单独恢复零/关闭类字段不会丢失其余已待应用字段。下次翻译 run 开始时 `applyProxySettingsSnapshot()` 才统一把快照赋给池（含重设 `maxActive` 触发裁剪）、清空快照并 `saveProxy()`。`GET /proxy/settings` 返回有效值并带 `pending` 标志；`GET /proxy` 除 `autoRefresh` 取有效值外，其余字段为池现行值。定时 ping/refresh 路径的 `saveProxy()` 写有效值，防止没保存的池现值把待应用草稿冲回。
 
 ## 6. 详细：UI（代理页）
 
 页面 `web/src/pages/proxy.ts`（`loadProxy` 渲染，模板骨架在 web 壳文件），数据来自 `GET /proxy`（`enabled/maxParallel/maxActive/refreshIntervalMs/autoRefresh/pingIntervalMs/thresholds/endpoints/subscriptions/subscriptionUrls`，端点已按 §3.3 排序、订阅已派生计数）。
 
-- **状态汇总**：一行状态文本「全池 N · 备选(激活) M（· 已启用）· 订阅 S」；代理启用开关（`proxyToggle`）独立常驻可操作。
+- **状态汇总**：一行状态文本「全池 N 个端点 · 备选（已启用）M 个 · 订阅 S 个」，有休眠端点时追加「休眠探测 D 个」，再显示代理已启用/已停用及刷新进度；代理启用开关（`proxyToggle`）独立常驻可操作。
 - **订阅表**（分页）：URL、端点计数、激活计数（前端派生）、失败次数、上次刷新时间、状态；行操作「刷新」（发 `{id, url}` 到 `refresh-subscription`，请求中禁用并显示「刷新中…」，失败 toast 显示后端真实错误含自动移除原因，无论成功失败均重载列表）、「删除」（确认文案明示「代理将保留，仅置为无上游」，发 `remove-subscription` 并提示受影响端点数）。「刷新全部订阅」按钮请求中禁用并显示进度 `completed/total`，完成后按 `failures`/`removedSubscriptions` 汇总提示。
-- **备选池表**（`active=true` 过滤）与**全池表**（全部端点）两张同构表（各自分页）：列 ID、host、port、协议、状态（`epStatus` 文案 + ✓/✗）、延迟（-1 显示 `-`）、优先级、Ping 失败次数、上游订阅；操作「激活/停用」（`set-active`，备选满时后端返回错误并 toast）、「删除」（`delete-endpoint`）。
-- **编辑保存模型**：设置区默认只读，点击编辑进入编辑态（`state.proxyEditing` 控制 `proxyMaxActive/proxyMaxProxyRetries/proxyPingIntervalMs` 与四阈值输入框禁用与否），「保存」统一提交 `POST /proxy/settings`（写入待应用快照，见 §5——页面保存成功不代表池已切换，下次 run 才生效）；取消恢复原值。例外：`proxyToggle`、`proxyAutoRefresh`、刷新间隔（分钟）三个控件独立常驻、单独保存（自动刷新有单独保存路径），不随编辑态禁用。
+- **备选池表**（`active=true` 过滤）与**全池表**（全部端点）两张同构表（各自分页，页码越界自动夹紧）：列 ID、host、port、协议与凭据状态（`协议 · 已配置凭据/未配置凭据`）、状态（健康/降级/失效/休眠探测：有 `probeAfter/dormantSince` 为休眠，健康且 priority≥60 为健康，priority>0 为降级，否则失效）、延迟（有限非负值四舍五入为 `N ms`，null/空/非法值显示「未测」）、优先级、Ping 失败次数、上游订阅；操作「启用/停用」（`set-active`，备选满时后端返回错误并 toast）、「删除」（`delete-endpoint`）。全池表支持按 ID/host/port/上游订阅关键词（空白分词 AND）和状态筛选，并显示「筛选结果 X / N 个端点」；重置清空关键词与状态。
+- **编辑保存模型**：设置区统一放在页面顶部（池策略、自动刷新、健康与休眠探测），默认只读；全部 `.proxy-setting` 控件（备选池大小、轮换策略、重试次数、自动刷新开关、刷新间隔分钟、探测间隔毫秒与四个阈值）由 `state.proxyEditing` 一起启用/禁用。点击「编辑设置」进入编辑态，按钮变为「取消编辑」，显示「保存设置」；取消恢复最近加载的有效值并清除错误。保存前前端以与后端相同的范围/顺序规则校验全部可见字段，并把刷新分钟换算为 `refreshIntervalMs`；任一字段非法时在 `proxySettingsError` 一次列出全部错误并 toast，不发送请求。校验通过后用一次 `POST /proxy/settings` 原子提交完整可见字段（`refreshIntervalMs/autoRefresh/pingIntervalMs/maxProxyRetries/maxActive/pickStrategy/thresholds`），成功退出编辑态、toast「设置已保存，将在下次开始翻译时生效」并重载；`pending=true` 时显示「已保存的待应用设置将在下次开始翻译时统一生效；当前运行中的代理池保持不变。」。后端拒绝或请求失败保留编辑态并显示错误。`proxyToggle` 独立即时保存，不随编辑态禁用。
 
 ## 7. 详细：凭据、限流、轮换、审计与休眠探测（2026-12-15）
 

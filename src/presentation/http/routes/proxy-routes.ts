@@ -15,6 +15,8 @@ import { getProxySetting, setProxySetting } from '../../../infrastructure/storag
 import { clearProxyTables, insertProxyEndpoint, insertProxySubscription, listProxyEndpoints, listProxySubscriptions } from '../../../infrastructure/storage/repositories/proxy.js';
 import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
+import { validateProxySettingsPatch } from '../../../domain/proxy/proxy-settings.js';
+import type { ProxySettingsSnapshot } from '../../../domain/proxy/proxy-settings.js';
 
 export interface ProxyRouteDeps {
   app: FastifyInstance;
@@ -30,7 +32,7 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
   // 代理池（多 IP）：Clash 订阅导入、健康检查、轮换选取（持久化到 SQLite：proxy_endpoints / proxy_subscriptions / proxy_settings）
   const proxyPool = createProxyPool(env.PROXY_ENABLED);
   // 代理池配置一次性下发：保存只写待应用快照，下次开始翻译（/run）时统一应用到池，运行中再改保存不影响当前运行。
-  let pendingProxySettings: { refreshIntervalMs: number; autoRefresh: boolean; pingIntervalMs: number; maxProxyRetries: number; thresholds: { pingDegraded: number; pingUnhealthy: number; pingRemove: number; subscriptionFailRemove: number }; maxParallel: number; maxActive: number; pickStrategy: string } | null = null;
+  let pendingProxySettings: ProxySettingsSnapshot | null = null;
   function effectiveProxySettings() {
     const p = pendingProxySettings;
     return {
@@ -438,50 +440,9 @@ export function registerProxyRoutes({ app, storage }: ProxyRouteDeps): ProxyRout
     }
   });
   app.post('/proxy/settings', { schema: { body: { type: 'object', properties: { refreshIntervalMs: { type: 'number' }, autoRefresh: { type: 'boolean' }, pingIntervalMs: { type: 'number' }, maxProxyRetries: { type: 'number' }, thresholds: { type: 'object' }, maxParallel: { type: 'number' }, maxActive: { type: 'number' }, pickStrategy: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
-    const body = (req.body ?? null) as {
-      refreshIntervalMs?: unknown; autoRefresh?: unknown; pingIntervalMs?: unknown; maxProxyRetries?: unknown;
-      thresholds?: { pingDegraded?: unknown; pingUnhealthy?: unknown; pingRemove?: unknown; subscriptionFailRemove?: unknown };
-      maxParallel?: unknown; maxActive?: unknown; pickStrategy?: unknown;
-    } | null;
-    const pending = ensurePendingProxySettings();
-    if (body?.refreshIntervalMs !== undefined) {
-      const v = Number(body.refreshIntervalMs);
-      if (!Number.isFinite(v) || v < 60000 || v > 86400000) return { error: 'invalid refreshIntervalMs' };
-      pending.refreshIntervalMs = v;
-    }
-    if (body?.autoRefresh !== undefined) {
-      pending.autoRefresh = !!body.autoRefresh;
-    }
-    if (body?.pingIntervalMs !== undefined) {
-      const v = Number(body.pingIntervalMs);
-      if (!Number.isFinite(v) || v < 10000) return { error: 'invalid pingIntervalMs' };
-      pending.pingIntervalMs = v;
-    }
-    if (body?.maxProxyRetries !== undefined) {
-      const v = Number(body.maxProxyRetries);
-      if (!Number.isFinite(v) || v < 0) return { error: 'invalid maxProxyRetries' };
-      pending.maxProxyRetries = v;
-    }
-    if (body?.thresholds && typeof body.thresholds === 'object') {
-      const t = body.thresholds;
-      if (t.pingDegraded !== undefined) pending.thresholds.pingDegraded = Number(t.pingDegraded);
-      if (t.pingUnhealthy !== undefined) pending.thresholds.pingUnhealthy = Number(t.pingUnhealthy);
-      if (t.pingRemove !== undefined) pending.thresholds.pingRemove = Number(t.pingRemove);
-      if (t.subscriptionFailRemove !== undefined) pending.thresholds.subscriptionFailRemove = Number(t.subscriptionFailRemove);
-    }
-    if (body?.maxParallel !== undefined) {
-      const v = Number(body.maxParallel);
-      if (Number.isFinite(v) && v >= 1) pending.maxParallel = v;
-    }
-    if (body?.maxActive !== undefined) {
-      const v = Number(body.maxActive);
-      if (Number.isFinite(v) && v >= 1) pending.maxActive = v;
-    }
-    if (body?.pickStrategy !== undefined) {
-      const v = String(body.pickStrategy);
-      if (v !== 'latency_rr' && v !== 'round_robin' && v !== 'fastest') return { error: 'invalid pickStrategy' };
-      pending.pickStrategy = v;
-    }
+    const validated = validateProxySettingsPatch(req.body, effectiveProxySettings());
+    if (!validated.ok) return { error: validated.error };
+    pendingProxySettings = validated.settings;
     saveProxy();
     proxyLog('proxy settings saved (pending apply at next run)');
     return { ok: true, applied: false, settings: effectiveProxySettings() };

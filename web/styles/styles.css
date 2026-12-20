@@ -907,10 +907,55 @@ div[id$="Pager"] { margin-top: 10px; color: var(--text-2); font-size: 13px; }
 }
 .audit-pager-busy { pointer-events: none; opacity: .55; }
 
+/* ---------- 代理池 ---------- */
+.proxy-setting:disabled { background: #f3f6f9; color: #516173; cursor: not-allowed; }
+.proxy-edit-actions { margin-left: auto; }
+.proxy-apply-hint {
+  margin: -4px 0 12px;
+  padding: 8px 11px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: var(--radius-s);
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.proxy-settings-note { margin: -4px 2px 12px; width: auto; }
+.proxy-form-error {
+  margin: 0 0 12px;
+  padding: 8px 11px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: var(--radius-s);
+  color: #991b1b;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.proxy-form-error ul { margin: 0; padding-left: 18px; }
+.proxy-state {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.proxy-state-healthy { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
+.proxy-state-degraded { color: #92400e; background: #fffbeb; border-color: #fde68a; }
+.proxy-state-failed { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+.proxy-state-dormant { color: #1d4ed8; background: #eff6ff; border-color: #bfdbfe; }
+.proxy-proto { white-space: nowrap; color: var(--text-2); font-size: 12.5px; }
+.proxy-table-empty td { padding: 24px 12px; text-align: center; color: var(--text-2); }
+.proxy-filter-bar { margin-bottom: 10px; }
+.proxy-filter-bar input[type="search"] { width: 240px; }
+
 @media (max-width: 640px) {
   .audit-toolbar .toolbar-title { width: 100%; }
   .audit-toolbar label { align-items: flex-start; flex-wrap: wrap; }
   .audit-detail-grid { grid-template-columns: 1fr; gap: 0; }
   .audit-detail-grid dt { margin-top: 8px; }
   .audit-detail-grid dt:first-child { margin-top: 0; }
+  .proxy-edit-actions { margin-left: 0; }
+  .proxy-filter-bar input[type="search"] { width: 100%; }
 }

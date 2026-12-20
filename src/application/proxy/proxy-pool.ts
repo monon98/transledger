@@ -5,6 +5,7 @@
 import { parse } from 'yaml';
 import { randomUUID } from 'node:crypto';
 import { ClashYamlSchema, type ClashYaml } from '../../domain/translation/api-schemas.js';
+import type { ProxyPickStrategy } from '../../domain/proxy/proxy-settings.js';
 import { proxyFetch } from '../../infrastructure/proxy/proxy-fetch.js';
 
 export interface ProxyEndpoint {
@@ -242,7 +243,7 @@ export interface ProxyPool {
   setActive(id: string, active: boolean): boolean;
   activeCount(): number;
   readonly subscriptionUrls: string[];
-  readonly pickStrategy: string;
+  readonly pickStrategy: ProxyPickStrategy;
   setPickStrategy(s: string): void;
   sortEndpoints(): void;
 }
@@ -257,7 +258,7 @@ export function createProxyPool(
   const subscriptions: ProxySubscription[] = [];
   let rrIndex = 0;
   const inFlightByEndpoint = new Map<string, number>(); // endpointId -> 在飞请求数（pick 时优先未达上限者）
-  let pickStrategy = 'latency_rr';
+  let pickStrategy: ProxyPickStrategy = 'latency_rr';
   let _maxParallel = Math.max(1, maxParallel);
   let _maxActive = Math.max(1, maxActive);
   const thresholds: ProxyThresholds = {

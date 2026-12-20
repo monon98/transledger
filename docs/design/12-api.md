@@ -55,8 +55,8 @@
 - `POST /proxy/remove-subscription` {url} → `{removedSubscription, affectedEndpoints, subscriptions}`（默认不删端点）
 - `POST /proxy/refresh`：`{url?}` 刷新全部或单个 → `{imported, updated, removedSubscriptions, failures:[{url,error,failCount,removed}], total}`；刷新全部进行中再次请求返回 `{error,busy:true,refreshProgress}`
 - `POST /proxy/refresh-subscription` {url} → 成功 `{url, imported, removed:false, removedSubscriptions:[], failures:[], total}`；失败必返 `error/lastError/failCount`，达失败阈值自动移除时 `removed:true` 且 `error` 明示自动移除原因，不再返回成功
-- `POST /proxy/settings` {refreshIntervalMs?, pingIntervalMs?, maxProxyRetries?, thresholds?, maxParallel?, maxActive?} → `{ok, settings}`
-- `GET /proxy/settings` → 当前设置
+- `POST /proxy/settings`：部分合并 `{refreshIntervalMs?, autoRefresh?, pingIntervalMs?, maxProxyRetries?, thresholds?, maxParallel?, maxActive?, pickStrategy?}` 到当前有效设置，校验通过才写入待应用快照（下次翻译 run 生效，不热切换运行池）。范围：`refreshIntervalMs` 60000–86400000、`pingIntervalMs` 10000–2147483647、`maxProxyRetries` ≥0、`maxParallel/maxActive` ≥1、策略仅 `latency_rr/round_robin/fastest`；阈值仅允许 `pingDegraded/pingUnhealthy/pingRemove/subscriptionFailRemove` 且均为安全整数 ≥1，前三者须满足 降级 ≤ 不健康 ≤ 移除。所有整数字段须为安全整数。schema 已声明顶层数字/布尔字段的类型，沿用服务默认 AJV 配置时顶层数字字符串会先被强制转换（如 `"60000"` 转为 60000），转换后仍须通过上述校验；`thresholds` 子字段未声明 schema 类型，不参与强制转换，须直接传数字。成功返回 `{ok:true, applied:false, settings}`；非法返回 `{error}` 且不产生部分更新，未知顶层属性由 Fastify schema 返回 400。
+- `GET /proxy/settings` → `{refreshIntervalMs, autoRefresh, pingIntervalMs, maxProxyRetries, thresholds, maxParallel, maxActive, pickStrategy, enabled, pending}`（有效值；`pending` 表示有待应用快照）
 - `POST /proxy/health`：健康检查（ping 降级/补齐/兜底） → `{endpoints}`
 - `POST /proxy/delete-endpoint` {id}
 - `POST /proxy/set-active` {id, active}
