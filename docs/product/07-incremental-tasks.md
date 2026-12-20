@@ -77,7 +77,7 @@ IncrementalMatcher
 
 ## 重译管理（v2）
 
-- v2 历史口径：重译管理页仅展示 `entry_versions` 计数 >= 2 的 idx；首次翻译设为需重译但未产生第二版本的词条不出现。现行展示范围（需重译、待选择及有历史版本的词条）以 [34-entry-state-management.md](../design/34-entry-state-management.md) 与现行实现为准。
+- v2 历史口径：重译管理页仅展示 `entry_versions` 计数 >= 2 的 idx；首次翻译设为需重译但未产生第二版本的词条不出现。现行只展示待选择与需重译词条，支持服务端分页、全局分组计数与失败重试；展示与保留原文备份语义以 [34-entry-state-management.md](../design/34-entry-state-management.md)、[12-api.md](../design/12-api.md) 与现行实现为准。
 - `GET /tasks/:id/retranslate-entries` 返回条件：`COUNT(entry_versions) >= 2`，字段含 `versionCount`；支持 `?includePendingDelete=false`（默认 false）。
 - 自动设为需重译时记录 `retranslate_reason`（`term`/`qa`/`term+qa`/`none`），写入 ledger，便于分析。
 - 增量匹配仅 hash；无模糊/ID 匹配。

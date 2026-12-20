@@ -94,7 +94,7 @@ stateDiagram-v2
 - **`queue` 纯调度**：`status` 只用 `pending`/`claimed`；领取置 claimed，终态（成功/失败/不可译）**删除队列行**，结果一律记 `ledger.state`。崩溃恢复 `claimed -> pending`。
 - **`tasks.status` 任务级聚合缓存**：值域 `importing/pending/running/paused/done/failed/cancelled/pending_delete`，仅在导入完成、运行结束、暂停/取消、重试/重译标记、删除标记等边界由任务级动作置位；终态聚合改读 `ledger.state`（如 failed 数 = count(state='failed')）。禁止用它反推词条状态。
 - **`entry_versions.selected` 指针语义**：采纳（自动过门禁/运行复用/人工应用/选版）统一删除该条目全部版本行，译文只存台账 target；待选择条目版本行 selected 恒 0（候选留痕）。前端「版本数 ≥2」只用于展示待选择候选，不再推导状态。`glossary.retranslate` 是术语级脏标记，与词条状态无关。
-- **`entry_backups` 单条备份**：主键 `(task_id, idx)`，仅保存最近一次人工保留原文前的旧译文与来源翻译节点；不参与待选择/版本列表/门禁判定，独立于 `entry_versions` 生命周期，可经受 `POST /ledger/:taskId/:idx/restore-backup` 恢复并消耗；重译标记、全量校验、自动需重译不删除，任务删除/清理时随任务删除。
+- **`entry_backups` 单条备份**：主键 `(task_id, idx)`，保存人工保留原文前的旧译文（与原文不同的台账 target）或待选择时最新一条非空候选译文及其来源翻译节点；不参与待选择/版本列表/门禁判定，独立于 `entry_versions` 生命周期，可经受 `POST /ledger/:taskId/:idx/restore-backup` 恢复并消耗；重译标记、全量校验、自动需重译不删除，任务删除/清理时随任务删除。
 - **人工来源判定（`isManualLedgerEntry`，`src/domain/translation/manual-entry.ts`）**：`origin='manual'` 或 `state_reason='manual_keep'` 视为用户明确决定过的人工条目；自动需重译/删除/术语联动默认跳过人工条目，强制入口需显式 `includeManual=true`。`origin` 与真实翻译节点分离：`node_id` 始终保留实际产生译文的翻译节点，人工动作不再把翻译节点手写为 `manual`。
 
 ## 4. 详细：结算优先级（摘要）
@@ -106,7 +106,7 @@ stateDiagram-v2
 - 待选择留痕：每次尝试的候选译文（占位符/标签还原后文本）即入册 `entry_versions`（同文本去重、selected=0）；全翻译节点串行遍历仍未过门禁时，各翻译节点候选全部保留在 `retranslated` 条目上供人工挑选。例外：术语占位符严格校验失败（`missing`/`duplicate`/`unexpected`，失败项名 `term-placeholder`）的候选不入册，失败原因写入 warn 日志与翻译节点 `placeholderStats`；占位符通过而其他门禁失败仍保留版本。若全翻译节点失败后该条目候选版本数为 0，则不定格在待选择，降级 `needs_retranslate` 并保留 error（否则既无版本可选、队列又已删除）；重译前若有非空旧译文（≠原文），降级时恢复该旧译文而非保留待选择阶段的原文（占位符改形归一化见 30 号 §2）；下一次开始运行/重译时由任务入口为缺失队列行的 `needs_retranslate` 补 pending。
 - 采纳即清版本：任一候选通过门禁（自动翻译节点/运行复用/人工应用/选版采纳）→ `translated`，删除该条目全部版本行，译文只存台账 target，不再保留历史版本。
 - 保留原文（自动/人工）：删除全部版本行，target 回落原文。
-- 人工保留原文备份：仅人工保留原文（单条/批量/人工译文=源文）在清版本前将旧译文写入 `entry_backups`；每词条只保留最近一次旧译文，重复保留原文不覆盖首次备份；恢复后消耗。自动保留原文不生成备份。
+- 人工保留原文备份：仅人工保留原文（单条/批量/人工译文=源文）在清版本前写入 `entry_backups`。台账存在不同于原文的旧译文时备份旧译文（`backupSource=ledger`）；待选择条目的台账 target 是原文回退值，此时备份最新一条非空候选译文（按 `created_at DESC, id DESC`，`backupSource=candidate`；候选无 `node_id` 时记 `manual`）。无旧译文且无候选时不生成备份，响应 `backupSaved:false`。每词条只保留最近一次备份，重复保留原文不覆盖首次备份；恢复后消耗。自动保留原文不生成备份。
 - 存量历史版本行（`translated` 条目上旧口径留下的行）：不回溯批量删除，下次采纳/清版本路径触发时随统一口径清除。
 
 ## 6. 详细：操作面（谁触发什么转移）

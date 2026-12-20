@@ -235,15 +235,29 @@ export function listLedgerVersionRowsByStates(db: DatabaseSync, taskId: string, 
   return cachedAll<LedgerVersionRow>(db, `SELECT idx, source, target, node_id, state, state_reason, error FROM ledger WHERE task_id=? AND state IN (${ph}) ORDER BY idx`, taskId, ...states);
 }
 
-/** 版本页分页直查（含总数）：states 为 null 时不限状态。 */
-export function listLedgerVersionRowsPaged(db: DatabaseSync, taskId: string, states: string[] | null, offset: number, limit: number): { rows: LedgerVersionRow[]; total: number } {
+/** 版本页分页直查（含总数）：states 为 null 时不限状态；managedOrder 将待选择排前、需重译随后，保证跨页仍与页面分组一致。 */
+export function listLedgerVersionRowsPaged(db: DatabaseSync, taskId: string, states: string[] | null, offset: number, limit: number, managedOrder = false): { rows: LedgerVersionRow[]; total: number } {
   const where = states && states.length > 0 ? ` WHERE task_id=? AND state IN (${states.map(() => '?').join(',')})` : ' WHERE task_id=?';
   const params: unknown[] = states && states.length > 0 ? [taskId, ...states] : [taskId];
   const totalRow = db.prepare(`SELECT COUNT(*) AS c FROM ledger${where}`).get(...(params as never[])) as { c?: unknown } | undefined;
   const total = typeof totalRow?.c === 'number' && Number.isFinite(totalRow.c) ? totalRow.c : Number(totalRow?.c ?? 0) || 0;
-  const rows = db.prepare(`SELECT idx, source, target, node_id, state, state_reason, error FROM ledger${where} ORDER BY idx LIMIT ? OFFSET ?`)
+  const order = managedOrder ? " ORDER BY CASE state WHEN 'retranslated' THEN 0 ELSE 1 END, idx" : ' ORDER BY idx';
+  const rows = db.prepare(`SELECT idx, source, target, node_id, state, state_reason, error FROM ledger${where}${order} LIMIT ? OFFSET ?`)
     .all(...(params as never[]), limit, offset) as unknown as LedgerVersionRow[];
   return { rows, total };
+}
+
+/** 版本页各状态总数（不随分页变化）；未出现的状态返回 0。 */
+export function countLedgerVersionStates(db: DatabaseSync, taskId: string, states: string[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const state of states) counts[state] = 0;
+  if (states.length === 0) return counts;
+  const rows = db.prepare(`SELECT state, COUNT(*) AS c FROM ledger WHERE task_id=? AND state IN (${states.map(() => '?').join(',')}) GROUP BY state`)
+    .all(taskId, ...states) as Array<{ state?: unknown; c?: unknown }>;
+  for (const row of rows) {
+    if (row.state != null) counts[String(row.state)] = Number(row.c ?? 0) || 0;
+  }
+  return counts;
 }
 
 /** 增量校验签名回写（通过时写入、失效时清空）。 */

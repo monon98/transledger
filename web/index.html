@@ -234,16 +234,18 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
     <section>
       <h2>重译管理</h2>
       <details class="help"><summary>重译管理说明</summary>
-      <p class="hint">两个分组：「待选择版本」（重译已生成新译文，可在此选择采纳哪个版本，并支持展开对比）与「需重译」（旧译文被判失效，仅作参照并显示原因；点「开始重译」生成新译文，不能回退选旧译文）。重译时将优先使用与上次不同的翻译节点；翻译节点报错时会更换节点或代理重试，拒绝翻译或无效结果会切换翻译服务。</p>
+      <p class="hint">两个分组：「待选择」显示已生成但尚未采用的候选译文，点「采用」设为当前译文，点「对比」查看当前台账值与候选版本差异（尚未采用时当前台账值可能是原文回退）；「需重译」显示未过校验的旧译文及原因，仅供参照。「保留原文」会先备份最新一条非空候选/旧译文，可用「找回旧译文」恢复。「启动任务翻译」会启动整个任务的翻译队列，不只当前词条；顶部按钮先标记全部需重译词条，再启动任务翻译队列（其他待处理词条也可能运行）。列表按任务分页并由后台刷新，保留当前页与已展开的对比。</p>
       </details>
       <div class="row toolbar">
         <div class="toolbar-group">
           <label>任务 <select id="rtTaskSelect"></select></label>
           <button id="rtLoadBtn">加载</button>
-          <button id="rtStartBtn" class="btn-primary" title="将全部需重译词条加入队列并启动翻译">重译全部需重译词条</button>
+          <button id="rtStartBtn" class="btn-primary" title="将全部需重译词条加入队列并启动任务翻译（队列中其他待处理词条也可能运行）">标记全部需重译并启动翻译</button>
         </div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>序号</th><th>原文</th><th>译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table></div>
+      <div id="rtAlert" class="rt-alert" role="alert" hidden><span id="rtAlertText"></span><button type="button" id="rtAlertRetry" class="small-btn">重试</button></div>
+      <div id="rtSummary" class="rt-summary" aria-live="polite"></div>
+      <div class="table-wrap"><table><thead><tr><th>序号</th><th>原文</th><th title="待选择且未采用候选时为原文回退；需重译时为旧译文">当前译文</th><th>版本列表</th><th>操作</th></tr></thead><tbody id="rtBody"></tbody></table></div>
       <div id="rtPager"></div>
     </section>
   </div>

@@ -8,7 +8,7 @@ import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { markLedgerRetranslate, clearLedgerRetranslate, markLedgerTranslated, keepOriginalLedgerEntry, applyLedgerTranslation, getLedgerSource, getLedgerState, getLedgerTargetNode, listLedgerByTask, listLedgerRecent, listLedgerPage, countLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertAudit } from '../../../infrastructure/storage/repositories/audit.js';
 import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/queue.js';
-import { deleteEntryVersionsByIdx } from '../../../infrastructure/storage/repositories/versions.js';
+import { deleteEntryVersionsByIdx, getLatestEntryVersionInfo } from '../../../infrastructure/storage/repositories/versions.js';
 import { saveEntryBackup, getEntryBackup, deleteEntryBackup } from '../../../infrastructure/storage/repositories/entry-backups.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
@@ -39,14 +39,29 @@ function keepOriginalWithBackup(
   source: string,
   priorRow: { state?: unknown; target?: unknown; origin?: unknown; node_id?: unknown } | undefined,
   batch: boolean,
-): { backupSaved: boolean; priorTarget: string; skipped: boolean } {
+): { backupSaved: boolean; backupTarget: string | null; skipped: boolean } {
   const priorTarget = priorRow?.target != null ? String(priorRow.target) : '';
-  if (String(priorRow?.state ?? '') === 'no_translation') return { backupSaved: false, priorTarget, skipped: true };
+  if (String(priorRow?.state ?? '') === 'no_translation') return { backupSaved: false, backupTarget: null, skipped: true };
   const nodeId = priorNodeId(priorRow);
   let backupSaved = false;
+  let backupTarget = '';
+  let backupSource = '';
   if (priorTarget && priorTarget !== source) {
     saveEntryBackup(db, { taskId, idx, target: priorTarget, nodeId, createdAt: Date.now() });
     backupSaved = true;
+    backupTarget = priorTarget;
+    backupSource = 'ledger';
+  } else {
+    // 待选择词条的 currentTarget 是源文回退值而非译文；删除候选前备份最新候选，兑现「可找回」承诺。
+    const latest = getLatestEntryVersionInfo(db, taskId, idx);
+    const candidateTarget = latest?.target != null ? String(latest.target) : '';
+    if (candidateTarget.trim()) {
+      const candidateNode = latest?.node_id != null && String(latest.node_id).trim() ? String(latest.node_id) : 'manual';
+      saveEntryBackup(db, { taskId, idx, target: candidateTarget, nodeId: candidateNode, createdAt: Date.now() });
+      backupSaved = true;
+      backupTarget = candidateTarget;
+      backupSource = 'candidate';
+    }
   }
   keepOriginalLedgerEntry(db, taskId, idx);
   try { deleteQueueEntry(db, taskId, idx); } catch (e) { logSwallowed('ledger-routes.ts', e); }
@@ -65,11 +80,12 @@ function keepOriginalWithBackup(
         nodeId,
         prevTarget: priorTarget ? priorTarget.slice(0, 120) : null,
         backup: backupSaved,
+        backupSource: backupSource || null,
         batch,
       }),
     });
   } catch (e) { logSwallowed('ledger-routes.ts', e); }
-  return { backupSaved, priorTarget, skipped: false };
+  return { backupSaved, backupTarget: backupSaved ? backupTarget : null, skipped: false };
 }
 
 /** 备份/审计记录实际产出翻译节点：优先 node_id，其次非 manual 的旧 origin，最后 manual。 */
@@ -266,7 +282,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         if (!row) return { error: 'entry not found' };
         const priorRow = getLedgerState(storage.db, taskId, Number(idx));
         const kept = keepOriginalWithBackup(storage.db, taskId, Number(idx), String(row.source ?? ''), priorRow, false);
-        return { ok: true, keepOriginal: true, skipped: kept.skipped, backupSaved: kept.backupSaved, backupTarget: kept.backupSaved ? kept.priorTarget : null };
+        return { ok: true, keepOriginal: true, skipped: kept.skipped, backupSaved: kept.backupSaved, backupTarget: kept.backupTarget };
       }
       if (body?.retranslate) {
         // 置为需重译：清空 candidate 版本行，保留 current target 与独立旧译文备份（entry_backups）

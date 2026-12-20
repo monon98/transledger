@@ -38,6 +38,12 @@ export function getLatestVersionTarget(db: DatabaseSync, taskId: string, idx: nu
   return row?.target;
 }
 
+/** 最新一条非空候选版本的译文及来源节点，供「保留原文」在无台账旧译文可备份时留痕。 */
+export function getLatestEntryVersionInfo(db: DatabaseSync, taskId: string, idx: number): { target?: unknown; node_id?: unknown } | undefined {
+  const rows = cachedAll<{ target?: unknown; node_id?: unknown }>(db, 'SELECT target, node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC, id DESC', taskId, idx);
+  return rows.find((row) => row.target != null && String(row.target).trim() !== '');
+}
+
 export function listEntryVersionsByTask(db: DatabaseSync, taskId: string): EntryVersionRow[] {
   return cachedAll<EntryVersionRow>(db, 'SELECT id, idx, source_hash, target, node_id, selected, created_at FROM entry_versions WHERE task_id=? ORDER BY idx, created_at', taskId);
 }

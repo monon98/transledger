@@ -1102,6 +1102,22 @@ div[id$="Pager"] { margin-top: 10px; color: var(--text-2); font-size: 13px; }
 .artifacts-page-btn.is-current { color: #fff; background: #2563eb; border-color: #2563eb; }
 .artifacts-page-gap { color: var(--text-2); font-size: 12.5px; padding: 0 2px; }
 .artifacts-page-info { margin-left: auto; color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+.rt-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  color: var(--danger);
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: var(--radius-s);
+}
+.rt-alert[hidden] { display: none; }
+.rt-alert #rtAlertText { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rt-summary { margin: 0 0 8px; color: var(--text-2); font-size: 12.5px; }
+.rt-summary:empty { display: none; }
+#rtBody button[aria-busy="true"] { opacity: .55; cursor: wait; }
 
 @media (max-width: 640px) {
   .audit-toolbar .toolbar-title { width: 100%; }

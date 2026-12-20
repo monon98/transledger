@@ -20,7 +20,7 @@
 - `DELETE /tasks/:id`：删除（pending 且无译文立即删除；否则标记 `pending_delete`，5 分钟后物理删除；不再自动导出，返回 `{ ok, pendingDelete, message }`）
 - `POST /tasks/:id/retry-failed`：重试失败条目（重置 failed→pending，保存旧译文版本）
 - `POST /tasks/:id/retranslate-marked`：重译已标记（retranslate=1）条目
-- `GET /tasks/:id/versions`（可选 `?managed=1`）：词条版本列表；每个条目附 `backupTarget`（当前条目的旧译文备份，无则 null）
+- `GET /tasks/:id/versions`（可选 `?managed=1`）：词条版本列表；每个条目附 `backupTarget`（当前条目的旧译文或保留原文前的候选译文备份，无则 null）。`managed=1` 仅返回待选择（`retranslated`）与需重译（`needs_retranslate`）词条并附 `stateCounts`（各状态全量计数，非当前页计数）。传 `paged=1` 时按 `page`（默认 1）与 `pageSize`（默认 100，夹紧到 1–500）返回 `{ entries, total, page, pageSize, stateCounts }`；`managed=1` 的分页查询在数据库内排序，先按 `idx` 升序列出待选择，再按 `idx` 升序列出需重译，`total` 与 `stateCounts` 不受当前页影响。不带 `paged=1` 时保持 `{ entries }` 形态，`managed=1` 时额外附 `stateCounts`。
 - `POST /tasks/:id/versions/:versionId/select`：选择版本替换当前译文
 - `POST /tasks/:id/versions/:idx/clear-selection`：清除版本选择
 - `GET /tasks/:id/retranslate-entries`：仅返回 `entry_versions` 计数 >= 2 的 idx（字段含 `versionCount`、`backupTarget`）；支持 `?includePendingDelete=false`（默认 false）
@@ -88,9 +88,9 @@
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询
-- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则人工保留原文（写 `origin=manual`、`state_reason=manual_keep`；旧译文写入 `entry_backups` 单条备份、清空候选版本、返回 `backupSaved`/`backupTarget`）；传 `{retranslate:true, includeNoTranslation:true}` 可显式强制把 `no_translation` 条目改为 `needs_retranslate` 并入队（默认 `no_translation` 幂等跳过，返回 `changed:0` 且不产生备份/审计；`keepOriginal` 仍跳过 `no_translation`）
-- `POST /ledger/:taskId/:idx/restore-backup`：找回人工保留原文前的旧译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`；恢复译文 `origin=manual`，`node_id` 采用备份记录的真实翻译节点）
-- `POST /ledger/batch-keep-original`：批量人工保留原文（逐条备份旧译文、清候选版本、写审计 `ledger.keep-original`）
+- `POST /ledger/:taskId/:idx/retranslate`：标记单条需重译；传 `{keepOriginal:true}` 则人工保留原文（写 `origin=manual`、`state_reason=manual_keep`；清空候选版本并返回 `backupSaved`/`backupTarget`）。保留前备份：若台账有与原文不同的旧译文则备份它；若当前是待选择（台账 target 为原文回退）则备份最新一条非空候选译文（候选条目的 `node_id` 缺省记 `manual`）；无可用译文时 `backupSaved:false`、`backupTarget:null`。`no_translation` 幂等跳过且不产生备份/审计。传 `{retranslate:true, includeNoTranslation:true}` 可显式强制把 `no_translation` 条目改为 `needs_retranslate` 并入队。
+- `POST /ledger/:taskId/:idx/restore-backup`：找回人工保留原文前的备份译文（消耗单条备份、清队列与候选版本、写审计 `ledger.restore-backup`；恢复译文 `origin=manual`，`node_id` 采用备份记录的真实翻译节点）。备份可能来自旧台账译文（`backupSource=ledger`）或最新非空候选译文（`backupSource=candidate`）。
+- `POST /ledger/batch-keep-original`：批量人工保留原文（逐条按单条保留规则备份旧译文或最新非空候选、清候选版本、写审计 `ledger.keep-original`，审计 meta 含 `backupSource`）
 - `POST /ledger/batch-retranslate`：批量设为需重译（body `{entries:[{taskId/task_id, idx}], includeManual?}`）；默认跳过人工条目（`origin='manual'` 或 `state_reason='manual_keep'`），仅显式 `includeManual:true` 时强制处理，返回 `{ok, affected, skippedManual, includeManual}`
 - `GET /audit`：审计日志分页查询。query：`limit`（默认 50，最大 200）、`offset`（默认 0）、`actor`（`user` 人工；`system` 含空串与 NULL 的历史系统记录）、`action`、`result`、`taskId`（别名 `task_id`）、`from`/`to`（毫秒时间戳，`from` 含、`to` 不含）、`q`（对 id/task_id/actor/action/target/result/meta/ts 做字面 `LIKE` 搜索，转义 `%`/`_`，最长 200 字符）。返回 `{ items, total, limit, offset, hasMore, retentionDays }`；排序 `ts DESC, id DESC`；无 `date` 参数。
 - `GET /audit/export`：按与 `/audit` 相同的筛选参数导出全部匹配记录（忽略 `limit`/`offset`）；`text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="audit.csv"`、`Cache-Control: no-store`；带 UTF-8 BOM，列为 `id,ts,task_id,actor,action,target,result,meta`，RFC 4180 引号转义与 CRLF，对以 `=`/`+`/`-`/`@` 开头的文本前置 `'` 防表格公式注入（纯数字 `ts` 保持原值）。

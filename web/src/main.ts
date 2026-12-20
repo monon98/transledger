@@ -62,7 +62,11 @@ function renderRoute() {
     logsPage.leaveLogs();
   }
   if (r !== 'audit') { try { auditPage.stopAuditRealtime(); } catch (_) {} }
-  if (r === 'retranslate') loadRetranslate();
+  if (r === 'retranslate') {
+    if (ctxReady) retranslatePage.enterRetranslate(ctx);
+  } else {
+    retranslatePage.leaveRetranslate();
+  }
   if (r === 'artifacts') {
     if (ctxReady) artifactsPage.enterArtifacts(ctx);
   } else if (ctxReady) {
@@ -114,10 +118,11 @@ async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
   try {
-    // 翻译节点页与产物管理页仅在激活时刷新，后台轮询不请求隐藏页面数据。
+    // 翻译节点/产物管理/重译管理仅在激活时刷新，后台轮询不请求隐藏页面数据。
     const nodesRefresh = currentRoute() === 'nodes' ? loadNodes() : Promise.resolve();
     const artifactsRefresh = currentRoute() === 'artifacts' ? artifactsPage.loadArtifacts(ctx, { background: true }) : Promise.resolve();
-    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadGlossary(), loadProxy(), loadReview(), loadRetranslate()]);
+    if (currentRoute() === 'retranslate') retranslatePage.scheduleRetranslateRefresh();
+    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadGlossary(), loadProxy(), loadReview()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -162,6 +167,7 @@ if (currentRoute() === 'audit') loadAudit();
 else if (currentRoute() === 'logs') logsPage.enterLogs(ctx);
 else if (currentRoute() === 'nodes') loadNodes();
 else if (currentRoute() === 'artifacts') artifactsPage.enterArtifacts(ctx);
+else if (currentRoute() === 'retranslate') retranslatePage.enterRetranslate(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [

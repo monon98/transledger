@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatus, markTaskPendingDelete, deleteTask, listPausableTaskIds } from '../../../infrastructure/storage/repositories/tasks.js';
-import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, getLedgerSource, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, countLedgerVersionStates, getLedgerSource, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEntryBackupsByTaskIdxs, saveEntryBackup, deleteEntryBackupsByTask } from '../../../infrastructure/storage/repositories/entry-backups.js';
 import { countQueueByTask, listPendingQueueIdx, insertQueueOrIgnoreForRetranslate, insertQueuePending, updateQueuePendingAvoid, deleteQueueByTask, deleteQueueEntry, deleteQueueByStatus } from '../../../infrastructure/storage/repositories/queue.js';
@@ -376,9 +376,10 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       const pageSize = Math.min(500, Math.max(1, Number(q.pageSize ?? 100) || 100));
       const page = Math.max(1, Number(q.page ?? 1) || 1);
       const managedStates = managed ? ['retranslated', 'needs_retranslate'] : null;
+      const stateCounts = managed ? countLedgerVersionStates(storage.db, id, ['retranslated', 'needs_retranslate']) : null;
       let ledgerRows: ReturnType<typeof listLedgerVersionRows>;
       let pagedTotal: number | null = null;
-      if (paged) { const r = listLedgerVersionRowsPaged(storage.db, id, managedStates, (page - 1) * pageSize, pageSize); ledgerRows = r.rows; pagedTotal = r.total; }
+      if (paged) { const r = listLedgerVersionRowsPaged(storage.db, id, managedStates, (page - 1) * pageSize, pageSize, managed); ledgerRows = r.rows; pagedTotal = r.total; }
       else if (managed) ledgerRows = listLedgerVersionRowsByStates(storage.db, id, ['retranslated', 'needs_retranslate']);
       else ledgerRows = listLedgerVersionRows(storage.db, id);
       const versions = listEntryVersionsByTaskIdxs(storage.db, id, ledgerRows.map((r) => r.idx));
@@ -410,8 +411,9 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       if (managed) {
         entries = entries.filter((e) => e.state === 'retranslated' || e.state === 'needs_retranslate');
       }
-      if (pagedTotal !== null) return { entries, total: pagedTotal, page, pageSize };
-      return { entries };
+      const countsField = stateCounts ? { stateCounts } : {};
+      if (pagedTotal !== null) return { entries, total: pagedTotal, page, pageSize, ...countsField };
+      return { entries, ...countsField };
     });
 
     // 重译管理：仅返回待选择（retranslated）与需重译词条

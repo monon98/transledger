@@ -39,8 +39,14 @@ function ledgerEntryPath(taskId: unknown, idx: unknown, action: string): string 
   return '/ledger/' + encodeURIComponent(String(taskId)) + '/' + String(idx) + '/' + action;
 }
 
-async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknown): Promise<{ tasks: Record<string, unknown>[]; tid: string }> {
-  const raw = await api('/tasks').catch(() => []);
+async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknown): Promise<{ tasks: Record<string, unknown>[]; tid: string; loadError: string | null }> {
+  let raw: unknown;
+  try {
+    raw = await api('/tasks');
+  } catch (e) {
+    // 保留当前已选项与错误原因，由调用方展示失败态，不能把加载失败伪装成「暂无可用任务」。
+    return { tasks: [], tid: select.value || '', loadError: errorMessage(e) };
+  }
   const tasks = (Array.isArray(raw) ? raw : []) as Record<string, unknown>[];
   const current = requestedTaskId || select.value;
   select.innerHTML = '';
@@ -64,7 +70,7 @@ async function loadTaskSelect(select: HTMLSelectElement, requestedTaskId: unknow
     select.value = String(current);
     if (!select.value && activeCount > 0) select.selectedIndex = 0;
   }
-  return { tasks, tid: select.value || '' };
+  return { tasks, tid: select.value || '', loadError: null };
 }
 
 export { retranslateReasonZh, errorMessage, postJson, runTask, ledgerEntryPath, loadTaskSelect };
