@@ -4,11 +4,14 @@
  */
 
 import type { FastifyInstance } from 'fastify';
+import { createReadStream, existsSync } from 'node:fs';
+import { stat, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { env } from '../../../config/env.js';
 import { queryAudit, listAuditFiltered, type AuditFilter } from '../../../infrastructure/storage/repositories/audit.js';
 import { auditRowsToCsv } from '../audit-csv.js';
-import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArtifactDeleted, deleteArtifactByIdOrFileName, countArtifactsByTask } from '../../../infrastructure/storage/repositories/artifacts.js';
+import { listActiveArtifacts, getArtifactById, getArtifactByIdOrFileName, upsertArtifact, deleteArtifactById, listArtifactFileRefs, effectiveArtifactExpiresAt, isArtifactExpired, normalizeArtifactRetentionDays, ARTIFACT_RETENTION_DEFAULT, ARTIFACT_RETENTION_MAX } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { setSetting as repoSetSetting, getSetting as repoGetSetting } from '../../../infrastructure/storage/repositories/settings.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel, LOG_LEVELS } from '../../../infrastructure/logging/logger.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
@@ -16,7 +19,7 @@ import { parseEntryConcurrencyInput } from '../../../domain/nodes/node-update.js
 
 type ArtifactRow = {
   id?: unknown; task_id?: unknown; task_name?: unknown; file_name?: unknown; file_path?: unknown;
-  size_bytes?: unknown; target_lang?: unknown; created_at?: unknown; expires_at?: unknown; deleted_at?: unknown;
+  kind?: unknown; size_bytes?: unknown; source_file_name?: unknown; target_lang?: unknown; created_at?: unknown; expires_at?: unknown; deleted_at?: unknown;
 };
 
 export interface OpsRouteDeps {
@@ -31,6 +34,88 @@ export interface OpsRouteDeps {
 
 const AUDIT_DEFAULT_LIMIT = 50;
 const AUDIT_MAX_LIMIT = 200;
+const ARTIFACT_DEFAULT_LIMIT = 20;
+const ARTIFACT_MAX_LIMIT = 100;
+const ARTIFACT_MAX_PAGE = 100000000;
+
+type ArtifactListQuery = {
+  ok: true; taskId: string; q: string; lang: string; format: string;
+  limit: number; offset: number; page: number;
+} | { ok: false; error: string };
+
+function parseArtifactListQuery(raw: unknown, sanitize: (value: unknown) => string): ArtifactListQuery {
+  const q = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const scalar = (value: unknown): string | null | undefined => {
+    if (value === undefined || value === '') return undefined;
+    return typeof value === 'string' ? value : null;
+  };
+  const taskIdRaw = scalar(q.taskId ?? q.task_id);
+  const qRaw = scalar(q.q);
+  const langRaw = scalar(q.lang);
+  const formatRaw = scalar(q.format ?? q.ext);
+  const pageRaw = scalar(q.page);
+  const limitRaw = scalar(q.limit ?? q.pageSize ?? q.page_size);
+  const offsetRaw = scalar(q.offset);
+  if (taskIdRaw === null || qRaw === null || langRaw === null || formatRaw === null || pageRaw === null || limitRaw === null || offsetRaw === null) {
+    return { ok: false, error: 'query parameters must be single strings' };
+  }
+  const parsePositive = (value: string | undefined, fallback: number, max: number, name: string): number | string => {
+    if (value === undefined) return fallback;
+    if (!/^\d+$/.test(value.trim())) return `${name} must be a positive integer`;
+    const n = Number(value.trim());
+    if (!Number.isSafeInteger(n) || n < 1 || n > max) return `${name} must be an integer between 1 and ${max}`;
+    return n;
+  };
+  const limit = parsePositive(limitRaw, ARTIFACT_DEFAULT_LIMIT, ARTIFACT_MAX_LIMIT, 'limit');
+  if (typeof limit === 'string') return { ok: false, error: limit };
+  const page = parsePositive(pageRaw, 1, ARTIFACT_MAX_PAGE, 'page');
+  if (typeof page === 'string') return { ok: false, error: page };
+  let offset: number;
+  if (offsetRaw !== undefined) {
+    if (!/^\d+$/.test(offsetRaw.trim()) || !Number.isSafeInteger(Number(offsetRaw))) {
+      return { ok: false, error: 'offset must be a non-negative integer' };
+    }
+    offset = Number(offsetRaw.trim());
+  } else {
+    offset = (page - 1) * limit;
+    if (!Number.isSafeInteger(offset)) return { ok: false, error: 'page is too large' };
+  }
+  const format = String(formatRaw ?? '').trim().toLowerCase();
+  if (format && !['all', 'json', 'txt', 'zip', 'other'].includes(format)) {
+    return { ok: false, error: 'format must be one of all, json, txt, zip, other' };
+  }
+  const keyword = String(qRaw ?? '').trim().slice(0, 200);
+  return {
+    ok: true,
+    taskId: sanitize(taskIdRaw),
+    q: keyword,
+    lang: String(langRaw ?? '').trim(),
+    format: format === 'all' ? '' : format,
+    limit,
+    offset,
+    page: Math.floor(offset / limit) + 1,
+  };
+}
+
+function decodeArtifactKey(raw: unknown, sanitize: (value: unknown) => string): string {
+  const value = String(raw ?? '');
+  try { return sanitize(decodeURIComponent(value)); } catch { return sanitize(value); }
+}
+
+function artifactExtension(fileName: string): string {
+  const s = fileName;
+  const i = s.lastIndexOf('.');
+  return i >= 0 ? s.slice(i + 1).toLowerCase() : '';
+}
+
+function artifactContentDisposition(fileName: string): string {
+  const ext = artifactExtension(fileName);
+  let fallback = fileName.replace(/[^\x20-\x7e]|["\\]/g, '_').trim() || 'artifact';
+  if (!/[A-Za-z0-9]/.test(fallback)) fallback = ext ? `artifact.${ext}` : 'artifact';
+  const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
 
 function auditText(value: unknown, maxLength: number): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
@@ -96,89 +181,146 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     return `\uFEFF${auditRowsToCsv(rows)}`;
   });
 
-  // 产物管理路由
-  app.get('/artifacts', { schema: { querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' }, page_size: { type: 'string' }, limit: { type: 'string' }, offset: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { taskId?: string; task_id?: string; page?: string; pageSize?: string; page_size?: string; limit?: string; offset?: string } }>) => {
-    const taskId = sanitizeName(req.query?.taskId ?? req.query?.task_id);
-    const page = Number(req.query?.page ?? 1) || 1;
-    const pageSize = Number(req.query?.pageSize ?? req.query?.page_size ?? req.query?.limit ?? 50) || 50;
-    const limit = Number(req.query?.limit ?? pageSize) || pageSize;
-    const offset = Number(req.query?.offset ?? ((page - 1) * pageSize)) || 0;
+  // 产物管理路由：列表/到期判定统一按“创建时间 + 当前保留期”，外部接口不再维护第二套 stored 到期语义。
+  app.get('/artifacts', async (req, reply) => {
+    const parsed = parseArtifactListQuery(req.query, sanitizeName);
+    if (!parsed.ok) {
+      reply.code(400);
+      return { error: parsed.error };
+    }
     const now = Date.now();
-    // 仅展示 DB 已登记且未删除、未过期的产物
-    const rows = listActiveArtifacts(storage.db, now, getRetentionDays(storage, 'artifactRetentionDays', 7));
+    const retentionDays = normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT));
+    const rows = listActiveArtifacts(storage.db, now, retentionDays);
+    const keyword = parsed.q.toLowerCase();
+    const lang = parsed.lang.toLowerCase();
     type ArtifactListItem = {
-      id: string; taskId: unknown; taskName: unknown; fileName: string; sizeBytes: unknown;
-      targetLang: unknown; createdAt: unknown; expiresAt: unknown; downloadUrl: string; deletedAt: unknown; _path: string | null;
+      id: string; taskId: string | null; taskName: string | null; fileName: string; sourceFileName: string;
+      kind: string; sizeBytes: number; targetLang: string | null; createdAt: number | null; expiresAt: number | null;
+      downloadUrl: string; available: boolean; deletedAt?: unknown;
     };
-    let files: ArtifactListItem[] = rows.map((rec): ArtifactListItem | null => {
-      if (taskId && rec.task_id && sanitizeName(rec.task_id) !== taskId) return null;
+    const files: ArtifactListItem[] = [];
+    for (const rec of rows) {
+      const taskId = rec.task_id == null ? null : sanitizeName(rec.task_id);
+      if (parsed.taskId && taskId !== parsed.taskId) continue;
+      const fileName = sanitizeName(rec.file_name);
+      const sourceFileName = sanitizeName(rec.source_file_name ?? rec.file_name) || fileName;
+      const targetLang = rec.target_lang == null ? null : String(rec.target_lang);
+      if (lang && String(targetLang ?? '').toLowerCase() !== lang) continue;
+      const ext = artifactExtension(fileName);
+      if (parsed.format) {
+        if (parsed.format === 'other') {
+          if (['json', 'txt', 'zip'].includes(ext)) continue;
+        } else if (ext !== parsed.format) continue;
+      }
+      if (keyword) {
+        const haystack = [rec.id, rec.task_id, rec.task_name, rec.file_name, rec.source_file_name]
+          .map((value) => String(value ?? '')).join('\n').toLowerCase();
+        if (!haystack.includes(keyword)) continue;
+      }
       const fp = safeOutputPath(rec.file_path ?? rec.file_name);
-      return {
-        id: sanitizeName(rec.id),
-        taskId: rec.task_id ?? null,
-        taskName: rec.task_name ?? null,
-        fileName: sanitizeName(rec.file_name),
-        sizeBytes: rec.size_bytes ?? 0,
-        targetLang: rec.target_lang ?? null,
-        createdAt: rec.created_at,
-        expiresAt: rec.expires_at,
-        downloadUrl: `/artifacts/${encodeURIComponent(sanitizeName(rec.id))}/download`,
-        deletedAt: rec.deleted_at ?? null,
-        _path: fp,
-      };
-    }).filter((x): x is ArtifactListItem => x !== null);
-    if (taskId) {
-      files = files.filter(f => f.taskId === taskId || String(f.fileName).startsWith(taskId));
+      const id = sanitizeName(rec.id);
+      const expiresAt = effectiveArtifactExpiresAt(rec.created_at, retentionDays) ?? (typeof rec.expires_at === 'number' ? rec.expires_at : null);
+      files.push({
+        id,
+        taskId: taskId || null,
+        taskName: rec.task_name == null ? null : String(rec.task_name),
+        fileName,
+        sourceFileName,
+        kind: String(rec.kind ?? 'final'),
+        sizeBytes: Number(rec.size_bytes ?? 0) || 0,
+        targetLang,
+        createdAt: typeof rec.created_at === 'number' ? rec.created_at : null,
+        expiresAt,
+        downloadUrl: `/artifacts/${encodeURIComponent(id)}/download`,
+        available: fp ? existsSync(fp) : false,
+      });
     }
     const total = files.length;
-    const paged = files.slice(offset, offset + limit).map(({ _path, ...rest }) => rest);
-    return { items: paged, total, page, pageSize };
+    const items = files.slice(parsed.offset, parsed.offset + parsed.limit);
+    return {
+      items,
+      total,
+      limit: parsed.limit,
+      offset: parsed.offset,
+      page: parsed.page,
+      pageSize: parsed.limit,
+      hasMore: parsed.offset + items.length < total,
+      retentionDays,
+    };
   });
 
   app.get('/artifacts/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
-    const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
-    let rec: ArtifactRow | undefined = undefined;
+    const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
+    if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
+    let rec: ArtifactRow | undefined;
     try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
     if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
+    const now = Date.now();
+    const retentionDays = normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT));
+    if (isArtifactExpired(rec, now, retentionDays)) { reply.code(410); return { error: 'expired' }; }
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
     if (!fp) { reply.code(400); return { error: 'invalid path' }; }
-    const fsPromises = await import('node:fs/promises');
-    try { await fsPromises.access(fp); } catch { reply.code(404); return { error: 'not found' }; }
-    const stat = await fsPromises.stat(fp);
-    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
-    const createdAt = typeof rec.created_at === 'number' ? rec.created_at : stat.mtimeMs;
-    if (typeof rec.expires_at === 'number' && rec.expires_at <= Date.now()) { reply.code(410); return { error: 'expired' }; }
+    let st: Awaited<ReturnType<typeof stat>>;
+    try {
+      st = await stat(fp);
+      if (!st.isFile()) { reply.code(404); return { error: 'not found' }; }
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') { reply.code(404); return { error: 'not found' }; }
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to read artifact' };
+    }
+    const id = sanitizeName(rec.id ?? fileName);
     return {
-      id: sanitizeName(rec.id ?? fileName),
+      id,
       taskId: rec.task_id ?? null,
       taskName: rec.task_name ?? null,
       fileName,
-      sizeBytes: rec.size_bytes ?? stat.size,
+      sourceFileName: sanitizeName(rec.source_file_name ?? rec.file_name) || fileName,
+      kind: rec.kind ?? 'final',
+      sizeBytes: st.size,
       targetLang: rec.target_lang ?? null,
-      createdAt,
-      expiresAt: rec.expires_at ?? (createdAt + retentionDays * 86400000),
-      downloadUrl: `/artifacts/${encodeURIComponent(sanitizeName(rec.id ?? fileName))}/download`,
-      deletedAt: rec.deleted_at ?? null,
+      createdAt: rec.created_at ?? null,
+      expiresAt: effectiveArtifactExpiresAt(rec.created_at, retentionDays) ?? rec.expires_at ?? null,
+      downloadUrl: `/artifacts/${encodeURIComponent(id)}/download`,
+      available: true,
     };
   });
 
   app.get('/artifacts/:id/download', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
-    const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
-    let rec: ArtifactRow | undefined = undefined;
+    const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
+    if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
+    let rec: ArtifactRow | undefined;
     try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
-    if (!rec || rec.deleted_at || (typeof rec.expires_at === 'number' && rec.expires_at <= Date.now())) { reply.code(404); return { error: 'not found' }; }
+    if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
+    const now = Date.now();
+    const retentionDays = normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT));
+    if (isArtifactExpired(rec, now, retentionDays)) { reply.code(404); return { error: 'not found' }; }
     const fileName = sanitizeName(rec.file_name ?? dec);
     const fp = safeOutputPath(rec.file_path ?? fileName);
     if (!fp) { reply.code(400); return { error: 'invalid path' }; }
-    const { readFile, access } = await import('node:fs/promises');
-    try { await access(fp); } catch { reply.code(404); return { error: 'not found' }; }
-    const buf = await readFile(fp);
-     const ext = String(fileName).toLowerCase().split('.').pop() || '';
-     const contentType = ext === 'json' ? 'application/json; charset=utf-8' : ext === 'txt' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
-     reply.header('Content-Type', contentType);
-    reply.header('Content-Disposition', `attachment; filename="${fileName}"`);
-    return buf;
+    let st: Awaited<ReturnType<typeof stat>>;
+    try {
+      st = await stat(fp);
+      if (!st.isFile()) { reply.code(404); return { error: 'not found' }; }
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') { reply.code(404); return { error: 'not found' }; }
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to read artifact' };
+    }
+    const ext = artifactExtension(fileName);
+    const contentType = ext === 'json' ? 'application/json; charset=utf-8'
+      : ext === 'txt' ? 'text/plain; charset=utf-8'
+        : ext === 'zip' ? 'application/zip' : 'application/octet-stream';
+    reply.header('Content-Type', contentType);
+    reply.header('Content-Length', String(st.size));
+    reply.header('Content-Disposition', artifactContentDisposition(fileName));
+    reply.header('Cache-Control', 'private, no-store');
+    return reply.send(createReadStream(fp));
   });
 
   app.post('/artifacts', { schema: { body: { type: 'object', properties: { sourceFileName: { type: 'string' }, source_file_name: { type: 'string' }, fileName: { type: 'string' }, filename: { type: 'string' }, file_name: { type: 'string' }, lang: { type: 'string' }, suffix: { type: 'string' }, filePath: { type: 'string' }, file_path: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, taskName: { type: 'string' }, task_name: { type: 'string' }, targetLang: { type: 'string' }, target_lang: { type: 'string' }, id: { type: 'string' }, kind: { type: 'string' }, sizeBytes: { type: 'number' }, size_bytes: { type: 'number' } } } } }, async (req, reply) => {
@@ -189,56 +331,171 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
       targetLang?: unknown; target_lang?: unknown; sizeBytes?: unknown; size_bytes?: unknown;
       id?: unknown; kind?: unknown;
     } | null;
-    const sourceFileName = sanitizeName(body?.sourceFileName ?? body?.source_file_name ?? body?.fileName ?? body?.filename ?? 'artifact');
-    const lang = sanitizeName(body?.lang ?? body?.suffix ?? 'zh') || 'zh';
-    const fileName = sanitizeName(body?.fileName ?? body?.file_name ?? `${sourceFileName}.${lang}`);
-    const requestedPath = body?.filePath ?? body?.file_path ?? `data/output/${fileName}`;
-    const filePath = safeOutputPath(requestedPath) ?? `data/output/${fileName}`;
-    if (!safeOutputPath(filePath)) { reply.code(400); return { error: 'invalid path' }; }
-    const taskId: unknown = body?.taskId ?? body?.task_id ?? null;
-    const taskName: unknown = body?.taskName ?? body?.task_name ?? null;
-    const targetLang: unknown = body?.targetLang ?? body?.target_lang ?? null;
-    const now = Date.now();
-    const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
-    let sizeBytes: unknown = body?.sizeBytes ?? body?.size_bytes;
-    if (sizeBytes == null) {
-      try { const { stat } = await import('node:fs/promises'); sizeBytes = (await stat(filePath)).size; } catch { sizeBytes = 0; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      reply.code(400);
+      return { error: 'request body must be an object' };
     }
-    const id = sanitizeName(body?.id ?? `artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-    upsertArtifact(storage.db, { id, taskId: taskId as string, taskName: taskName as string, fileName, filePath, kind: String(body?.kind ?? 'final'), targetLang: targetLang as string, sizeBytes: Number(sizeBytes ?? 0) || 0, sourceFileName, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
-    return { ok: true, id, fileName, expiresAt: now + retentionDays * 86400000 };
-  });
-
-  app.delete('/artifacts/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req) => {
-    const dec = sanitizeName(decodeURIComponent((req.params as { id: string }).id));
-    let rec: ArtifactRow | undefined = undefined;
-    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
-    const fileName = rec ? sanitizeName(rec.file_name ?? dec) : dec;
-    const fp = rec ? safeOutputPath(rec.file_path ?? fileName) : safeOutputPath(fileName);
-    if (fp) {
-      try { const { unlink } = await import('node:fs/promises'); await unlink(fp); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    if (body.id !== undefined) {
+      reply.code(400);
+      return { error: 'id is generated by the server' };
     }
-    try { markArtifactDeleted(storage.db, dec, Date.now()); } catch (e) { logSwallowed('ops-routes.ts', e); }
-    try { deleteArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
-    // 原始产物（导入模板）保留至最终产物一并删除：该任务无剩余产物记录时删除原始模板文件
+    const rawSource = body.sourceFileName ?? body.source_file_name ?? body.fileName ?? body.filename ?? body.file_name;
+    if (typeof rawSource !== 'string' || !rawSource.trim()) {
+      reply.code(400);
+      return { error: 'sourceFileName is required' };
+    }
+    const sourceFileName = sanitizeName(rawSource);
+    if (!sourceFileName) {
+      reply.code(400);
+      return { error: 'invalid sourceFileName' };
+    }
+    const rawLang = body.lang ?? body.suffix ?? 'zh';
+    if (typeof rawLang !== 'string') {
+      reply.code(400);
+      return { error: 'lang must be a string' };
+    }
+    const lang = sanitizeName(rawLang) || 'zh';
+    const rawFileName = body.fileName ?? body.filename ?? body.file_name ?? `${sourceFileName}.${lang}`;
+    if (typeof rawFileName !== 'string') {
+      reply.code(400);
+      return { error: 'fileName must be a string' };
+    }
+    const fileName = sanitizeName(rawFileName);
+    if (!fileName) {
+      reply.code(400);
+      return { error: 'invalid fileName' };
+    }
+    const rawPath = body.filePath ?? body.file_path ?? `data/output/${fileName}`;
+    if (typeof rawPath !== 'string') {
+      reply.code(400);
+      return { error: 'invalid path' };
+    }
+    const filePath = safeOutputPath(rawPath);
+    if (!filePath) {
+      reply.code(400);
+      return { error: 'invalid path' };
+    }
+    let st: Awaited<ReturnType<typeof stat>>;
     try {
-      const tid = rec?.task_id ? sanitizeName(rec.task_id) : '';
-      if (tid && countArtifactsByTask(storage.db, tid) === 0) {
-        const { unlink } = await import('node:fs/promises');
-        try { await unlink(`data/tasks/${tid}.rvpacker.json`); } catch (e) { logSwallowed('ops-routes.ts', e); }
-        try { await unlink(`data/tasks/${tid}.json`); } catch (e) { logSwallowed('ops-routes.ts', e); }
+      st = await stat(filePath);
+      if (!st.isFile()) {
+        reply.code(400);
+        return { error: 'artifact file not found' };
       }
-    } catch (e) { logSwallowed('ops-routes.ts', e); }
-    return { ok: true };
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        reply.code(400);
+        return { error: 'artifact file not found' };
+      }
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to read artifact file' };
+    }
+    let taskId: string | null = null;
+    const rawTaskId = body.taskId ?? body.task_id;
+    if (rawTaskId !== undefined && rawTaskId !== null) {
+      if (typeof rawTaskId !== 'string') {
+        reply.code(400);
+        return { error: 'taskId must be a string' };
+      }
+      taskId = sanitizeName(rawTaskId) || null;
+    }
+    const rawTaskName = body.taskName ?? body.task_name;
+    if (rawTaskName !== undefined && rawTaskName !== null && typeof rawTaskName !== 'string') {
+      reply.code(400);
+      return { error: 'taskName must be a string' };
+    }
+    const taskName = typeof rawTaskName === 'string' ? rawTaskName.trim().slice(0, 200) : null;
+    const rawTargetLang = body.targetLang ?? body.target_lang ?? lang;
+    if (typeof rawTargetLang !== 'string' || !sanitizeName(rawTargetLang)) {
+      reply.code(400);
+      return { error: 'invalid targetLang' };
+    }
+    const targetLang = sanitizeName(rawTargetLang);
+    const kind = body.kind ?? 'final';
+    if (kind !== 'final') {
+      reply.code(400);
+      return { error: 'kind must be final' };
+    }
+    const now = Date.now();
+    const retentionDays = normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT));
+    const expiresAt = now + retentionDays * 86400000;
+    const id = `artifact-${now}-${randomUUID().slice(0, 8)}`;
+    try {
+      upsertArtifact(storage.db, {
+        id, taskId: taskId as string, taskName: taskName as string, fileName, filePath, kind,
+        targetLang, sizeBytes: st.size, sourceFileName, createdAt: now, expiresAt, deletedAt: null,
+      });
+    } catch (e) {
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to save artifact' };
+    }
+    return { ok: true, id, fileName, sizeBytes: st.size, expiresAt };
   });
 
-  // 保留期设置
-  app.get('/settings/artifacts', async () => ({ retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) }));
-  app.post('/settings/artifacts', { schema: { body: { type: 'object', properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
+  app.delete('/artifacts/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
+    const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
+    if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
+    let rec: ArtifactRow | undefined;
+    try { rec = getArtifactById(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
+    const recordId = String(rec.id ?? dec);
+    const fileName = sanitizeName(rec.file_name ?? dec);
+    const fp = safeOutputPath(rec.file_path ?? fileName);
+    if (fp) {
+      let shared = false;
+      try {
+        shared = listArtifactFileRefs(storage.db, recordId).some((ref) => safeOutputPath(ref.file_path ?? ref.file_name) === fp);
+      } catch (e) { logSwallowed('ops-routes.ts', e); }
+      if (!shared) {
+        try {
+          await unlink(fp);
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException | null)?.code;
+          if (code !== 'ENOENT') {
+            logSwallowed('ops-routes.ts', e);
+            reply.code(500);
+            return { error: 'failed to delete artifact file' };
+          }
+        }
+      }
+    }
+    let deleted = false;
+    try {
+      deleteArtifactById(storage.db, recordId);
+      deleted = true;
+    } catch (e) { logSwallowed('ops-routes.ts', e); }
+    if (!deleted) {
+      reply.code(500);
+      return { error: 'failed to delete artifact record' };
+    }
+    return { ok: true, id: recordId };
+  });
+
+  // 保留期设置：只接受 1..3650 的整数，与清理/列表/详情/下载使用同一规范值。
+  app.get('/settings/artifacts', async () => ({
+    retentionDays: normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT)),
+  }));
+  app.post('/settings/artifacts', { schema: { body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
     const body = (req.body ?? null) as { retentionDays?: unknown; retention_days?: unknown } | null;
-    const n = Number(body?.retentionDays ?? body?.retention_days);
-    if (Number.isFinite(n) && n > 0) setSetting('artifactRetentionDays', String(Math.floor(n)));
-    return { retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) };
+    const n = body?.retentionDays;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > ARTIFACT_RETENTION_MAX) {
+      reply.code(400);
+      return { error: `retentionDays must be an integer between 1 and ${ARTIFACT_RETENTION_MAX}` };
+    }
+    try {
+      setSetting('artifactRetentionDays', String(n));
+    } catch (e) {
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to save artifact retention' };
+    }
+    return {
+      ok: true,
+      retentionDays: normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT)),
+    };
   });
   app.get('/settings/entry-concurrency', async () => ({ value: getEntryConcurrency() }));
   app.post('/settings/entry-concurrency', async (req, reply) => {

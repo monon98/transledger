@@ -63,7 +63,11 @@ function renderRoute() {
   }
   if (r !== 'audit') { try { auditPage.stopAuditRealtime(); } catch (_) {} }
   if (r === 'retranslate') loadRetranslate();
-  if (r === 'artifacts') loadArtifacts();
+  if (r === 'artifacts') {
+    if (ctxReady) artifactsPage.enterArtifacts(ctx);
+  } else if (ctxReady) {
+    artifactsPage.leaveArtifacts();
+  }
 }
 let lastRoute: string | null = null;
 let ctxReady = false;
@@ -110,9 +114,10 @@ async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
   try {
-    // 翻译节点页仅激活时刷新，后台轮询不反复请求节点配置与全局并发接口。
+    // 翻译节点页与产物管理页仅在激活时刷新，后台轮询不请求隐藏页面数据。
     const nodesRefresh = currentRoute() === 'nodes' ? loadNodes() : Promise.resolve();
-    await Promise.all([nodesRefresh, loadTasks(), loadGlossary(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
+    const artifactsRefresh = currentRoute() === 'artifacts' ? artifactsPage.loadArtifacts(ctx, { background: true }) : Promise.resolve();
+    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadGlossary(), loadProxy(), loadReview(), loadRetranslate()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -151,10 +156,12 @@ proxyPage.initProxyHandlers(ctx);
 nodesPage.initNodesHandlers(ctx);
 logsPage.initLogsHandlers(ctx);
 auditPage.initAuditHandlers(ctx);
+artifactsPage.initArtifactsHandlers(ctx);
 ctxReady = true;
 if (currentRoute() === 'audit') loadAudit();
 else if (currentRoute() === 'logs') logsPage.enterLogs(ctx);
 else if (currentRoute() === 'nodes') loadNodes();
+else if (currentRoute() === 'artifacts') artifactsPage.enterArtifacts(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
@@ -584,14 +591,6 @@ const _importDismiss = document.getElementById('importDismissBtn')!;
 if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); if (state.importJob) { state.importJob.dismissed = true; if (state.importJob.done || state.importJob.failed) state.importJob = null; } });
 document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
 
-const _artSave = document.getElementById('artifactRetentionSaveBtn')!;
-if (_artSave) _artSave.addEventListener('click', async () => {
-  const n = Number(document.getElementById('artifactRetentionDays')!.value);
-  if (!Number.isFinite(n) || n < 1) { showToast('产物保留期必须是数字（天）', 'error'); return; }
-  await api('/settings/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retentionDays: n }) }).catch(() => {});
-  showToast('产物保留期已保存', 'ok');
-  loadArtifacts();
-});
 // WebSocket 实时推送：接收 progress 消息并刷新视图
 (async () => {
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';

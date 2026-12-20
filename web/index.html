@@ -248,25 +248,78 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
     </section>
   </div>
   <div id="view-artifacts" class="view">
-    <section>
+    <section class="artifacts-page">
       <h2>产物管理</h2>
       <details class="help">
         <summary>产物操作说明</summary>
         <ul>
-          <li><b>下载</b>：点击产物行的「下载」获取文件（文件名使用产物名）。</li>
-          <li><b>删除</b>：删除产物文件与记录。</li>
-          <li><b>保留期</b>：默认 7 天，可配置；到期自动清理。</li>
-          <li><b>任务删除</b>：删除任务时会自动生成一份产物在本页保留，可下载或删除。</li>
+          <li><b>列表范围</b>：这里只显示仍在保留期内且尚未删除的产物；可按文件名、产物 ID、任务名或任务 ID 搜索，并按类型筛选。</li>
+          <li><b>下载与状态</b>：点击行内「下载」获取文件；可用产物显示「可下载」，文件缺失或已过期时会给出状态并禁用下载。</li>
+          <li><b>删除</b>：删除记录后无法恢复；若同一文件仍被其他产物引用，只移除当前记录并保留共享文件。任务模板在其他位置删除时，只会清理任务归档与工作目录，不会顺带删除这里的最终产物。</li>
+          <li><b>保留期</b>：默认 7 天，可设为 1–3650 天的整数；过期按当前保留期实时计算，后台清理不活跃记录。已过期的产物后端不再返回，缩短保留期会立即影响列表。</li>
+          <li><b>任务删除与刷新</b>：任务删除时生成的最终产物会保留在本页。搜索、筛选、分页或页面切回后会重新加载；后台轮询不会覆盖正在编辑的保留期输入。</li>
         </ul>
       </details>
-      <div class="row toolbar">
-        <div class="toolbar-group">
-          <span class="toolbar-title">保留策略</span>
-          <label>产物保留期（天） <input type="text" inputmode="numeric" id="artifactRetentionDays" min="1" value="7" class="w60"/></label>
-          <button id="artifactRetentionSaveBtn">保存保留期</button>
+      <div class="artifacts-retention" aria-label="产物保留策略">
+        <div class="artifacts-retention-main">
+          <label for="artifactRetentionDays"><span class="toolbar-title">保留策略</span> 产物保留期（天）</label>
+          <input type="text" inputmode="numeric" id="artifactRetentionDays" min="1" max="3650" maxlength="4" value="7" class="w60 artifacts-retention-input" aria-describedby="artifactRetentionFeedback"/>
+          <button type="button" id="artifactRetentionSaveBtn" class="btn-primary">保存保留期</button>
         </div>
+        <div class="artifacts-retention-hint">允许 1–3650 的整数天数；保存后立即按新保留期重新筛选产物。</div>
+        <div id="artifactRetentionFeedback" class="artifacts-retention-feedback" role="status" aria-live="polite"></div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>ID</th><th>任务</th><th>文件名</th><th>大小</th><th>创建时间</th><th>过期时间</th><th>操作</th></tr></thead><tbody id="artifactsBody"></tbody></table></div>
+      <div class="artifacts-toolbar" role="search" aria-label="筛选产物">
+        <label class="artifacts-search-label" for="artifactSearchInput">搜索
+          <input type="search" id="artifactSearchInput" placeholder="文件名、产物 ID、任务名或任务 ID" maxlength="200" autocomplete="off" spellcheck="false"/>
+        </label>
+        <label for="artifactFormatSelect">类型
+          <select id="artifactFormatSelect">
+            <option value="all">全部类型</option>
+            <option value="json">JSON</option>
+            <option value="txt">TXT</option>
+            <option value="zip">ZIP</option>
+            <option value="other">其他</option>
+          </select>
+        </label>
+        <button type="button" id="artifactResetFiltersBtn" class="btn-light" hidden>清空筛选</button>
+        <span class="artifacts-toolbar-spacer"></span>
+        <label for="artifactPageSizeSelect">每页
+          <select id="artifactPageSizeSelect">
+            <option value="10">10 条</option>
+            <option value="20">20 条</option>
+            <option value="50">50 条</option>
+            <option value="100">100 条</option>
+          </select>
+        </label>
+        <button type="button" id="artifactRefreshBtn" class="btn-light" title="重新读取产物与保留期">刷新</button>
+      </div>
+      <div id="artifactsError" class="logs-error artifacts-error" role="alert" hidden>
+        <span id="artifactsErrorText"></span>
+        <button type="button" id="artifactsRetryBtn" class="btn-light">重试</button>
+      </div>
+      <div class="artifacts-list-head">
+        <span id="artifactsSummary" class="artifacts-summary" role="status" aria-live="polite">正在读取产物…</span>
+        <span id="artifactsBusy" class="artifacts-busy" role="status" hidden>正在加载产物…</span>
+      </div>
+      <div class="table-wrap artifacts-table-wrap">
+        <table class="artifacts-table">
+          <thead>
+            <tr>
+              <th scope="col">产物</th>
+              <th scope="col">任务来源</th>
+              <th scope="col">类型</th>
+              <th scope="col">大小</th>
+              <th scope="col">创建时间</th>
+              <th scope="col">到期时间</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody id="artifactsBody">
+            <tr><td colspan="7" class="artifacts-empty">正在读取产物…</td></tr>
+          </tbody>
+        </table>
+      </div>
       <div id="artifactsPager"></div>
     </section>
   </div>

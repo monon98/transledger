@@ -1,5 +1,6 @@
 import { ensureAuth, setToken } from './auth';
 import { formatApiError } from './api-error';
+import { parseContentDispositionFilename } from './download-format';
 
 // Re-export authToken live binding is not possible as mutable; expose getter via function.
 export { ensureAuth } from './auth';
@@ -30,10 +31,9 @@ export async function downloadWithAuth(url: string, filename: string) {
   if (!r.ok) throw await responseFailure(r);
   const blob = await r.blob();
   const cd = r.headers.get('content-disposition') || '';
-  const m = cd.match(/filename="?([^";]+)"?/);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = m ? m[1] : filename;
+  a.download = parseContentDispositionFilename(cd, filename);
   document.body.appendChild(a);
   a.click();
   a.remove();

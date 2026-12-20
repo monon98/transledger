@@ -64,13 +64,15 @@
 
 > 翻译失败类型不新增路由，通过 `ledger.error` 前缀（如 `node_error: timeout`）暴露。
 
-## 最终产物管理（v2）
-- `GET /artifacts?taskId=&limit=&offset=`：产物列表
-- `GET /artifacts/:id`：产物详情
-- `GET /artifacts/:id/download`：下载文件（Content-Disposition 使用 `file_name`）
-- `DELETE /artifacts/:id`：删除文件与记录
-- `POST /artifacts`：创建产物记录（内部/任务完成时调用），body `{ taskId, taskName, fileName?, sourceFileName, targetLang, filePath, sizeBytes }`；`fileName` 未提供时默认 `{sourceFileName}.{lang}`（默认 `zh`）
-- `GET /settings/artifacts` / `POST /settings/artifacts`：`{ retentionDays }`（默认 7）
+## 最终产物管理
+- `GET /artifacts`：分页查询仍在保留期内的产物。query 支持 `limit`（别名 `pageSize`/`page_size`，默认 20、范围 1–100）、`offset`（非负安全整数）、`page`（从 1 开始，范围 1–100000000，未传 `offset` 时据此计算偏移；同时传入时响应按实际 offset 返回）、`taskId`（别名 `task_id`）、`lang`（目标语言精确匹配，不区分大小写）、`format`（别名 `ext`，`all`/`json`/`txt`/`zip`/`other`；`other` 排除 json/txt/zip，空或 `all` 不过滤）与 `q`（去除首尾空白后取前 200 字符，对 id、任务 ID、任务名、产物文件名、源文件名做不区分大小写的字面包含匹配）。标量参数必须为单个字符串，非法值返回 400 `{error}`。按 `createdAt + 当前 retentionDays 天` 实时判断过期并在分页前过滤；`sizeBytes` 取记录值，`available` 取磁盘文件存在性；`expiresAt` 为按当前保留期计算的到期时间。响应 `{ items, total, limit, offset, page, pageSize, hasMore, retentionDays }`；`items` 每项含 `id/taskId/taskName/fileName/sourceFileName/kind/sizeBytes/targetLang/createdAt/expiresAt/downloadUrl/available`。`hasMore` 表示当前偏移后仍有匹配记录，`page` 为按实际 offset/limit 计算的下标页。
+- `GET /artifacts/:id`：产物详情，`:id` 支持产物 ID 或兼容按文件名查找（URL 编码）；响应在列表项字段基础上以磁盘实际大小覆盖 `sizeBytes`，文件存在时 `available: true`。空/无效 id 或路径返回 400，记录不存在、已删除、文件不是普通文件或不存在返回 404，超过当前保留期返回 410，读取异常返回 500，均为 `{error}`。
+- `GET /artifacts/:id/download`：下载文件；查找与过期规则同上，但已过期、已删除或磁盘缺失统一返回 404。成功响应按扩展名设置 `Content-Type`（json/txt/zip，其他为 `application/octet-stream`；json/txt 带 UTF-8 charset）、`Content-Length`、`Cache-Control: private, no-store`，并发送 `Content-Disposition: attachment; filename="ASCII 回退"; filename*=UTF-8''编码文件名`。读取异常返回 500；路径非法返回 400。
+- `DELETE /artifacts/:id`：按产物 ID 删除；记录不存在/已删除返回 404，未找到或删除失败返回 500。仅当没有其他未删除产物引用同一个规范化输出路径时删除磁盘文件（被引用时保留共享文件，文件本就缺失也继续清理记录）；`unlink` 的 ENOENT 视为已清理，其他文件错误返回 500 且保留记录。成功返回 `{ ok: true, id }`。
+- `POST /artifacts`：创建产物记录（内部/任务完成时调用）。body 支持 `sourceFileName`（别名 `source_file_name`；也兼容 `fileName`），`fileName`（别名 `filename`/`file_name`；默认 `{sourceFileName}.{lang}`），`lang`/`suffix`（默认 `zh`），`taskId`/`task_id`、`taskName`/`task_name`、`targetLang`/`target_lang`（默认同 `lang`）、`filePath`/`file_path`（默认 `data/output/{fileName}`，须解析到允许的输出目录内）、`kind`（仅允许 `final`）；`id` 由服务端生成，客户端传入返回 400。`sizeBytes` 以磁盘文件实际字节数为准，文件必须已存在且为普通文件。成功写入新的 `expiresAt = now + 当前 retentionDays 天`，返回 `{ ok: true, id, fileName, sizeBytes, expiresAt }`；缺源文件名、空/非法路径、非 final、文件不存在等返回 400，落库异常返回 500。Fastify 默认 AJV 可能把可转换的数值/布尔标量强转成 schema 声明的 string/number，数组等结构非法值在路由前返回通用 400 `Bad Request`，转换后仍按上述规则校验。
+- `GET /settings/artifacts`：`{ retentionDays }`，默认 7 天，读取时规范到 1–3650 的整数范围。
+- `POST /settings/artifacts`：body `{ retentionDays }`，schema 仅允许该字段且为数字；路由要求整数且在 1–3650 内，非法返回 400 `{ error: 'retentionDays must be an integer between 1 and 3650' }`，持久化异常返回 500 `{ error: 'failed to save artifact retention' }`，成功返回 `{ ok: true, retentionDays }`。按 Fastify 默认 AJV 配置，可转换的数字字符串会先被强转再校验；新保留期会立即影响列表、详情/下载及后台清理的到期计算。
+- 后台清理：清理任务按当前保留期处理到期产物；若同一文件仍被任一未删除记录引用则保留，成功删除或文件已缺失时才移除记录，非 ENOENT 的删除错误保留记录待重试。任务删除只清理 `data/tasks`、`data/work` 下任务归档/工作目录，不删除最终产物；产物大小、保留期和到期时间均不依赖任务记录是否仍存在。
 
 ## 运行日志
 - `GET /logs`：无 `limit`/`offset`/`date`/`q`/`level`/`tail` 任一参数时保持旧契约，返回最近最多 100 条原始日志行数组（不返回 `total`）。带任一上述参数时返回 `{ date: string|null, lines: string[], total: number, offset: number, limit: number }`。

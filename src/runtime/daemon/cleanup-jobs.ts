@@ -11,7 +11,7 @@ import { deleteCheckpointByTask } from '../../infrastructure/storage/repositorie
 import { deleteEntryVersionsByTask } from '../../infrastructure/storage/repositories/versions.js';
 import { deleteEntryBackupsByTask, deleteOrphanEntryBackups } from '../../infrastructure/storage/repositories/entry-backups.js';
 import { deleteGlossaryByTask, deleteOrphanGlossary } from '../../infrastructure/storage/repositories/glossary.js';
-import { listExpiredOrDeletedArtifacts, deleteArtifactById, countArtifactsByTask } from '../../infrastructure/storage/repositories/artifacts.js';
+import { listActiveArtifacts, listExpiredOrDeletedArtifacts, deleteArtifactById, normalizeArtifactRetentionDays } from '../../infrastructure/storage/repositories/artifacts.js';
 import { deleteAuditOlderThan } from '../../infrastructure/storage/repositories/audit.js';
 import { getSetting as repoGetSetting } from '../../infrastructure/storage/repositories/settings.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
@@ -28,13 +28,15 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
       try { deleteEntryVersionsByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       try { deleteEntryBackupsByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       try { deleteGlossaryByTask(storage.db, id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
-      // clean task files and exported output
+      // 任务清理只删除任务自身输入与工作目录；data/output 中已登记的最终产物归产物保留期管理，
+      // 不能在任务删除后提前删文件，否则产物页会出现有记录但下载 404 的条目。
       try {
-        for (const pp of [`data/tasks/${id}.json`, `data/output/${id}.json`]) {
+        for (const pp of [`data/tasks/${id}.json`, `data/tasks/${id}.rvpacker.json`]) {
           try { await unlink(pp); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
         }
-        const workDir = `data/work/${id}`;
-        try { await rm(workDir, { recursive: true, force: true }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+        for (const dir of [`data/work/${id}`, `data/tasks/${id}`]) {
+          try { await rm(dir, { recursive: true, force: true }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+        }
       } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       try { broadcast({ type: 'task-deleted', id }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
     }
@@ -63,18 +65,18 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
     }
   } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
-  // 孤儿文件清理：删除 data/tasks/ 和 data/output/ 中无对应 DB 记录的文件
+  // 孤儿任务文件清理：只清理 data/tasks 中无对应任务记录的文件。
+  // data/output 的导出文件可能与已删除任务的产物记录关联，统一交由产物保留期清理。
   try {
-    for (const dir of ['data/tasks', 'data/output']) {
-      let files: string[];
-      try { files = await readdir(dir); } catch { continue; }
-      for (const f of files) {
-        if (!f.endsWith('.json')) continue;
-        const id = f.replace(/\.json$/, '');
-        const exists = taskExists(storage.db, id);
-        if (!exists) {
-          try { await unlink(join(dir, f)); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
-        }
+    const dir = 'data/tasks';
+    let files: string[];
+    try { files = await readdir(dir); } catch { files = []; }
+    for (const f of files) {
+      if (!f.endsWith('.json')) continue;
+      const id = f.replace(/\.(?:rvpacker\.)?json$/, '');
+      const exists = taskExists(storage.db, id);
+      if (!exists) {
+        try { await unlink(join(dir, f)); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
       }
     }
   } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
@@ -92,25 +94,30 @@ export async function runCleanup(storage: Storage, broadcast: (msg: unknown) => 
       if (r === base || r.startsWith(base + sep)) return r;
       return null;
     };
-    const rows = listExpiredOrDeletedArtifacts(storage.db, now, (() => { const v = repoGetSetting(storage.db, 'artifactRetentionDays'); const n = v != null ? Number(v) : 7; return Number.isFinite(n) && n > 0 ? Math.floor(n) : 7; })());
+    const retentionDays = normalizeArtifactRetentionDays(repoGetSetting(storage.db, 'artifactRetentionDays'));
+    const rows = listExpiredOrDeletedArtifacts(storage.db, now, retentionDays);
+    const retainedPaths = new Set(
+      listActiveArtifacts(storage.db, now, retentionDays)
+        .map((rec) => safeArtifactPath(rec.file_path ?? rec.file_name))
+        .filter((item): item is string => !!item),
+    );
     for (const r of rows) {
       const fp = safeArtifactPath(r.file_path ?? r.file_name);
-      if (fp) { try { await unlink(fp); } catch (e) { logSwallowed('cleanup-jobs.ts', e); } }
-      try { deleteArtifactById(storage.db, r.id); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
-      // 原始产物（导入模板）保留至最终产物一并删除：该任务无剩余产物记录时删除原始模板文件
-      try {
-        const tid = r.task_id ? String(r.task_id).replace(/[\\/]/g, '') : '';
-        if (tid && countArtifactsByTask(storage.db, tid) === 0) {
-          const tasksBase = resolve(process.cwd(), 'data/tasks');
-          for (const fn of [`${tid}.rvpacker.json`, `${tid}.json`]) {
-            const ofp = resolve(tasksBase, fn);
-            if (ofp.startsWith(tasksBase + sep)) { try { await unlink(ofp); } catch (e) { logSwallowed('cleanup-jobs.ts', e); } }
+      if (fp && !retainedPaths.has(fp)) {
+        try {
+          await unlink(fp);
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException | null)?.code;
+          if (code !== 'ENOENT') {
+            // 文件暂时无法删除（占用/权限等）时保留记录，下一轮清理再重试，避免记录丢失后文件失控。
+            logSwallowed('cleanup-jobs.ts', e);
+            continue;
           }
-          // zip 任务：清单与每文件模板/骨架目录一并删除
-          const manifestDir = resolve(tasksBase, tid);
-          if (manifestDir.startsWith(tasksBase + sep)) { try { await rm(manifestDir, { recursive: true, force: true }); } catch (e) { logSwallowed('cleanup-jobs.ts', e); } }
         }
-      } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
+      }
+      const artifactId = r.id == null ? '' : String(r.id);
+      if (!artifactId) continue;
+      try { deleteArtifactById(storage.db, artifactId); } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
     }
   } catch (e) { logSwallowed('cleanup-jobs.ts', e); }
 
