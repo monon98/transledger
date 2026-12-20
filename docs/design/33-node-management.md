@@ -153,7 +153,7 @@ flowchart TD
 
 ## 5. 详细：全局并发数语义
 
-- **设置**：全局单一配置 `entryConcurrency`（存 `app_settings`），默认 **5**，取值钳制 1–200（读：非法/缺失回落 5；写：`POST /settings/entry-concurrency` 四舍五入后钳制）。端点：`GET /settings/entry-concurrency`、`POST /settings/entry-concurrency {value}`（`ops-routes.ts`）。
+- **设置**：全局单一配置 `entryConcurrency`（存 `app_settings`），默认 **5**，有效范围 1–200。端点：`GET /settings/entry-concurrency`、`POST /settings/entry-concurrency {value}`（`ops-routes.ts`）。写接口严格校验 JSON body：只允许 `{value: number}`，`value` 必须为 1–200 的整数；字符串、布尔、小数、空值、越界值、额外字段和非对象均返回 400 `{error}`，不取整、不钳制、不落库。读接口对历史遗留值保持兼容：向下取整，大于 200 按 200，非数值或小于 1 回落默认 5。保存成功返回 `{ok:true,value}`，持久化异常返回 500 `{error:'failed to save entry concurrency'}`。
 - **语义**：任务启动时读一次全局值，worker 数 = 有效并发数；**全局值始终生效**，不是翻译节点级也非任务级——无代理时有效值即全局值，有代理时取 `min(全局, 可用备选数)`（见下）。改配置在当前运行不即时生效，下一轮 `runTask` 重新读取。
 - **代理备选封顶**：代理池启用且 `activeCount() < 全局值` 时，有效并发封顶为备选数，并打警告日志、广播 `concurrency-capped` 事件（带 `totalSlots`/`activeProxies`）供页面提示；公式 `effectiveConcurrency = max(1, min(全局, 启用代理 ? 备选数 : 全局))`。
 - **诚实边界**：翻译节点级 `max_concurrent` 列不参与封顶（§1.1）；在飞批次统计的 `cap` 即有效值、`totalSlots` 即全局值，页面展示的「条数」是批次 worker 数不是词条数。
@@ -164,16 +164,19 @@ flowchart TD
 
 | 展示列 | 来源 | 可编辑 |
 | --- | --- | --- |
-| id、type | `GET /nodes` 行直显 | 否 |
+| 翻译节点 | `GET /nodes` 的 `id`，长 ID 可换行 | 否 |
+| 类型 | 中文徽标（免费/付费/本地/未识别）+ 原始 `type` 等宽标识 | 否 |
+| 状态 | 已启用/已禁用徽标；有失败记录时附 `失败 N 次` 与中文失败类型，冷却未到期时附剩余分钟提示 | 否 |
 | 启用 | 复选框（勾选态 = enabled） | 是 |
-| 优先级 | 数字文本框 | 是（非数字时 toast 报错并重载列表） |
-| 最大字符（`max_chars`） | 直显 | **否**（页面只读展示，改值须直接改库行） |
-| 批量（batch） | ✓/✗ 直显 | **否** |
-| NSFW（adult） | ✓/✗ 直显 | **否** |
+| 优先级 | 数字文本框 | 是（安全整数；非法时标红提示并保留草稿，不发请求） |
+| 最大字符（`max_chars`） | 直显，空值显示 — | **否**（页面只读展示，改值须直接改库行） |
+| 能力 | 批量、NSFW 各自显示「支持/不支持」 | **否** |
 
-- **排序**：服务端 `GET /nodes` 恒按 `priority DESC, id ASC`；前端载入后再按 `priority` 降序排一次（不带 id 次键，靠服务端序兜底）。禁用翻译节点照常列出（复选框未勾），页面不做置灰处理。保存优先级后下次载入即按新序；编辑焦点停留在表格内时页面跳过重建 DOM 以防冲掉输入。
-- **写端点**：页面变更统一 `POST /nodes/:id {enabled?, priority?}`（`updateNodeFields` 只认这两个字段）。旧端点 `POST /nodes/:id/enabled` 仍在（只写 enabled，body 里的 priority 被忽略），页面不使用它。无新增/删除翻译节点、无改 `max_chars`/`batch`/`adult` 的端点——这三项的当前编辑途径是直接改 `nodes` 表行。
-- **计数**：页脚仅显示「共 N 个翻译节点」总数，不按启用/禁用拆分（本任务不展开此计数口径）。
+- **筛选与排序**：默认仅显示「已启用且类型为 `free`」的翻译节点；勾选「显示隐藏的翻译节点」后展示全部（含禁用、付费、本地及未识别类型），禁用行以浅底色区分。服务端 `GET /nodes` 与前端均按 `priority DESC, id ASC` 排序；保存成功后使用响应里的最新节点回写本地列表并按新优先级重排。页脚显示「显示 X / 共 Y · 已启用 A · 已禁用 B · 已隐藏 H」。
+- **刷新与编辑保护**：载入或保存中显示状态，失败时展示后端错误并提供「重试」按钮，不静默吞错。后台刷新与保存重排后尽量恢复行内编辑焦点；优先级输入框仍有未保存草稿时，刷新不会用服务端旧值覆盖草稿。单行单字段保存期间禁用该控件，避免重复提交；网络或服务端失败时回滚到最近一次已保存值并提示。成功提示说明后续调度使用新配置。
+- **全局并发编辑**：输入框支持 1–200 的十进制整数（去首尾空白，允许前导零并规范化为数值）；前端在发送前校验并提示，保存中禁用按钮，成功后回填服务端返回值，失败时保留用户草稿和 `aria-invalid` 状态供修改重试。后台刷新不覆盖未保存的并发草稿；保存仍只在下次开始翻译时生效。
+- **写端点**：页面与旧兼容入口共用严格校验：body 必须是 JSON 对象，只允许 `enabled: boolean`、`priority: safe integer` 且至少包含其一；不转型、不忽略未知字段。校验失败返回 400 `{error}`；空 ID 或节点不存在返回 404 `{error:'node not found'}`；持久化异常返回 500 `{error:'failed to update node'}`；成功返回 `{ok:true,node}`。`POST /nodes/:id` 与旧端点 `POST /nodes/:id/enabled` 行为一致，旧端点也不再忽略同请求携带的 `priority`；同值保存同样返回成功。无新增/删除翻译节点、无改 `max_chars`/`batch`/`adult` 的端点——这三项的当前编辑途径是直接改 `nodes` 表行。
+- **测试**：严格校验与两端点行为由 `tests/unit/nodes/node-update.test.ts`、`tests/integration/http/node-management-validation.test.ts` 覆盖；前端展示与草稿校验由 `tests/unit/web/node-format.test.ts` 覆盖。
 
 ## 7. 详细：调度补充——开关、内容路由、耗时与全局预算（2026-12-15）
 
@@ -188,7 +191,7 @@ flowchart TD
 | --- | --- |
 | 旧翻译节点/调度文档（已删除） | 翻译节点模型、调度排序、冷却、批量与管理 UI 以本文 §1–§6 取代；旧文 §4.5 三开关与 §4.3 十步验收中无代码对应的设想（§2、§4 已逐项核对舍弃）不再沿用；旧 §4.7 的失败分类指针仍以 23 §7 与 `failure-classifier.ts` 为准，其中「翻译节点失败换代理重试」已由「先选代理后选翻译节点、失败只换翻译节点」取代 |
 | [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) §3.5、`§8`、`§11`（翻译节点段） | 翻译节点表字段、重译避翻译节点、调度签名的翻译节点侧演进史以本文 §1.1/§3 取代；23 §7 失败分类与分类器代码仍为该主题权威，本文只指针 |
-| [24-ui-proxy-artifacts-v2.md](24-ui-proxy-artifacts-v2.md) F1 与 §5.1/§6.1 翻译节点段 | 翻译节点按优先级排序与可编辑 priority 以本文 §6 为准（页面现实为只读三列，见 §6 表）；24 其余主题（产物、日志、代理池 UI 等）不受影响 |
+| [24-ui-proxy-artifacts-v2.md](24-ui-proxy-artifacts-v2.md) F1 与 §5.1/§6.1 翻译节点段 | 翻译节点按优先级排序、可编辑字段与只读能力列以本文 §6 为准；24 其余主题（产物、日志、代理池 UI 等）不受影响 |
 | [30-filtering-and-gates.md](30-filtering-and-gates.md) §1、§3 | 单行调用等文本保护谓词与结算状态机仍以 30 号为准，本文 §4 只指针衔接 |
 
 - 熔断汇总（2026-12-16）：原 node-service 的 CircuitState 与 Scheduler 的失败冷却重叠，汇总为 Scheduler 一份实现——recordFailure 连续失败 ≥3 次升级 5 分钟长冷却（OPEN），到期自然放行试探（HALF_OPEN），recordSuccess 清计数与冷却（CLOSED）；显式 cooldownMs 优先（如配额耗尽 12h）；circuitState()/failureCount() 为只读观测视图。node-service.ts 已删，nodes 表三列保留未用。单测 tests/unit/scheduler/circuit.test.ts。

@@ -12,6 +12,7 @@ import { listActiveArtifacts, getArtifactByIdOrFileName, upsertArtifact, markArt
 import { setSetting as repoSetSetting, getSetting as repoGetSetting } from '../../../infrastructure/storage/repositories/settings.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel, LOG_LEVELS } from '../../../infrastructure/logging/logger.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
+import { parseEntryConcurrencyInput } from '../../../domain/nodes/node-update.js';
 
 type ArtifactRow = {
   id?: unknown; task_id?: unknown; task_name?: unknown; file_name?: unknown; file_path?: unknown;
@@ -240,9 +241,20 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     return { retentionDays: getRetentionDays(storage, 'artifactRetentionDays', 7) };
   });
   app.get('/settings/entry-concurrency', async () => ({ value: getEntryConcurrency() }));
-  app.post('/settings/entry-concurrency', { schema: { body: { type: 'object', required: ['value'], properties: { value: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
-    const v = Math.max(1, Math.min(200, Math.floor(Number((req.body as { value?: unknown } | null)?.value)) || 5));
-    try { repoSetSetting(storage.db, 'entryConcurrency', String(v)); } catch (e) { logSwallowed('ops-routes.ts', e); }
+  app.post('/settings/entry-concurrency', async (req, reply) => {
+    const parsed = parseEntryConcurrencyInput(req.body);
+    if (!parsed.ok) {
+      reply.code(400);
+      return { error: parsed.error };
+    }
+    const v = parsed.value;
+    try {
+      repoSetSetting(storage.db, 'entryConcurrency', String(v));
+    } catch (e) {
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to save entry concurrency' };
+    }
     try { logger.info({ scope: 'settings', entryConcurrency: v }, 'entry-concurrency updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
     return { ok: true, value: v };
   });

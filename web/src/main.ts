@@ -110,7 +110,9 @@ async function loadAll() {
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
   try {
-    await Promise.all([loadNodes(), loadTasks(), loadGlossary(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
+    // 翻译节点页仅激活时刷新，后台轮询不反复请求节点配置与全局并发接口。
+    const nodesRefresh = currentRoute() === 'nodes' ? loadNodes() : Promise.resolve();
+    await Promise.all([nodesRefresh, loadTasks(), loadGlossary(), loadProxy(), loadReview(), loadRetranslate(), loadArtifacts()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -146,11 +148,13 @@ ctx = {
 
 glossaryPage.initGlossaryHandlers(ctx);
 proxyPage.initProxyHandlers(ctx);
+nodesPage.initNodesHandlers(ctx);
 logsPage.initLogsHandlers(ctx);
 auditPage.initAuditHandlers(ctx);
 ctxReady = true;
 if (currentRoute() === 'audit') loadAudit();
 else if (currentRoute() === 'logs') logsPage.enterLogs(ctx);
+else if (currentRoute() === 'nodes') loadNodes();
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
@@ -580,12 +584,6 @@ const _importDismiss = document.getElementById('importDismissBtn')!;
 if (_importDismiss) _importDismiss.addEventListener('click', () => { showImportPanel(false); if (state.importJob) { state.importJob.dismissed = true; if (state.importJob.done || state.importJob.failed) state.importJob = null; } });
 document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
 
-document.getElementById('entryConcurrencySaveBtn')?.addEventListener('click', async () => {
-  const v = Number(document.getElementById('entryConcurrency')?.value);
-  if (!Number.isFinite(v) || v < 1) { showToast('全局并发数必须是数字', 'error'); return; }
-  const r = await api('/settings/entry-concurrency', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }) }).catch(() => null);
-  if (r && r.ok) showToast('全局并发数已保存：' + r.value + '（下次开始翻译时生效）', 'ok'); else showToast('保存失败', 'error');
-});
 const _artSave = document.getElementById('artifactRetentionSaveBtn')!;
 if (_artSave) _artSave.addEventListener('click', async () => {
   const n = Number(document.getElementById('artifactRetentionDays')!.value);

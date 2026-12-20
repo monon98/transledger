@@ -26,9 +26,9 @@
 - `GET /tasks/:id/retranslate-entries`：仅返回 `entry_versions` 计数 >= 2 的 idx（字段含 `versionCount`、`backupTarget`）；支持 `?includePendingDelete=false`（默认 false）
 
 ## 翻译节点
-- `GET /nodes`：翻译节点列表（按 `priority DESC, id ASC` 排序）
-- `POST /nodes/:id/enabled` {enabled}：启停
-- `POST /nodes/:id`：更新翻译节点配置（含 priority）
+- `GET /nodes`：翻译节点列表（按 `priority DESC, id ASC` 排序），每行含 `type`、`enabled`、`priority`、`max_chars`、`batch`、`adult`、`failure_count`、`last_failure_type`、`circuit`、`cooldown_until` 等字段。
+- `POST /nodes/:id`、`POST /nodes/:id/enabled`（旧兼容别名，行为相同）：JSON body 只允许 `enabled`（布尔）与/或 `priority`（安全整数），至少一个字段，不转型、不忽略未知字段。成功返回 `{ok:true,node}`（含同值保存）；非法体返回 400 `{error}`；节点不存在/空 ID 返回 404 `{error:'node not found'}`；持久化异常返回 500 `{error:'failed to update node'}`。配置在后续调度读取时生效。
+- 全局并发：`GET /settings/entry-concurrency` → `{value}`（默认 5，读取时兼容历史值并按 1–200 取整/钳制）；`POST /settings/entry-concurrency {value}` 只接受 1–200 的 JSON 整数，非法值返回 400 `{error}` 且不落库，成功返回 `{ok:true,value}`，持久化异常返回 500 `{error}`；下次开始翻译时生效。
 
 > 无 `/nodes/:id/health-check`、`/nodes/:id/stats` 端点；健康/熔断由调度器冷却期维护。
 

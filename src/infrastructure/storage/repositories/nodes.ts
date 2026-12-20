@@ -2,7 +2,7 @@
  * 基础设施层：nodes 表仓库（显式列清单，替代 SELECT *）。
  */
 import type { DatabaseSync } from 'node:sqlite';
-import { cachedPrepare, cachedAll } from '../statement-cache.js';
+import { cachedPrepare, cachedGet, cachedAll } from '../statement-cache.js';
 
 export interface NodeRow {
   id: string;
@@ -25,6 +25,10 @@ export const NODE_COLUMNS = 'id, type, enabled, priority, max_chars, max_concurr
 
 export function listNodes(db: DatabaseSync): NodeRow[] {
   return cachedAll<NodeRow>(db, `SELECT ${NODE_COLUMNS} FROM nodes ORDER BY priority DESC, id ASC`);
+}
+
+export function getNode(db: DatabaseSync, id: string): NodeRow | undefined {
+  return cachedGet<NodeRow>(db, `SELECT ${NODE_COLUMNS} FROM nodes WHERE id=?`, id);
 }
 
 export function listEnabledNodeIds(db: DatabaseSync): string[] {
@@ -56,16 +60,18 @@ export function listNodePushRows(db: DatabaseSync): NodePushRow[] {
   return cachedAll<NodePushRow>(db, 'SELECT id, type, enabled FROM nodes');
 }
 
-export function setNodeEnabled(db: DatabaseSync, id: string, enabled: number): void {
-  cachedPrepare(db, 'UPDATE nodes SET enabled=? WHERE id=?').run(enabled, id);
+export function setNodeEnabled(db: DatabaseSync, id: string, enabled: number): number {
+  const result = cachedPrepare(db, 'UPDATE nodes SET enabled=? WHERE id=?').run(enabled, id);
+  return Number(result.changes);
 }
 
-export function updateNodeFields(db: DatabaseSync, id: string, fields: { enabled?: number; priority?: number }): void {
+export function updateNodeFields(db: DatabaseSync, id: string, fields: { enabled?: number; priority?: number }): number {
   const sets: string[] = [];
   const vals: (string | number)[] = [];
   if (fields.enabled !== undefined) { sets.push('enabled=?'); vals.push(fields.enabled); }
   if (fields.priority !== undefined) { sets.push('priority=?'); vals.push(fields.priority); }
-  if (!sets.length) return;
+  if (!sets.length) return 0;
   vals.push(id);
-  cachedPrepare(db, `UPDATE nodes SET ${sets.join(',')} WHERE id=?`).run(...vals);
+  const result = cachedPrepare(db, `UPDATE nodes SET ${sets.join(',')} WHERE id=?`).run(...vals);
+  return Number(result.changes);
 }

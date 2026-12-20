@@ -1,12 +1,33 @@
 import { ensureAuth, setToken } from './auth';
+import { formatApiError } from './api-error';
 
 // Re-export authToken live binding is not possible as mutable; expose getter via function.
 export { ensureAuth } from './auth';
 
+async function responseFailure(r: Response): Promise<Error> {
+  let payload: unknown;
+  try {
+    if (typeof r.text === 'function') {
+      const text = await r.text();
+      if (text) {
+        try { payload = JSON.parse(text); } catch { payload = text; }
+      }
+    } else if (typeof r.clone === 'function') {
+      const text = await r.clone().text();
+      if (text) {
+        try { payload = JSON.parse(text); } catch { payload = text; }
+      }
+    }
+  } catch {
+    // 无法读取响应体时仍保留状态码与状态文本。
+  }
+  return new Error(formatApiError(r.status, r.statusText || '', payload));
+}
+
 export async function downloadWithAuth(url: string, filename: string) {
   const token = await ensureAuth();
   const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
-  if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+  if (!r.ok) throw await responseFailure(r);
   const blob = await r.blob();
   const cd = r.headers.get('content-disposition') || '';
   const m = cd.match(/filename="?([^";]+)"?/);
@@ -42,7 +63,7 @@ export async function api(path: string, opts?: RequestInit & { timeoutMs?: numbe
       const token1 = await ensureAuth();
       if (token1) { headers.Authorization = 'Bearer ' + token1; r = await fetch(path, o); }
     }
-    if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+    if (!r.ok) throw await responseFailure(r);
     const ct = r.headers.get('content-type') || '';
     return ct.includes('json') ? r.json() : r.text();
   } catch (e) {

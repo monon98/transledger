@@ -115,20 +115,26 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
   <div id="view-nodes" class="view">
     <section>
       <h2>翻译节点</h2>
-      <div class="row toolbar">
+      <div class="row toolbar nodes-toolbar">
         <div class="toolbar-group">
           <span class="toolbar-title">全局并发</span>
           <label>并发数 <input type="text" inputmode="numeric" id="entryConcurrency" value="5" class="w60"/></label>
-          <button id="entryConcurrencySaveBtn">保存</button>
+          <button type="button" id="entryConcurrencySaveBtn">保存</button>
+          <span class="nodes-range">1–200 的整数</span>
         </div>
         <div class="toolbar-group">
           <span class="toolbar-title">列表显示</span>
-          <label><input type="checkbox" id="showHiddenNodes"/> 显示隐藏的翻译节点（含禁用/付费/本地）</label>
+          <label><input type="checkbox" id="showHiddenNodes"/> 显示隐藏的翻译节点（含已禁用、付费、本地与未识别类型）</label>
         </div>
       </div>
-      <p class="hint">全局并发数：所有任务同时执行的翻译批次数上限（全局共用，默认 5，无代理时同样生效）；启用代理时，实际并发还会受可用备选端点数限制，备选不足时以备选端点数为上限。单个翻译节点一次处理多少条由下表「批量」决定。</p>
-      <div class="table-wrap"><table><thead><tr><th>ID</th><th>类型</th><th>启用</th><th>优先级</th><th>最大字符</th><th>批量</th><th>NSFW</th></tr></thead><tbody id="nodesBody"></tbody></table></div>
-      <div id="nodesPager"></div>
+      <p class="hint">全局并发数：所有任务同时执行的翻译批次数上限（全局共用，默认 5，可设为 1–200 的整数；保存后下次开始翻译时生效）。启用代理时，实际并发还会受可用备选端点数限制。下方仅列出已启用的免费翻译节点，勾选「显示隐藏的翻译节点」可查看全部。</p>
+      <div class="nodes-status-row">
+        <div id="nodesStatus" class="nodes-status nodes-status-info" role="status" aria-live="polite">正在加载翻译节点配置…</div>
+        <button type="button" id="nodesRetryBtn" class="nodes-retry-btn">重试</button>
+      </div>
+      <p class="hint nodes-edit-hint">优先级必须为安全范围内的整数，数值越大越先调度；保存后立即按新值重排。最大字符、批量与 NSFW 能力只读展示。</p>
+      <div class="table-wrap nodes-table-wrap"><table class="nodes-table"><thead><tr><th>翻译节点</th><th>类型</th><th>状态</th><th>启用</th><th>优先级</th><th>最大字符</th><th>能力</th></tr></thead><tbody id="nodesBody"></tbody></table></div>
+      <div id="nodesPager" class="nodes-pager" aria-live="polite"></div>
     </section>
   </div>
   <div id="view-terms" class="view">
