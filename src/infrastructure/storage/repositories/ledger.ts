@@ -291,6 +291,12 @@ export function listLedgerSourcesByTask(db: DatabaseSync, taskId: string): { sou
   return cachedAll<{ source?: unknown }>(db, "SELECT source FROM ledger WHERE task_id=? AND source IS NOT NULL AND TRIM(source) <> ''", taskId);
 }
 
+/** 术语频次预览：返回指定任务（或全部任务）的非空原文，由调用方做大小写不敏感的 Unicode 字面量子串计数。 */
+export function listLedgerSourcesForFrequency(db: DatabaseSync, taskId: string): { source?: unknown }[] {
+  if (taskId) return listLedgerSourcesByTask(db, taskId);
+  return cachedAll<{ source?: unknown }>(db, "SELECT source FROM ledger WHERE source IS NOT NULL AND TRIM(source) <> ''");
+}
+
 export interface RetranslateAffectedRow { task_id: unknown; idx: unknown; source?: unknown; target?: unknown; origin?: unknown; state?: unknown; state_reason?: unknown }
 
 export function listLedgerForRetranslateAffected(db: DatabaseSync, taskId: string): RetranslateAffectedRow[] {

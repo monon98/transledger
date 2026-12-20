@@ -50,10 +50,14 @@ function renderRoute() {
   lastRoute = r;
   if (entered) {
     if (r === 'tasks') loadTasks();
-    else if (r === 'glossary') loadGlossary();
     else if (r === 'proxy') loadProxy();
     else if (r === 'audit') loadAudit();
     else if (r === 'nodes') loadNodes();
+  }
+  if (r === 'terms') {
+    if (ctxReady) glossaryPage.enterGlossary(ctx);
+  } else {
+    glossaryPage.leaveGlossary();
   }
   if (r === 'logs') {
     if (ctxReady) logsPage.enterLogs(ctx);
@@ -122,7 +126,8 @@ async function loadAll() {
     const artifactsRefresh = currentRoute() === 'artifacts' ? artifactsPage.loadArtifacts(ctx, { background: true }) : Promise.resolve();
     if (currentRoute() === 'retranslate') retranslatePage.scheduleRetranslateRefresh();
     if (currentRoute() === 'review') reviewPage.scheduleReviewRefresh();
-    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadGlossary(), loadProxy()]);
+    if (currentRoute() === 'terms') glossaryPage.scheduleGlossaryRefresh();
+    await Promise.all([nodesRefresh, artifactsRefresh, loadTasks(), loadProxy()]);
   } finally {
     state.loadAllRunning = false;
     if (state.loadAllQueued) { state.loadAllQueued = false; scheduleLoadAll(0); }
@@ -163,12 +168,16 @@ logsPage.initLogsHandlers(ctx);
 auditPage.initAuditHandlers(ctx);
 artifactsPage.initArtifactsHandlers(ctx);
 ctxReady = true;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && currentRoute() === 'terms') glossaryPage.scheduleGlossaryRefresh(0);
+});
 if (currentRoute() === 'audit') loadAudit();
 else if (currentRoute() === 'logs') logsPage.enterLogs(ctx);
 else if (currentRoute() === 'nodes') loadNodes();
 else if (currentRoute() === 'artifacts') artifactsPage.enterArtifacts(ctx);
 else if (currentRoute() === 'retranslate') retranslatePage.enterRetranslate(ctx);
 else if (currentRoute() === 'review') reviewPage.enterReview(ctx);
+else if (currentRoute() === 'terms') glossaryPage.enterGlossary(ctx);
 
 document.getElementById('createTaskBtn')!.addEventListener('click', async () => {
   const res = await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'default', entries: [
@@ -738,6 +747,7 @@ document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
           } else if (msg.type === 'glossary-retranslate-done') {
             const skipped = Number(msg.skippedManual) || 0;
             showToast('已将 ' + (msg.count ?? 0) + ' 条受影响词条设为需重译（术语：' + (msg.term || '') + '）' + (skipped > 0 ? `；跳过 ${skipped} 条人工词条` : ''), 'ok');
+            scheduleLoadAll();
           } else if (msg.type === 'task-term-done') {
             // t3 合同：task-term-done (含 terms=0; 纯中文源 candidates 为 0 系用户拍板不做CJK提取)
             if (state.importJob && !state.importJob.done && !state.importJob.failed && !state.importJob.dismissed && msg.id && String(msg.id) === String(state.importJob.taskId)) {

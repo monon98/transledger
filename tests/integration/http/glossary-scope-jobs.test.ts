@@ -305,4 +305,74 @@ describe('术语翻译作用域收口、超时重试与补译任务持久化', (
       h.cleanup();
     }
   });
+
+  it('候选选择凭一次性令牌直接应用首次候选，不再重新调用翻译节点', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertTerm(db, 'TokenTerm', 'fixed', '旧译', 'task-a');
+      let calls = 0;
+      const adapters = buildFakeAdapters((id) => {
+        calls++;
+        return { ok: true, text: `${id}的候选` };
+      });
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const single = handlers.get('POST /glossary/:term/translate-single')!;
+      const call = (body: Record<string, unknown>, term = 'TokenTerm') => single({ params: { term }, body }, fakeReply());
+
+      const sampled = await call({ taskId: 'task-a' });
+      expect(sampled).toMatchObject({ ok: true, needsSelection: true });
+      expect(typeof sampled.selectionToken).toBe('string');
+      expect(sampled.selectionExpiresAt).toBeGreaterThan(Date.now());
+      expect(sampled.candidates.length).toBeGreaterThan(1);
+      const picked = sampled.candidates[0] as { nodeId: string; translated: string };
+      const callsBeforeApply = calls;
+      const applied = await call({ nodeId: picked.nodeId, selectionToken: sampled.selectionToken, taskId: 'task-a' });
+      expect(applied).toMatchObject({ ok: true, translated: picked.translated, nodeId: picked.nodeId, fallback: false });
+      expect(calls).toBe(callsBeforeApply);
+      expect(targetOf(db, 'TokenTerm', 'task-a')).toBe(picked.translated);
+
+      const replayed = await call({ nodeId: picked.nodeId, selectionToken: sampled.selectionToken, taskId: 'task-a' });
+      expect(replayed).toMatchObject({ ok: false });
+      expect(String(replayed.error)).toContain('已失效');
+      expect(calls).toBe(callsBeforeApply);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('同范围批量任务运行中拒绝单条翻译并返回任务 ID', async () => {
+    const h = createFakeTaskImportHarness();
+    try {
+      const db = h.storage.db;
+      insertTerm(db, 'BusyStep', 'fixed', '', 'task-a');
+      insertTerm(db, 'SingleTerm', 'fixed', '旧译', 'task-a');
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const adapters = new Map<string, TranslationNode>();
+      adapters.set('gate-node', makeAdapter('gate-node', async () => {
+        await gate;
+        return { ok: true, text: '批量译' };
+      }));
+      const handlers = captureGlossaryApp(h.storage, adapters);
+      const start = await handlers.get('POST /glossary/translate-pending')!({ body: { taskId: 'task-a' } }, fakeReply());
+      expect(start.ok).toBe(true);
+      expect(start.jobId).toBeTruthy();
+
+      const blocked = await handlers.get('POST /glossary/:term/translate-single')!({ params: { term: 'SingleTerm' }, body: { nodeId: 'gate-node', taskId: 'task-a' } }, fakeReply());
+      expect(blocked).toMatchObject({ ok: false, busy: true, jobId: start.jobId });
+      expect(String(blocked.error)).toContain('批量翻译');
+      release();
+      let status = 'running';
+      for (let i = 0; i < 100 && status === 'running'; i++) {
+        const res = await handlers.get('GET /glossary/translate-jobs/:jobId')!({ params: { jobId: start.jobId } }, fakeReply());
+        status = String(res.job?.status ?? '');
+        if (status === 'running') await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(status).toBe('done');
+      expect(targetOf(db, 'SingleTerm', 'task-a')).toBe('旧译');
+    } finally {
+      h.cleanup();
+    }
+  });
 });
