@@ -130,6 +130,8 @@ export function structureChecks(source: string, target: string): QACheck[] {
  * @param source 源文本。
  * @param target 目标文本。
  * @param untranslatedMarkers 未翻译标记列表。
+ * @param index 可选预计算索引（buildSemanticCheckIndex(opts)）。传入时术语相关判据
+ *   （fixedTerms/coverageTerms/allowedResidueWords）以索引为准，opts 中对应字段被忽略。
  * @returns 检查项列表。
  */
 /**
@@ -145,6 +147,40 @@ export interface SemanticCheckOptions {
   allowedResidueWords?: Iterable<string>;
 }
 
+/**
+ * 语义门禁预计算索引（与语义检查选项绑定，术语变化后重建；同术语快照下每条译文复用）：
+ * - fixedTerms/fixedTermNames：原样保存的 fixed 术语表及其键顺序；
+ * - fixedContainers：同表内「更长且字面量包含本术语」的术语名（长术语命中源文时跳过子术语的依据）；
+ * - coverageSorted：coverage 术语按长度降序预排序（同长度保持原顺序，sort 稳定），供全部覆盖判定逐术语删除；
+ * - allowedBase：术语允许词的小写集合（专名保护每次检查另算）。
+ */
+export interface SemanticCheckIndex {
+  readonly fixedTerms: Record<string, string[]>;
+  readonly fixedTermNames: readonly string[];
+  readonly fixedContainers: ReadonlyMap<string, readonly string[]>;
+  readonly coverageSorted: readonly string[];
+  readonly allowedBase: ReadonlySet<string>;
+}
+
+/** 由语义检查选项构建索引：判据口径与 semanticChecks 旧路径一致，仅把与译文无关的结构提前计算一次。 */
+export function buildSemanticCheckIndex(opts: SemanticCheckOptions = {}): SemanticCheckIndex {
+  const fixedTerms = opts.fixedTerms ?? {};
+  const fixedTermNames = Object.keys(fixedTerms);
+  const fixedContainers = new Map<string, string[]>();
+  for (const term of fixedTermNames) {
+    fixedContainers.set(term, fixedTermNames.filter(other => other !== term && other.length > term.length && other.includes(term)));
+  }
+  // 与旧路径相同：未传 coverageTerms 时回落到 fixedTerms 的键
+  const coverageTerms = opts.coverageTerms ?? Object.keys(opts.fixedTerms ?? {});
+  const coverageSorted = [...coverageTerms].filter(Boolean).sort((a, b) => b.length - a.length);
+  const allowedBase = new Set<string>();
+  for (const w of opts.allowedResidueWords ?? []) {
+    const l = String(w).toLowerCase();
+    if (l) allowedBase.add(l);
+  }
+  return { fixedTerms, fixedTermNames, fixedContainers, coverageSorted, allowedBase };
+}
+
 /** 从术语表构建英文残留允许集：术语原文与译文的全部字母词元（小写）。 */
 export function allowedResidueWordsFromTerms(terms: ReadonlyArray<{ term: string; translation?: string }>): string[] {
   const out = new Set<string>();
@@ -156,44 +192,64 @@ export function allowedResidueWordsFromTerms(terms: ReadonlyArray<{ term: string
   return [...out];
 }
 
+/** 专名保护：源文中非句首的大写开头词元、以及全大写缩略词（如 HP/MP）视为专名/缩略，允许保留（小写词元）。 */
+function properNounResidueWords(source: string): string[] {
+  const out: string[] = [];
+  for (const m of source.matchAll(/[A-Za-z]{2,}/g)) {
+    const tok = m[0];
+    if (/^[A-Z]{2,}$/.test(tok)) { out.push(tok.toLowerCase()); continue; }
+    if (!/^[A-Z][a-z]/.test(tok)) continue;
+    const idx = m.index ?? 0;
+    const prev = source.slice(0, idx).trimEnd();
+    const sentenceInitial = prev === '' || /[.!?。！？]$/.test(prev);
+    if (!sentenceInitial) out.push(tok.toLowerCase());
+  }
+  return out;
+}
+
+/** 译文英文残留词（去标签后，不在允许集内的小写词元去重列表）。 */
+function residueWordsOfTarget(target: string, isAllowed: (word: string) => boolean): string[] {
+  const noTags = target.replace(/<<[^>]*>>|<[^>]*>/g, ' ');
+  const residue = new Set<string>();
+  for (const tok of noTags.match(/[A-Za-z]{2,}/g) ?? []) {
+    const l = tok.toLowerCase();
+    if (!isAllowed(l)) residue.add(l);
+  }
+  return [...residue];
+}
+
 function collectAllowedResidueWords(source: string, opts: SemanticCheckOptions): Set<string> {
   const allowed = new Set<string>();
   for (const w of opts.allowedResidueWords ?? []) {
     const l = String(w).toLowerCase();
     if (l) allowed.add(l);
   }
-  // 专名保护：源文中非句首的大写开头词元、以及全大写缩略词（如 HP/MP）视为专名/缩略，允许保留
-  for (const m of source.matchAll(/[A-Za-z]{2,}/g)) {
-    const tok = m[0];
-    if (/^[A-Z]{2,}$/.test(tok)) { allowed.add(tok.toLowerCase()); continue; }
-    if (!/^[A-Z][a-z]/.test(tok)) continue;
-    const idx = m.index ?? 0;
-    const prev = source.slice(0, idx).trimEnd();
-    const sentenceInitial = prev === '' || /[.!?。！？]$/.test(prev);
-    if (!sentenceInitial) allowed.add(tok.toLowerCase());
-  }
+  for (const w of properNounResidueWords(source)) allowed.add(w);
   return allowed;
 }
 
 function englishResidueWords(source: string, target: string, opts: SemanticCheckOptions): string[] {
   const allowed = collectAllowedResidueWords(source, opts);
-  const noTags = target.replace(/<<[^>]*>>|<[^>]*>/g, ' ');
-  const residue = new Set<string>();
-  for (const tok of noTags.match(/[A-Za-z]{2,}/g) ?? []) {
-    const l = tok.toLowerCase();
-    if (!allowed.has(l)) residue.add(l);
-  }
-  return [...residue];
+  return residueWordsOfTarget(target, (word) => allowed.has(word));
 }
 
-export function semanticChecks(source: string, target: string, untranslatedMarkers: string[] = [], opts: SemanticCheckOptions = {}): QACheck[] {
+/** 索引版英文残留：复用预计算的术语允许集，每次检查只补源文专名保护。 */
+function englishResidueWordsIndexed(source: string, target: string, allowedBase: ReadonlySet<string>): string[] {
+  const properNouns = new Set(properNounResidueWords(source));
+  return residueWordsOfTarget(target, (word) => allowedBase.has(word) || properNouns.has(word));
+}
+
+export function semanticChecks(source: string, target: string, untranslatedMarkers: string[] = [], opts: SemanticCheckOptions = {}, index?: SemanticCheckIndex): QACheck[] {
   const checks: QACheck[] = [];
 
   // translated 检查：目标必须非空（空目标永远失败）AND target!==source，
   // EXCEPT when source is entirely covered by real keep/fixed terms
   // (fixed-term no-translation case) where target===source passes.
   const coverageTerms = opts.coverageTerms ?? Object.keys(opts.fixedTerms ?? {});
-  const sourceIsEntirelyFixed = isSourceEntirelyFixedTerms(source, coverageTerms);
+  // 传入索引时术语判据以索引为准（索引与 opts 同源构建）；未传保持旧路径逐次计算
+  const sourceIsEntirelyFixed = index
+    ? isSourceEntirelyFixedTermsIndexed(source, index.coverageSorted)
+    : isSourceEntirelyFixedTerms(source, coverageTerms);
   
   // 空目标永远失败
   const nonEmptyTarget = target.trim().length > 0;
@@ -204,7 +260,9 @@ export function semanticChecks(source: string, target: string, untranslatedMarke
   });
   
   // 英文残留检查：译文中两个以上不在标签/专名/术语保护内的英文单词 -> 未过（需重译）
-  const residue = englishResidueWords(source, target, opts);
+  const residue = index
+    ? englishResidueWordsIndexed(source, target, index.allowedBase)
+    : englishResidueWords(source, target, opts);
   checks.push({
     name: 'english-residue',
     passed: residue.length < 2,
@@ -219,20 +277,37 @@ export function semanticChecks(source: string, target: string, untranslatedMarke
   // 固定翻译术语含有检查：目标必须 CONTAINS 固定翻译文本
   // 仅对调用方喂入的真实 fixed 术语生成检查（在源中命中才查）
   // 与术语门禁同口径：统一大小写敏感/词边界匹配器；更长术语命中源文本时跳过其子术语
-  const fixedTerms = opts.fixedTerms ?? {};
-  const fixedTermNames = Object.keys(fixedTerms);
-  const fixedTermsInSource = fixedTermNames.filter(term =>
-    containsTerm(source, term) &&
-    !fixedTermNames.some(other =>
-      other !== term && other.length > term.length && other.includes(term) && containsTerm(source, other)));
-  for (const term of fixedTermsInSource) {
-    const substrings = fixedTerms[term] ?? [];
-    const containsAll = substrings.every(sub => containsTerm(target, sub));
-    checks.push({
-      name: `contains-fixed-${term}`,
-      passed: containsAll,
-      detail: `${substrings.join(', ')} all present in target? ${containsAll}`
-    });
+  if (index) {
+    // 索引版：源文命中集只算一次，更长术语容器关系取自预计算 Map（仅「更长且字面量包含本术语」的同表术语）
+    const hitFixed = new Set<string>();
+    for (const term of index.fixedTermNames) if (containsTerm(source, term)) hitFixed.add(term);
+    for (const term of index.fixedTermNames) {
+      if (!hitFixed.has(term)) continue;
+      if (index.fixedContainers.get(term)?.some(other => hitFixed.has(other))) continue;
+      const substrings = index.fixedTerms[term] ?? [];
+      const containsAll = substrings.every(sub => containsTerm(target, sub));
+      checks.push({
+        name: `contains-fixed-${term}`,
+        passed: containsAll,
+        detail: `${substrings.join(', ')} all present in target? ${containsAll}`
+      });
+    }
+  } else {
+    const fixedTerms = opts.fixedTerms ?? {};
+    const fixedTermNames = Object.keys(fixedTerms);
+    const fixedTermsInSource = fixedTermNames.filter(term =>
+      containsTerm(source, term) &&
+      !fixedTermNames.some(other =>
+        other !== term && other.length > term.length && other.includes(term) && containsTerm(source, other)));
+    for (const term of fixedTermsInSource) {
+      const substrings = fixedTerms[term] ?? [];
+      const containsAll = substrings.every(sub => containsTerm(target, sub));
+      checks.push({
+        name: `contains-fixed-${term}`,
+        passed: containsAll,
+        detail: `${substrings.join(', ')} all present in target? ${containsAll}`
+      });
+    }
   }
   
   return checks;
@@ -251,6 +326,21 @@ function isSourceEntirelyFixedTerms(source: string, coverageTerms: string[] = []
   if (!source.trim() || !coverageTerms || coverageTerms.length === 0) return false;
   let rest = source;
   for (const term of coverageTerms.filter(Boolean).sort((a, b) => b.length - a.length)) {
+    rest = replaceTermMatches(rest, term, () => '').text;
+  }
+  return rest.trim().length === 0;
+}
+
+/**
+ * 索引版全部覆盖判定：coverageSorted 已按长度降序预排序（见 buildSemanticCheckIndex），
+ * 逐术语顺序删除，语义与 isSourceEntirelyFixedTerms 完全一致（顺序删除不可合并为一次正则替换）。
+ * 术语未以字面量出现在剩余文本时统一匹配器必然不命中，跳过 replaceTermMatches 以免构造正则。
+ */
+function isSourceEntirelyFixedTermsIndexed(source: string, coverageSorted: readonly string[]): boolean {
+  if (!source.trim() || coverageSorted.length === 0) return false;
+  let rest = source;
+  for (const term of coverageSorted) {
+    if (!rest.includes(term)) continue;
     rest = replaceTermMatches(rest, term, () => '').text;
   }
   return rest.trim().length === 0;

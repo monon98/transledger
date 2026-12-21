@@ -8,6 +8,7 @@ import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { ProxyPool } from '../proxy/proxy-pool.js';
 import type { Logger } from 'pino';
 import type { TermEntry } from '../../application/term/term-service.js';
+import { checkTermGateWithIndex } from '../../application/term/term-service.js';
 import { NodeRegistry } from '../../infrastructure/nodes/registry.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
 import { GoogleInternalNode } from '../../infrastructure/nodes/free/google-internal-node.js';
@@ -39,7 +40,8 @@ import { recordEntryVersionAttempt, deleteEntryVersionsByIdx, countEntryVersions
 import { iterateLedgerExportRowsSorted } from '../../infrastructure/storage/repositories/ledger.js';
 import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
-import { structureChecks } from '../../application/quality/qa-gate.js';
+import { structureChecks, semanticChecks, type SemanticCheckIndex, type SemanticCheckOptions } from '../../application/quality/qa-gate.js';
+import { buildGlossarySnapshot, sameGlossaryTerms, type GlossarySnapshot } from './glossary-snapshot.js';
 import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, validateTermPlaceholders, termPlaceholdersFixedIntact, restoreTermPlaceholders, type TermPlaceholder, type TermPlaceholderValidation } from './send-text.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { classifyEntryText } from '../../domain/text/rules.js';
@@ -320,8 +322,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           .map(n => profSwitches.batchEnabled ? n : { ...n, batch: false });
         sched.setNodes(schedNodes);
         // 术语表运行级快照缓存：认领组批与逐条结算原先每批/每条全量读 glossary，改 5s TTL 快照（任务术语优先）
-        let glossaryCache: { at: number; terms: TermEntry[]; batchTerms: { term: string; kind: 'keep' | 'fixed'; translation: string }[]; keepTerms: string[] } | null = null;
-        const loadGlossarySnapshot = () => {
+        let glossaryCache: GlossarySnapshot | null = null;
+        const loadGlossarySnapshot = (): GlossarySnapshot => {
           const now = Date.now();
           if (glossaryCache && now - glossaryCache.at < 5000) return glossaryCache;
           const grows = GlossaryRowSchema.partial().array().parse(storage.db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC").all(id, id));
@@ -334,12 +336,13 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             seenTerms.add(term);
             terms.push({ term, translation: String(x.target ?? term), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] });
           }
-          glossaryCache = {
-            at: now,
-            terms,
-            batchTerms: terms.map((t) => ({ term: t.term, kind: t.kind, translation: t.translation })),
-            keepTerms: terms.filter((t) => t.kind === 'keep' && t.term).map((t) => t.term),
-          };
+          // TTL 到点重查但术语内容未变（含顺序）时：复用上一快照的派生数据（门禁/QA 索引、批术语、keep 术语），
+          // 只刷新时间戳；只有术语变化才重建索引，避免每个 TTL 周期都重建。
+          if (glossaryCache && sameGlossaryTerms(glossaryCache.terms, terms)) {
+            glossaryCache.at = now;
+            return glossaryCache;
+          }
+          glossaryCache = buildGlossarySnapshot(terms, now);
           return glossaryCache;
         };
         // 批量合并翻译：累积条目至翻译节点 maxChars 的 ~80%，合并为一次请求
@@ -466,27 +469,23 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
                 t = restoredPh.text;
               }
               let termGateOk = !placeholderFailed;
-              let fixedTermsForQa: Record<string, string[]> = {};
-              let coverageTermsForQa: string[] = [];
-              let allowedResidueWords: string[] = [];
+              let qaOptions: SemanticCheckOptions = {};
+              let qaIndex: SemanticCheckIndex | undefined;
               try {
-                const terms: TermEntry[] = loadGlossarySnapshot().terms;
-                if (terms.length > 0) {
-                  const { checkTermGate } = await import('../../application/term/term-service.js');
-                  if (!checkTermGate(srcText, t, terms).ok) termGateOk = false;
-                  fixedTermsForQa = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
-                  coverageTermsForQa = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
-                  const { allowedResidueWordsFromTerms } = await import('../../application/quality/qa-gate.js');
-                  allowedResidueWords = allowedResidueWordsFromTerms(terms);
+                const snap = loadGlossarySnapshot();
+                if (snap.terms.length > 0) {
+                  // 索引与术语快照同生命周期：同一快照下所有条目复用，不逐条重建
+                  if (!checkTermGateWithIndex(snap.gateIndex, srcText, t).ok) termGateOk = false;
+                  qaOptions = snap.qaOptions;
+                  qaIndex = snap.qaIndex;
                 }
               } catch (e) { logSwallowed('run-translation.ts', e); }
               let qaStructureFailed = false;
               let qaSemanticFailed = false;
               const names: string[] = [];
               try {
-                const { semanticChecks } = await import('../../application/quality/qa-gate.js');
                 const sr = structureChecks(srcText, t);
-                const smr = semanticChecks(srcText, t, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords });
+                const smr = semanticChecks(srcText, t, [], qaOptions, qaIndex);
                 qaStructureFailed = sr.some((c) => !c.passed);
                 qaSemanticFailed = smr.some((c) => !c.passed);
                 names.push(...(placeholderFailed ? ['term-placeholder'] : []), ...(!termGateOk ? ['term-gate'] : []), ...[...sr, ...smr].filter((c) => !c.passed).map((c) => c.name));
@@ -711,22 +710,18 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             // 术语门禁（含保留原文/固定译文）对重译结果同样生效：不通过则设为需重译
             let termGateOk = true;
             if (placeholderFailed) { termGateOk = false; }
-            let fixedTermsForQa: Record<string, string[]> = {};
-            let coverageTermsForQa: string[] = [];
-            let allowedResidueWords: string[] = [];
+            let qaOptions: SemanticCheckOptions = {};
+            let qaIndex: SemanticCheckIndex | undefined;
             try {
-              const terms: TermEntry[] = loadGlossarySnapshot().terms;
-              if (terms.length > 0) {
-                const { checkTermGate } = await import('../../application/term/term-service.js');
-                const gate = checkTermGate(sourceText, rr.text ?? '', terms);
+              const snap = loadGlossarySnapshot();
+              if (snap.terms.length > 0) {
+                const gate = checkTermGateWithIndex(snap.gateIndex, sourceText, rr.text ?? '');
                 if (!gate.ok) { termGateOk = false; }
                 if (placeholderFailed) { termGateOk = false; }
                 // t8e 真实固定术语喂入语义门禁（fixed 必含子串 + keep/fixed 覆盖判定）
                 // t13 F3：translation===term 的 fixed 同样喂入 contains-fixed（与 term-service 门禁对齐），仅排除空译文
-                fixedTermsForQa = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
-                coverageTermsForQa = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
-                const { allowedResidueWordsFromTerms } = await import('../../application/quality/qa-gate.js');
-                allowedResidueWords = allowedResidueWordsFromTerms(terms);
+                qaOptions = snap.qaOptions;
+                qaIndex = snap.qaIndex;
               }
             } catch (e) { logSwallowed('run-translation.ts', e); }
 
@@ -736,9 +731,8 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
             let qaSemanticFailed = false;
             let gateFailNames: string[] = [];
             try {
-              const { semanticChecks } = await import('../../application/quality/qa-gate.js');
               const structureResults = structureChecks(sourceText, rr.text ?? '');
-              const semanticResults = semanticChecks(sourceText, rr.text ?? '', [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords });
+              const semanticResults = semanticChecks(sourceText, rr.text ?? '', [], qaOptions, qaIndex);
               qaStructureFailed = structureResults.some(c => !c.passed);
               qaSemanticFailed = semanticResults.some(c => !c.passed);
               // 失败项名与全量校验同口径：术语门禁失败记 term-gate 置首，其后结构+语义失败项名

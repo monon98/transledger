@@ -32,6 +32,9 @@ export function termMatchRegex(term: string): RegExp {
 /** 文本是否包含术语（大小写敏感 + 统一词边界）。 */
 export function containsTerm(text: string, term: string): boolean {
   if (!text || !term) return false;
+  // 统一匹配器是字面量匹配（仅首尾可能有词边界断言），命中必然蕴含字面量出现：
+  // 先用原生 includes 预筛，只对候选构造正则，避免逐术语 new RegExp 的开销（结果严格等价）。
+  if (!String(text).includes(String(term))) return false;
   return termMatchRegex(term).test(text);
 }
 

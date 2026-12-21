@@ -14,8 +14,8 @@ import type { Logger } from 'pino';
 import { GlossaryRowSchema } from '../../domain/translation/api-schemas.js';
 import { classifyEntryText } from '../../domain/text/rules.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
-import { checkTermGate, containsKeepTerm, type TermEntry } from '../term/term-service.js';
-import { structureChecks, semanticChecks, allowedResidueWordsFromTerms } from './qa-gate.js';
+import { buildTermGateIndex, checkTermGateWithIndex, containsKeepTerm, type TermEntry, type TermGateIndex } from '../term/term-service.js';
+import { structureChecks, semanticChecks, allowedResidueWordsFromTerms, buildSemanticCheckIndex, type SemanticCheckIndex, type SemanticCheckOptions } from './qa-gate.js';
 import { countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, markLedgerNeedsRetranslate, updateLedgerNeedsRetranslateReason, restoreLedgerTranslated, resetLedgerToUntranslated, settleNoTranslationEntry, settleKeptOriginalEntry, resetLedgerTargetForRetry, setLedgerValidateSig } from '../../infrastructure/storage/repositories/ledger.js';
 import { insertQueuePending } from '../../infrastructure/storage/repositories/queue.js';
 import { hasEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
@@ -84,6 +84,10 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
     const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
     const allowedResidueWords = allowedResidueWordsFromTerms(terms);
+    // 门禁索引：术语门禁与语义检查的预计算结构在本任务校验内只建一次，所有条目/分页复用（本次校验期间术语不变）
+    const qaOptions: SemanticCheckOptions = { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords };
+    const qaIndex: SemanticCheckIndex = buildSemanticCheckIndex(qaOptions);
+    const termGateIndex: TermGateIndex | null = terms.length > 0 ? buildTermGateIndex(terms) : null;
     // 增量校验签名：via source+target+术语集摘要+规则版本；签名一致的翻译完成行跳过全部门禁（口径 checked/passed 不变）。
     // 规则/门禁逻辑变更时必须递增 RULES_VERSION，否则存量行会被旧签名误跳过。
     const RULES_VERSION = 'rv5';
@@ -123,8 +127,8 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
       const cacheKey = source + '\u0000' + target;
       const hit = gateCache.get(cacheKey);
       if (hit) return hit;
-      const termOk = terms.length === 0 ? true : checkTermGate(source, target, terms).ok;
-      const qaResults = [...structureChecks(source, target), ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms: coverageTermsForQa, allowedResidueWords })];
+      const termOk = termGateIndex === null ? true : checkTermGateWithIndex(termGateIndex, source, target).ok;
+      const qaResults = [...structureChecks(source, target), ...semanticChecks(source, target, [], qaOptions, qaIndex)];
       const failedQa = qaResults.filter((c) => !c.passed).map((c) => c.name);
       const failedCheckNames = [...(termOk ? [] : ['term-gate']), ...failedQa];
       const result = { termOk, qaOk: failedQa.length === 0, failedCheckNames };

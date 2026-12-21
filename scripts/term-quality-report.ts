@@ -11,8 +11,8 @@
  */
 import { writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { allowedResidueWordsFromTerms, semanticChecks, structureChecks } from '../src/application/quality/qa-gate.js';
-import { checkTermGate, type TermEntry } from '../src/application/term/term-service.js';
+import { allowedResidueWordsFromTerms, buildSemanticCheckIndex, semanticChecks, structureChecks } from '../src/application/quality/qa-gate.js';
+import { buildTermGateIndex, checkTermGateWithIndex, type TermEntry } from '../src/application/term/term-service.js';
 import { isUntranslatableShape } from '../src/domain/text/special.js';
 import { classifyEntryText } from '../src/domain/text/rules.js';
 
@@ -93,15 +93,19 @@ try {
   );
   const coverageTerms = terms.filter((t) => t.kind === 'keep' || t.kind === 'fixed').map((t) => t.term);
   const allowedResidueWords = allowedResidueWordsFromTerms(terms);
+  // 索引只建一次，逐版本复检复用（报告内术语固定不变）
+  const qaOptions = { fixedTerms: fixedTermsForQa, coverageTerms, allowedResidueWords };
+  const qaIndex = buildSemanticCheckIndex(qaOptions);
+  const termGateIndex = buildTermGateIndex(terms);
 
   const evaluateCandidate = (source: string, target: string): { pass: boolean; failed: string[]; disposition?: string } => {
     const skipReason = classifyEntryText(source).skipReason;
     if (skipReason) return { pass: false, failed: [`text-rule:${skipReason}`], disposition: 'no_translation' };
     if (target === source && isUntranslatableShape(source)) return { pass: false, failed: ['untranslatable-echo'], disposition: 'kept_original' };
-    const termResult = terms.length ? checkTermGate(source, target, terms) : { ok: true, violations: [] as string[] };
+    const termResult = terms.length ? checkTermGateWithIndex(termGateIndex, source, target) : { ok: true, violations: [] as string[] };
     const qaResults = [
       ...structureChecks(source, target),
-      ...semanticChecks(source, target, [], { fixedTerms: fixedTermsForQa, coverageTerms, allowedResidueWords }),
+      ...semanticChecks(source, target, [], qaOptions, qaIndex),
     ];
     const failed = [...(termResult.ok ? [] : ['term-gate']), ...qaResults.filter((c) => !c.passed).map((c) => c.name)];
     return { pass: failed.length === 0, failed };
