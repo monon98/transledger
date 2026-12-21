@@ -1523,3 +1523,507 @@ M1 (WP1.1→1.8)
 - [architecture-audit-round2.md](audits/architecture-audit-round2.md) — Round 2 审计（对 HEAD `a04e8b6` 复验）
 - [architecture-audit-round3.md](audits/architecture-audit-round3.md) — Round 3 审计（对 HEAD `a159ba2` 复验，含目录结构审计与目标树）
 - [domain-layer-and-web-separation-analysis.md](audits/domain-layer-and-web-separation-analysis.md) — domain 层必要性与 web src/output 分离程度分析（t13）
+
+---
+
+> 维护说明：Round 4 / Round 5 单篇报告已并入本文末尾（锚点 round-4 / round-5），为历史快照，路径/数字反映成文时状态。
+
+<a id="round-4"></a>
+# Architecture Audit — Round 4 (re-verification of Round 3 leftovers)
+
+> 归档：原文取自 HEAD e621eca；状态见上方目录。
+
+Baseline: `16829bb` (Round 3 refactor) with one subsequent docs-only commit
+`e279358` ("docs: consolidate duplicate documentation into archive").
+`git diff --name-only 16829bb e279358` touches **only** `README.md` + 48 files
+under `docs/` (49 files, +1868/−1687); the non-docs diff is **0 files**.
+Every code/config number below is therefore identical at `16829bb` and at
+current `HEAD e279358`; only the docs census differs (54 → 31 files under
+`docs/`). Tracked files: 182 at HEAD (205 at `16829bb`).
+
+Method (re-runnable, read-only): `git ls-files --eol`, `git ls-tree/show` blob
+counts, regex censuses over tracked `.ts` files, and the baseline command runs
+in §0. No production code was changed for this audit.
+
+## 0. Baseline on `e279358` (= `16829bb` for code)
+
+| Check | Command | Result |
+|---|---|---|
+| tsc main | `npx tsc -p tsconfig.json --noEmit` | exit 0 |
+| tsc test | `npx tsc -p tsconfig.test.json --noEmit` | exit 0 |
+| tsc web | `npx tsc -p tsconfig.web.json --noEmit` | exit 0 (vacuous for web src — see §1) |
+| ESLint | `npx eslint .` (JSON: 132 files) | **0 errors, 0 warnings** — but see §4.4: the noisy rules are `off` |
+| vitest | `npx vitest run` | **26 files / 214 tests passed** |
+| Vite build | `npx vite build --config web/vite.config.ts` | exit 0, 18 modules, `dist-web/assets/index-*.js` 66.44 kB; one warning: `/web/styles.css doesn't exist at build time, it will remain unchanged to be resolved at runtime` (publicDir copy) |
+
+`package.json` `lint` = `eslint .` + all three `tsc -p … --noEmit`;
+`build` = `tsc -p tsconfig.json && vite build`. CI (`.github/workflows/ci.yml`)
+runs `pnpm lint`, `pnpm test`, `pnpm build` on Node 20.
+
+## 1. Web `@ts-nocheck` + `tsconfig.web` strictness (Round 3 leftover)
+
+### 1.1 `@ts-nocheck` census — 16 of 16 web source files, plus 1 test harness
+
+Every `.ts` file under `web/src/` carries exactly one `// @ts-nocheck`
+(first lines). No file under `web/src/` is type-checked today.
+`web/vite.config.ts` has none (it is ordinary Node-side config).
+
+| File | Lines | File | Lines |
+|---|---|---|---|
+| `web/src/main.ts` | 759 | `web/src/pages/artifacts.ts` | 52 |
+| `web/src/state.ts` | 22 | `web/src/pages/audit.ts` | 8 |
+| `web/src/ui.ts` | 49 | `web/src/pages/glossary.ts` | 137 |
+| `web/src/utils.ts` | 118 | `web/src/pages/logs.ts` | 31 |
+| `web/src/api.ts` | 35 | `web/src/pages/nodes.ts` | 39 |
+| `web/src/auth.ts` | 31 | `web/src/pages/proxy.ts` | 133 |
+| `web/src/globals.d.ts` | 18 | `web/src/pages/retranslate.ts` | 98 |
+|  |  | `web/src/pages/review.ts` | 140 |
+|  |  | `web/src/pages/tasks.ts` | 153 |
+
+Total web/src: **1,038 lines** under `@ts-nocheck` (984 excluding
+`globals.d.ts`). One more tracked `@ts-nocheck`: `tests/unit/web/runtime-smoke.test.ts`
+(167 lines, DOM-stub harness, 16 `as any`).
+
+Why removal is not a sed job — `web/src/globals.d.ts` is itself
+`@ts-nocheck` and declares 14 browser globals as `any`
+(`document, window, location, localStorage, fetch, FileReader, WebSocket,
+confirm, alert, URL, setTimeout, clearTimeout, setInterval, clearInterval`;
+15 `any` tokens incl. the comment). Web sources reference DOM APIs 184 times
+(`document.`/`window.`/`localStorage`/`addEventListener` …) and would fail
+en masse with the current lib set even after deleting the comments.
+
+### 1.2 `tsconfig.web.json` strict flags — state
+
+Current `tsconfig.web.json`: `strict:false`, `noImplicitAny:false`,
+`noImplicitThis:false`, `strictNullChecks:false`, `lib:["ES2022"]` (no DOM),
+`moduleResolution:"bundler"`, `noEmit:true`, `skipLibCheck:true`,
+include = `web/src/**/*.ts` + `web/vite.config.ts`.
+
+Contrast `tsconfig.json` (daemon): `strict:true`,
+`noUncheckedIndexedAccess:true`, `exactOptionalPropertyTypes:true`,
+`lib:["ES2022"]`. So the web project differs in three stacked ways:
+(1) strict family off, (2) indexed-access/optional exactness off,
+(3) **no DOM lib at all** — replaced by the `any` stubs in `globals.d.ts`.
+
+### 1.3 Recommended removal sequence (for Round 4 execution)
+
+1. Add `"DOM", "DOM.Iterable"` to `lib` in `tsconfig.web.json`; delete
+   `globals.d.ts` (or shrink it to only genuinely missing declarations).
+   Keep `strict:false` for this step — expect a first error wave concentrated
+   in `main.ts` (759 lines) and `pages/tasks.ts`.
+2. Remove `@ts-nocheck` file-by-file, smallest first: `pages/audit.ts` (8),
+   `state.ts` (22), `auth.ts`/`logs.ts` (31), `api.ts` (35), `pages/nodes.ts`
+   (39), `ui.ts` (49), `pages/artifacts.ts` (52), `pages/retranslate.ts` (98),
+   `utils.ts` (118), `pages/proxy.ts` (133), `pages/glossary.ts` (137),
+   `pages/review.ts` (140), `pages/tasks.ts` (153), `main.ts` (759) last.
+   Gate each step with `tsc -p tsconfig.web.json`.
+3. Then tighten in order: `strictNullChecks:true` → `noImplicitAny:true` →
+   `strict:true` → `noUncheckedIndexedAccess:true` (last; indexed DOM lookups
+   are the long tail). `exactOptionalPropertyTypes` only if cheap.
+4. Fix `tests/unit/web/runtime-smoke.test.ts` last (its stub `any`s are
+   deliberate; typing it is optional and lowest value).
+
+Risk: `main.ts` holds most inline `onclick`/`location` logic (see
+`web/index.html:269` module entry); expect several hours of null-guard edits
+there. Do not flip `strict:true` in the same commit as the first nocheck
+removals — keep steps bisectable.
+
+## 2. EOL / lone-LF census (recomputed)
+
+Authoritative source: `git ls-files --eol` on the working tree (blob LF is
+*normal* here: `.gitattributes` `*.ts/*.js/*.mjs/*.json/*.md eol=crlf`
+normalizes blobs to LF and checks out CRLF — do not "renormalize" blobs).
+
+HEAD totals (182 tracked): `i/lf w/crlf` 131 · `i/crlf w/crlf` 34 ·
+`i/lf w/lf` **16** · `i/mixed w/mixed` **1**.
+
+### 2.1 Working-tree pure-LF files (16) — grouped by enforcement gap
+
+| Group | Files |
+|---|---|
+| Named in task (code) | `scripts/verify-nodes.ts` (18 LF), `vitest.config.ts` (10 LF) |
+| Named in task (docs, still LF) | `docs/architecture/20-performance.md` (29), `docs/architecture/21-duckdb.md` (16), `docs/design/23-translation-failure-proxy-subscription.md` (396), `docs/implementation/13-test-cases.md` (68), `docs/product/09-multi-task-isolation.md` (14) |
+| Mixed (1) | `docs/design/18-proxy-pool.md` (121 CRLF + 4 lone LF) |
+| Other `eol=crlf`-attributed but LF in tree | `config/profiles/default.json` (7), `tsconfig.test.json` (7) |
+| No attribute, LF (recommend explicit `eol=lf` or leave) | `.dockerignore`, `.gitignore`, `.github/workflows/ci.yml`, `docker-compose.yml`, `ecosystem.config.cjs`, `pnpm-lock.yaml` (3014), `pnpm-workspace.yaml` |
+
+Note on the "31 docs" premise: at `16829bb` there were 54 files under
+`docs/`; `e279358` deleted 23 and rewrote the survivors (CRLF on rewrite).
+Of the **31 docs files remaining at HEAD**, only the 5 above are pure-LF and
+1 is mixed — the other 25 are already `w/crlf`. The Round 4 docs job is
+therefore 6 files, not 31.
+
+### 2.2 Web files named in task
+
+| File | `--eol` | Attribute | ESLint `linebreak-style` |
+|---|---|---|---|
+| `web/src/**/*.ts` (16) | `i/lf w/crlf` | `*.ts eol=crlf` | covered (`web/src/**/*.ts`) |
+| `web/vite.config.ts` | `i/lf w/crlf` | `*.ts eol=crlf` | **not covered** (outside `web/src/**`) |
+| `web/index.html` | `i/crlf w/crlf` | **none** | not covered (not linted) |
+| `web/styles/styles.css` | `i/crlf w/crlf` | **none** | not covered (not linted) |
+
+Current CRLF in `index.html`/`styles.css` is committed-state luck
+(`i/crlf`), not policy: nothing prevents an LF rewrite. Also stale comment
+in `eslint.config.mjs` (~line 65) still says web is "intentionally excluded
+until t7" although the block already includes `web/src/**/*.ts`.
+
+### 2.3 Enforcement gaps & fix options
+
+- ESLint `linebreak-style:["error","windows"]` covers only
+  `src/**`, `tests/**`, `web/src/**`. `scripts/**` is in ESLint `ignores`
+  entirely; `vitest.config.ts` (root) and `web/vite.config.ts` fall outside
+  every `files` glob. All three are `*.ts eol=crlf` in `.gitattributes`, so
+  a fresh checkout converts them — the LF state is local drift, invisible
+  to `git status` (index LF = tree LF after normalization).
+- Fix (one small commit): convert the 6 docs + `scripts/verify-nodes.ts` +
+  `vitest.config.ts` + `tsconfig.test.json` + `config/profiles/default.json`
+  to CRLF in the tree; extend the `linebreak-style` block to
+  `web/vite.config.ts`, `vitest.config.ts`, `scripts/**/*.ts` (remove
+  `scripts/**` from ignores or add a dedicated block); add
+  `*.html text eol=crlf` and `*.css text eol=crlf` to `.gitattributes`.
+  Leave lockfile/CI/Docker LF files alone (explicit `eol=lf` if desired);
+  forcing CRLF there buys nothing and churns diffs.
+
+## 3. `classify.ts` / domain leftovers
+
+`src/domain/` has 7 files. Importer census (src + tests):
+
+| File | Lines | Src importers | Test importers | Verdict |
+|---|---|---|---|---|
+| `term/cluster.ts` | 376 | `application/term/term-normalizer.ts` | 2 | live |
+| `term/normalize.ts` | 163 | `term-normalizer.ts` | 1 | live |
+| `text/special.ts` | 97 | `presentation/http/routes.ts`, `application/queue/queue-service.ts` | 2 (incl. classify test) | live |
+| `translation/api-schemas.ts` | 258 | 13 files (nodes, storage, proxy, run-translation, task-import) | — | live (but misplaced: DB-row + upstream-response Zod schemas in `domain/`) |
+| `translation/node-port.ts` | 17 | 14 files (factory, registry, all nodes, verifier, run-translation) | — | live |
+| `translation/classify.ts` | 25 | **0** | 1 (`tests/unit/translation/classify.test.ts`) | **test-only dead** |
+| `translation/entry.ts` | 53 | 0 direct (only `classify.ts` imports its `EntryKind` type) | 0 | **quasi-dead** |
+
+Detail on the two dead files:
+
+- `classify.ts` exports only `classifyEntry(text): EntryKind`. Its sole
+  importer is its own unit test. Production no-translation handling already
+  goes through `domain/text/special.ts:isNoTranslationText` (used by
+  `queue-service.ts`/`routes.ts`), which `classifyEntry`'s "number" branch
+  merely wraps. (Unrelated namesakes are live and must not be confused:
+  `application/translation/failure-classifier.ts:classifyTranslationFailure`,
+  used by `run-translation.ts`; `candidate-extractor.ts:classifyKind`.)
+- `entry.ts` defines `EntryKind` (9 variants:
+  `normal|placeholder|code|short|long|adult|abnormal|term|number`) plus
+  `Entry`, `TranslationResult`, `GlossaryTerm` — the last three have zero
+  importers anywhere. A *different, incompatible* `EntryKind`
+  (`plain|adult|code|keep`) is defined in `application/scheduler/types.ts:12`
+  and is the one the scheduler actually uses.
+
+Recommendation (Round 4): delete `classify.ts` + `classify.test.ts` +
+`entry.ts` in one commit (or, if the team wants the classification, wire
+`classifyEntry` into the import pipeline first and keep the test — do not
+keep the test-only state). Optional, separate: move `api-schemas.ts` to
+`infrastructure/storage/schemas.ts` (it is persistence/upstream contract,
+not domain) — 13 importer updates, pure churn, defer unless touching anyway.
+No other dead domain files remain (the 5 Round-2 dead files are already gone).
+
+## 4. Schema / cast / SQL census refresh
+
+### 4.1 Fastify route schemas — 66 routes, 50 schemed, 16 intentionally schemaless
+
+Route registrations (`app.get/post/…`) under `src/presentation/http/`:
+**66 total**; `schema:` present on the registration line for **50**.
+`schema:` occurrences by file: proxy-routes 11, tasks-routes 11, ops-routes 9,
+glossary-routes 8, ledger-routes 5, task-import-routes 3, nodes-routes 2,
+auth 1 = 50.
+
+The 16 schemaless routes all take **no** body/query/params input and are
+intentionally schemaless, not gaps:
+
+- No-input GETs: `GET /nodes`, `GET /audit`, `GET /audit/export`,
+  `GET /settings/artifacts`, `GET /settings/entry-concurrency`,
+  `GET /settings/logs`, `GET /proxy`, `GET /proxy/settings`,
+  `GET /health` (server-app.ts:56)
+- No-input POSTs (action-only): `POST /logs/refresh`, `POST /proxy/health`,
+  `POST /proxy/pick`
+- Static/WS: `GET /ui`, `GET /app`, `GET /web/*` (static-web.ts:11-13),
+  `GET /ws` (routes.ts:110, websocket upgrade)
+
+`GET /web/*` reads `req.params['*']` — the one schemaless route with a
+param; it sanitizes `..` and confines to `dist-web/` manually (§5).
+Optional hardening: add a params schema there; low value.
+
+Zod boundary parsing (`*.parse(`/`.safeParse(`) in `src/`: **46 sites in
+23 files** — run-translation.ts 16, proxy-fetch/task-import-service 3 each,
+migrations/ledger/checkpoint/bing-node 2 each, 15 files × 1. Schemas live in
+`domain/translation/api-schemas.ts` (row + upstream response shapes).
+
+### 4.2 Type-escape casts
+
+- `as unknown as` — **2 real sites**, both documented choke points:
+  `src/infrastructure/storage/statement-cache.ts:29` (`.all() as unknown as T[]`)
+  and `:33` (`.get() as unknown as T | undefined`). (A 3rd textual hit at
+  :27 is the explanatory comment; `eslint.config.mjs` mentions are rule
+  messages.) This matches the Rule B design: escapes confined to storage.
+  Note `cachedAll/cachedGet/cachedPrepare` are used from 17 src files
+  (132 call-site lines incl. repositories) — the *generic* escapes
+  concentrate correctly, but callers still choose row shapes by hand.
+- `as any` in `src/`: **1 site** — `presentation/http/routes/auth.ts:47`
+  `(app as any).__tokenCleanup = tokenCleanup`.
+- `: any` annotations are densest in tests and in three server files
+  (`server-app.ts` 7, `static-web.ts` 5, `auth.ts` 5; run-translation 5) —
+  mostly Fastify `req:any/reply:any` handler params. `app.use`-style
+  official-typed casts (`as Env`, `as Record<string,unknown>`, response
+  schema casts in node adapters) are the remaining `as` population
+  (~100 ` as ` lines in src, dominated by import aliases and `as const`).
+
+### 4.3 `prepare` / `SELECT *` (daemon src vs tests)
+
+`.prepare(` — **src 89** (run-translation.ts 46, task-import-service.ts 14,
+migrations.ts 8, node-service.ts 5, queue.ts 5, proxy-fetch.ts 3,
+storage/ledger.ts 3, checkpoint.ts 2, statement-cache.ts 1,
+audit-service.ts 1, cli/run.ts 1); tests 82 (task-import.test.ts 70,
+storage.test.ts 12); web/scripts 0.
+
+`SELECT *` — regex hits in src = 10, of which **real SQLite sites = 7**:
+`storage/ledger.ts:50,64`, `proxy/proxy-fetch.ts:76`,
+`application/node/node-service.ts:60,65`, `application/audit/audit-service.ts:44,45`.
+The other 3 hits are not SQLite: header comments in
+`repositories/nodes.ts:2`/`tasks.ts:2` ("explicit column list, replaces
+SELECT *") and a DuckDB view string in `audit/duckdb-export.ts:25`.
+Tests add 2 (`storage.test.ts` proxy tables). The 7 real sites are all
+small/stable tables read through Zod row schemas — acceptable, but
+`ledger.ts` (hot path) is the one worth listing columns for.
+
+### 4.4 ESLint warnings — 0, with caveats
+
+`eslint .` reports **0 errors / 0 warnings** across 132 files. That is
+partly by construction: for `src/**`+`web/src/**` and `tests/**`, the config
+turns **off** `@typescript-eslint/no-explicit-any`, `no-unused-vars`,
+`ban-ts-comment`, `no-empty`, `no-control-regex`, `no-useless-escape`,
+`no-undef`, `no-useless-assignment`, `prefer-const`. Rule A/B architecture
+guards (layering + `as unknown` confinement) are the enforced subset.
+Round 4 option: re-enable `no-unused-vars` and `no-explicit-any` as
+*warnings* for `src/**` only, and count the fallout before promoting.
+
+## 5. G1 — frontend build smoke gap: options
+
+Current coverage of the built frontend:
+
+- `pnpm build` (CI + Dockerfile) runs `vite build` — so a *build failure*
+  is caught in CI. `dist-web/index.html` + `dist-web/assets/index-*.js`
+  (66.44 kB) + `styles.css` (publicDir copy) are produced.
+- `tests/unit/web/runtime-smoke.test.ts` loads the **source** modules
+  (`web/src/state`, `web/src/main`) under a hand-rolled DOM stub — it never
+  touches `dist-web/`. It is also `@ts-nocheck`.
+- `src/presentation/http/static-web.ts` serves `dist-web/index.html` at
+  `/ui` & `/app` and assets under `/web/*` with plain `readFile`; **no test
+  references `dist-web` at all** (only static-web.ts, vite.config, Dockerfile,
+  eslint ignores mention it).
+
+Gap: nothing asserts the built bundle exists, is referenced by the served
+HTML, or boots. A broken `base:'/web/'`, `publicDir`, or entry path (e.g.
+`web/index.html:269` `<script type="module" src="/src/main.ts">`,
+`:7` `/web/styles.css`) would pass lint+tests and fail only in a browser.
+The vite warning "/web/styles.css doesn't exist at build time" shows the
+styles link is resolved only at runtime — exactly the class of thing a
+smoke test should pin.
+
+Options:
+
+| # | Option | Cost | Catches |
+|---|---|---|---|
+| A (recommended) | Vitest integration test: run `vite build` to a temp `outDir` (or reuse `pnpm build` output in CI), then Fastify `inject` `GET /ui`, the hashed asset path parsed from the built HTML, and `GET /web/styles.css`; assert 200 + content-type + asset filename present in HTML | ~1 test file, no new deps, +~1 s build in one test (mark slow/serial) | missing bundle, wrong base/publicDir, static-web regressions |
+| B | Post-build node script (`scripts/smoke-web.mjs`) asserting `dist-web/index.html` exists, references an existing `assets/*.js`, and `styles.css` was copied; wire into `package.json` `build` or CI after `pnpm build` | smallest; not a test — CI-only signal unless run locally | packaging mistakes only, not serving |
+| C | Playwright/headless browser against the daemon + built UI | new devDep + browser download in CI; heaviest | real boot/DOM errors; also the only option that exercises `main.ts` rendering |
+
+Recommendation: **A now, B as its cheap pre-check inside A, C deferred**
+until web typing is strict (§1) — a browser smoke over `any`-typed code
+has poor signal-to-maintenance ratio today. Note A must not depend on a
+pre-existing `dist-web/` from a previous local build (stale-artifact false
+passes); build into `os.tmpdir()` via `--outDir` override or assert mtime.
+
+## 6. Prioritized Round 4 execution order + risks
+
+| P | Item | Size | Risk |
+|---|---|---|---|
+| P0 | §2 EOL: convert 6 docs + `scripts/verify-nodes.ts` + `vitest.config.ts` + `tsconfig.test.json` + `config/profiles/default.json`; extend `linebreak-style` to `web/vite.config.ts`/`vitest.config.ts`/`scripts/**`; add `*.html`/`*.css` to `.gitattributes`; fix stale eslint comment | small, mechanical | Low — tree-only normalization; verify `git status` clean after (index unchanged) |
+| P0 | §3 delete dead `classify.ts`+`entry.ts`+`classify.test.ts` (or wire `classifyEntry` into import — pick one, no test-only state) | small | Low — confirm no importer beyond test (census above); update `docs/architecture/module-map.md:46` / traceability F8 wording |
+| P1 | §5 G1 smoke option A (+B assertions) | small-medium | Low-medium — temp-outDir build inside vitest; keep out of the fast unit path |
+| P1 | §1 web typing step 1–2: DOM lib, drop `globals.d.ts`, remove `@ts-nocheck` smallest→largest (`main.ts` last), `tsc -p tsconfig.web.json` per file | **largest item** | Medium-high — 1,038 lines unchecked; `main.ts` long tail; keep commits per-file-group, no strict flip in same commit |
+| P2 | §1 step 3 strict tightening (`strictNullChecks`→`noImplicitAny`→`strict`→`noUncheckedIndexedAccess`); §4.4 re-enable `no-unused-vars`/`no-explicit-any` as src warnings; §4.3 explicit columns in `storage/ledger.ts` SELECTs; optional `GET /web/*` params schema; optional `api-schemas.ts` relocation | medium | Medium — each is independently revertible; do after P1 typing lands |
+
+Cross-cutting risks: (1) CRLF churn — batch EOL conversions into their own
+commit so code diffs stay reviewable, and re-run `git ls-files --eol` as the
+acceptance check rather than eyeballing diffs; (2) the `e279358` docs
+consolidation means Round 3 audit references (`docs/audits/architecture-audit-round3.md`)
+now live inside `docs/audits/architecture-audit-archive.md` — update links
+when touching docs; (3) `tsconfig.web.json` and `globals.d.ts` changes
+interact with `runtime-smoke.test.ts`'s DOM stub — if DOM lib lands first,
+the smoke harness's `(globalThis as any)` stubs still compile under
+`tsconfig.test.json` (which has no DOM lib either), so sequence §1.3 step 1
+with a smoke-test run.
+
+## Appendix — reproduction commands
+
+```bash
+git rev-parse HEAD                     # e279358…; code-identical to 16829bb
+git diff --name-only 16829bb HEAD -- ':!docs' ':!README.md'   # (empty)
+npx tsc -p tsconfig.json --noEmit      # 0
+npx tsc -p tsconfig.test.json --noEmit # 0
+npx tsc -p tsconfig.web.json --noEmit  # 0 ( nocheck-vacuous for web/src )
+npx eslint .                           # 0 errors / 0 warnings (132 files)
+npx vitest run                         # 26 files / 214 tests passed
+npx vite build --config web/vite.config.ts   # 0, dist-web/assets/index-*.js 66.44 kB
+git ls-files --eol                     # 131 i/lf w/crlf · 34 i/crlf w/crlf · 16 w/lf · 1 mixed
+grep -rn '@ts-nocheck' web tests --include='*.ts'   # 16 web/src + 1 test
+grep -rn 'schema:' src/presentation/http/routes/*.ts src/presentation/http/routes.ts src/presentation/http/server-app.ts src/presentation/http/static-web.ts  # 50
+grep -rn 'as unknown as' src --include='*.ts'       # statement-cache.ts:29,33 (+comment :27)
+grep -rn 'SELECT \*' src --include='*.ts'           # 7 real SQLite sites (§4.3)
+```
+
+---
+
+<a id="round-5"></a>
+# Architecture audit — Round 5 (fresh census vs feb61df)
+
+> 归档：原文取自 HEAD e621eca；状态见上方目录。
+
+- Base commit: `feb61dfaecceb092ee14b27d03223109cd1cb807` (`refactor(round4): tighten web strictness, WS tickets, runtime baseline, EOL and any closure`), verified as current `HEAD` with a clean working tree before this audit.
+- Scope of this document: audit only. This file is the sole change; no production code, config, or dependency was modified.
+- Method: recomputed every Round 4 leftover from scratch (word-level census of `web/src`, grep of WS/token paths in `web/src` + `src`, config reads for CI/Docker/ESLint/Vitest, import-vs-`package.json` dependency comparison, and a full baseline gate run). Numbers below are fresh counts on `feb61df`, not carried-over Round 4 estimates.
+
+## Baseline gates on feb61df
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Lint (ESLint + 3× `tsc --noEmit` incl. web/test) | `pnpm lint` | exit 0 |
+| Build (server `tsc` + Vite web) | `pnpm build` | exit 0 (`dist-web` bundle 62.64 kB, gzip 17.20 kB) |
+| Tests | `pnpm test` | exit 0 — 26 test files, 222 tests passed (~6 s) |
+| Coverage probe | `npx vitest run --coverage` | exit 1 — `MISSING DEPENDENCY Cannot find dependency '@vitest/coverage-v8'` (see §5) |
+| Docker daemon | `docker info` | client 29.8.1 present, daemon unreachable (see §4) |
+
+Round 5 implementation work must keep all three green gates green; any census reduction that breaks `tsc -p tsconfig.web.json` or the CRLF `linebreak-style` rule is a regression, not progress.
+
+## 1. `web/src` explicit-`any` census (recomputed)
+
+Word-level census (`\bany\b`) over `web/src/**/*.ts`: **151 lines in 16 files, 172 `any` tokens**. One of the 151 lines is a comment (`web/src/globals.d.ts:3`, "declared as any"), so code sites = **150** — matching the Round 4 gate's “~151” claim exactly; no drift since Round 4. Kind split (per line, categories overlap): `: any` 144 lines, `as any` 7 lines (`web/src/main.ts` none; in `pages/review.ts:75`, `pages/tasks.ts:147`, `state.ts:19`, `utils.ts:44,56,109` + 1 `<any`-family line). `catch (e: any)` / `catch (_: any)` alone accounts for 26 lines.
+
+| Lines (tokens) | File |
+| --- | --- |
+| 43 (50) | `web/src/main.ts` (766 lines total — import flow, event handlers, catch clauses, `ctx: any`) |
+| 20 (21) | `web/src/pages/proxy.ts` |
+| 16 (16) | `web/src/globals.d.ts` — 15 `declare var …: any` stubs + 1 comment line |
+| 14 (15) | `web/src/utils.ts` |
+| 10 (12) | `web/src/pages/review.ts` |
+| 9 (10) | `web/src/pages/glossary.ts` |
+| 8 (10) | `web/src/pages/retranslate.ts` |
+| 8 (9) | `web/src/pages/tasks.ts` |
+| 6 (6) | `web/src/pages/artifacts.ts` |
+| 4 (10) | `web/src/ui.ts` |
+| 3 (3) | `web/src/auth.ts` (all `catch (_: any)`) |
+| 3 (3) | `web/src/pages/nodes.ts` |
+| 3 (3) | `web/src/state.ts` (`export const state: any`, `pageSizeFor(key: any)`, 1 cast) |
+| 2 (2) | `web/src/pages/logs.ts` |
+| 1 (1) | `web/src/api.ts` (`opts?: any`) |
+| 1 (1) | `web/src/pages/audit.ts` |
+
+Root cause is structural, not 150 independent lapses:
+
+1. **No DOM lib.** `tsconfig.web.json` sets `"lib": ["ES2022"]` (no `DOM`), so `web/src/globals.d.ts` hand-declares 15 browser globals (`document`, `window`, `location`, `localStorage`, `fetch`, `FileReader`, `WebSocket`, `confirm`, `prompt`, `alert`, `URL`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`) as `any`. Every DOM callback annotation (`(btn: any)`, `(e: any)`) is downstream of this.
+2. **Untyped shared state/context.** `web/src/state.ts:2` exports `state: any`; each of the 9 page loaders takes `ctx: any` (`loadArtifacts`, `loadAudit(_ctx)`, `loadGlossary`, `loadLogs`, `loadNodes`, `loadProxy`, `loadRetranslate(ctx, taskId)`, `loadReview(ctx, taskId)`, `loadTasks(ctx, force)`), and `web/src/main.ts:39` mirrors it with `let ctx: any`.
+3. **Untyped boundaries.** `web/src/api.ts:20` `opts?: any` (mutated with `o.headers.Authorization`), catch clauses everywhere accessing `e.message` directly, and the import-flow functions in `main.ts` (`readFileAsText(file: any, …): Promise<any>`, `parseFileToEntries(file: any)`, `submitImportPayload(payload: any)`, `waitForImportCompletion(taskId: any, opts: any)`).
+
+### Eradication sequence (for the implementation task)
+
+1. Add `"DOM"` (and if needed `"DOM.Iterable"`) to `tsconfig.web.json` `lib` and delete the `globals.d.ts` stubs **in the same change** — keeping both redeclares every global and fails `tsc`. Expect a one-time error surge (implicit-`any` params that were silently `any`-typed via the stubs); that surge is the work list, not a blocker.
+2. Type `state` in `web/src/state.ts` (`interface WebState` + `pageSizes: Record<string, number>` kills `state.ts:19` cast) and define one shared `PageCtx` interface (in `state.ts` or a new `types.ts`) replacing all 9 `ctx: any` page signatures and `main.ts`'s `ctx`.
+3. Small files next: `auth.ts` (drop `_: any` catch annotations), `api.ts` (`opts?: RequestInit`-shaped param with a mutable-headers local type), `ui.ts` (`showToast(msg: string, type: 'error'|'ok')`, `pager` params typed; note `t._timer` needs a declared field or a `WeakMap`/cast through a typed container — do not reintroduce `as any`), `utils.ts` (param types + `Record<string,string>` maps replacing the 3 casts).
+4. Pages: replace `(btn: any)`/`(e: any)` with generics (`querySelectorAll<HTMLButtonElement>(…)`, `HTMLInputElement`/`HTMLSelectElement` for `nodes.ts`), typed API row interfaces instead of `(x: any)` row callbacks — row shapes already exist server-side (`src/domain/translation/api-schemas.ts` zod schemas are the reference; mirroring them as web interfaces is preferable to inventing new shapes).
+5. `main.ts` last (largest, import flow): `File` for file params, `unknown` + narrowing for parsed JSON (`normalizeImportedEntries(raw: unknown)`), a shared `errMsg(e: unknown): string` helper in `utils.ts` replacing `e.message` catch access (preserving the existing user-facing Chinese strings verbatim), and `path?: string` for `loadReview/loadRetranslate(taskId?: any)` wrappers.
+6. Flip ESLint (see §2) only when the census reaches 0; verify with both the census grep and `pnpm lint`.
+
+## 2. ESLint `no-explicit-any` state
+
+`eslint.config.mjs` currently has one combined block for `src/**/*.ts` **and** `web/src/**/*.ts` with `"@typescript-eslint/no-explicit-any": "off"`, followed later by a `src/**/*.ts`-only block setting it to `"error"` (Round 4 comment: “web/src keeps ‘off’ … tighten separately if desired”). Verified live with `--print-config`: `web/src/main.ts` → severity 0 (off), `src/presentation/http/routes/auth.ts` → severity 2 (error).
+
+Round 5 fix (same change that lands the §1 eradication): add a web-specific block **after** the combined block (flat config: later block wins per rule for matching files):
+
+```js
+{ files: ["web/src/**/*.ts"], rules: { "@typescript-eslint/no-explicit-any": "error" } }
+```
+
+Do not flip it before the census hits 0 — `pnpm lint` (and therefore CI) would go red on 150 sites. An interim `"warn"` ratchet is possible but pointless churn; the census is small enough to finish in one pass. Note the naive grep count (151) includes the `globals.d.ts` comment line; ESLint counts code sites only, so “grep = 0” and “ESLint error = clean” must both hold after deleting `globals.d.ts`.
+
+## 3. Legacy WS `?token=` acceptance — frontend already migrated
+
+**Frontend is ticket-only already.** `web/src/main.ts:626-639`: `fetchWsTicket()` POSTs `/auth/ws-ticket` with the Bearer login token, then opens `new WebSocket(… '/ws' + '?ticket=' + encodeURIComponent(ticket))`. A grep for `?token=` / `token=` URL construction over `web/src` finds **zero** hits; `Bearer` occurrences in `web/src` are only the REST calls in `web/src/api.ts:8,24,29` and the ticket request itself (`main.ts:629`) — none on the WS URL. (Browser `WebSocket` cannot set headers, which is exactly why the ticket-in-query design exists.)
+
+**Server legacy branch remains** in `src/presentation/http/routes/auth.ts` `preHandler` (lines 82–85): if no `Authorization` header, it synthesises `Bearer ${qToken}` from `req.query.token`. Two facts widen the blast radius beyond `/ws`: this `preHandler` is global, so `?token=` is currently accepted on **every** authenticated route, not just the WS handshake; and the ticket branch (lines 76–80) is likewise global — any route carrying `?ticket=` consumes a ticket. Removal spec for Round 5:
+
+1. Delete the `qToken` synthesis (lines 83–84); keep the `Authorization: Bearer` header path untouched (REST clients in `web/src/api.ts` depend on it) and keep the ticket branch.
+2. Rewrite the stale header comment (lines 8–11) which still claims “现有 Web 客户端仍以 `?token=` 连接 /ws” — false on `feb61df` per the grep above.
+3. Flip `tests/integration/http/ws-handshake.test.ts:43-47` (“accepts /ws?token=valid”) to assert 401 rejection; the existing “rejects /ws?token=invalid” (line 80) and the ticket single-use/expiry tests (lines 54–100) already cover the replacement behaviour. `validToken` stays needed for the ticket-issuance tests.
+4. Optional hardening decision (flag, don't silently bundle): scope the `?ticket=` branch to `/ws` only, since a ticket presented to any other route is currently consumed-and-accepted. Decide explicitly in the implementation task; it is separable from the `?token=` removal.
+5. `src/presentation/http/server-app.ts:20` URL redaction already masks both `token` and `ticket` params — keep the `token` alternative as defence-in-depth even after removal.
+
+Risk is low: the only in-repo `?token=` producer left is the test being flipped. Residual risk is unseen external WS clients using `?token=` — none exist in-repo; if any deployment imports the web UI from this repo, it gets the ticket-only client automatically.
+
+## 4. Docker / CI state
+
+`Dockerfile` (multi-stage, already fixed in Round 4): build stage `node:22.21.1-alpine` + `corepack pnpm@12.11.2`, `pnpm install --frozen-lockfile`, `COPY . .`, `pnpm build`; runtime stage reinstalls `--prod`, copies `dist`, `dist-web`, `config`, creates `data/` chowned to `node`, `USER node`, `EXPOSE 3000`, `HEALTHCHECK … wget -qO- http://127.0.0.1:3000/readyz`, `CMD ["node", "dist/runtime/daemon/server.js"]`. `.dockerignore` excludes `node_modules`, `dist`, `dist-web`, `.git`, `data`, `*.sqlite`, `*.log`. `docker-compose.yml` maps `3000:3000`, mounts `./data:/app/data`, `PROXY_ENABLED=false`, `restart: unless-stopped`.
+
+`.github/workflows/ci.yml` (push + PR, `ubuntu-latest`): checkout → `pnpm/action-setup@v4` (12.11.2) → `setup-node` with `.nvmrc` + pnpm cache → `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm build` → `pnpm test`. **There is no Docker build job and no coverage step.**
+
+Local verification is currently impossible in this environment: `docker --version` reports 29.8.1, but `docker info` fails with `failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine … The system cannot find the file specified` — Docker Desktop's Linux engine is not running. Round 5 options, in preference order:
+
+1. **CI docker-build gate (durable, recommended):** add a `docker` job to `ci.yml` (`docker build .` plus a short run + `GET /readyz` smoke, or `docker/build-push-action` with `push: false`). This verifies the Dockerfile on every push/PR regardless of local daemon state — the exact failure mode (wrong Node base for `node:sqlite`) that Round 4 fixed would otherwise only be caught manually.
+2. **Local build/run** if/when Docker Desktop is started: `docker build -t translate:r5 .`, `docker run --rm -p 3000:3000 translate:r5`, then `curl localhost:3000/health` and `/readyz`, plus a WS ticket handshake smoke. Record output in the implementation PR.
+
+Either way, “Docker verified” must mean an actual image build + `/readyz` response, not a Dockerfile read-through.
+
+## 5. Coverage — absent, and not cheaply measurable today
+
+Absence is total: `vitest.config.ts` has no `coverage` block; `package.json` has no `@vitest/coverage-*` dependency; `ci.yml` has no coverage step or artifact. The probe `npx vitest run --coverage` fails immediately with `MISSING DEPENDENCY Cannot find dependency '@vitest/coverage-v8'` (exit 1), so **no baseline percentage exists and none can be produced without adding the provider package** — which is implementation work, out of scope for this audit (sole-change constraint). Cheap proxies on `feb61df`: 26 test files / 222 tests against 7,806 lines of `src/**/*.ts` and 2,557 lines of `tests/**/*.ts` (test:src line ratio ≈ 0.33).
+
+Round 5 execution: add `@vitest/coverage-v8` matched to the installed Vitest 3.x line, run once to measure, **then** set thresholds (a blind-set threshold will either fail CI immediately or be set so low it means nothing). Recommended ratchet: first PR lands the provider + `coverage: { provider: 'v8', include: ['src/**'] }` with thresholds at measured-value-minus-margin (or report-only for one PR), wires `pnpm test -- --coverage` into CI; tighten thresholds in a follow-up once the baseline is visible. Exclude `tests/**`, `src/runtime/daemon/server.ts` bootstrap glue, and generated dist from coverage scope explicitly if the first report shows them dominating.
+
+## 6. Unused-dependency candidates (deps vs imports)
+
+Complete manual cross-check of all 17 declared dependencies (8 runtime, 9 dev) against imports in `src/`, `web/src/`, `tests/`, `scripts/`, and root configs:
+
+| Dependency | Verdict |
+| --- | --- |
+| `pino-pretty` (runtime) | **Sole strong removal candidate.** Zero imports and zero string references (`transport: { target: 'pino-pretty' }` pattern) anywhere in `src/`, `scripts/`, `ecosystem.config.cjs`, or CI. `src/infrastructure/logging/logger.ts` writes via `pino.multistream` to stdout + file destination; pretty-printing is never activated. Remove it. |
+| `@types/node`, `eslint`, `tsx`, `typescript` (dev) | Appear import-less but are tooling: types are consumed implicitly by `tsc`; `eslint`/`tsx` are binaries in `lint`/`dev`/`cli`/`merge` scripts; `typescript` provides `tsc`. Keep — a naive depcheck run needs `ignore-matches` for these to avoid false positives. |
+| All other 12 | Imported: `@fastify/websocket`, `fastify`, `https-proxy-agent`, `socks-proxy-agent`, `pino`, `yaml`, `zod` (runtime); `@eslint/js`, `globals`, `typescript-eslint` (eslint config), `vite` (`web/vite.config.ts` + build script), `vitest` (28 files). Keep. |
+
+`depcheck` is not installed; the table above is the manual equivalent. The implementation PR should remove `pino-pretty` and re-run `pnpm lint && pnpm build && pnpm test` (any hidden runtime `require('pino-pretty')` would surface in tests or boot); optionally add `depcheck` as a one-off CI check with binary/type ignores so this backlog doesn't regrow silently. Note the coverage provider addition (§5) will add `@vitest/coverage-v8` to devDependencies in the same period — land the removal and the addition as separate commits so the lockfile diff stays reviewable.
+
+## 7. Prioritized Round 5 execution order + risks
+
+| Order | Work | Size / risk | Why here |
+| --- | --- | --- | --- |
+| P1 | Legacy `?token=` removal (§3): `auth.ts` branch + stale comment, flip one test | Small / low | Frontend already ticket-only; pure server-side subtraction with existing ticket tests as the safety net. Closes the long-lived-token-in-URL exposure first. |
+| P2 | Docker verification (§4): CI `docker build` + `/readyz` smoke gate; local run too if daemon available | Small / low | Independent of P1/P3; converts a Round 4 manual fix into a permanent gate. Do early because CI changes are review-cheap while P3 is in flight. |
+| P3 | Web `any` eradication (§1) + ESLint web block flip (§2) | Large / medium | The bulk of the round; touches conditional user-facing strings and the import flow. Sequence inside: DOM lib + stub deletion → `state`/`PageCtx` types → small files (`auth`, `api`, `ui`, `utils`) → pages → `main.ts` → flip `no-explicit-any: error` for `web/src/**` in the same final change. Gate every step with `pnpm lint` (includes `tsconfig.web`). |
+| P4 | Coverage (§5): add `@vitest/coverage-v8`, measure, set ratcheted thresholds, CI step | Medium / low-medium | Depends on nothing, but threshold-setting depends on the first measured run — a two-step (measure → tighten) shape that shouldn't block P3. |
+| P5 | `pino-pretty` removal (+ optional depcheck CI) (§6) | Trivial / low | Bundle last or with P4's dependency change (separate commits). Verify boot/tests after removal. |
+
+Cross-cutting risks:
+
+- **DOM-lib flip surge (P3):** adding `"DOM"` while `globals.d.ts` still exists produces duplicate-declaration errors; deleting stubs first produces hundreds of implicit-`any`/missing-name errors. Either way the intermediate state is red — land it as one commit on a branch where only the final state must be green, and keep the diff free of behaviour changes so the error list is purely mechanical.
+- **`ctx` circularity (P3):** page modules receive callbacks from `main.ts`; typing `PageCtx` by importing from `main.ts` would create a cycle. Define the context interface in `state.ts` (already imported by pages) or a leaf `types.ts`.
+- **Catch-clause string drift (P3):** many `e.message` sites feed Chinese toast text; the `errMsg(unknown)` helper must reproduce exact strings (including current `e && e.message ? … : e` fallback shapes) or UI text changes silently.
+- **Ticket-scope creep (P1):** scoping `?ticket=` to `/ws` only is a behaviour change beyond `?token=` removal; decide explicitly, don't smuggle it in.
+- **Docker daemon unavailability (§4):** if Docker Desktop stays down locally, the CI gate is not a fallback — it is the verification. Don't mark Docker “verified” from a config read.
+- **CRLF gate (all web work):** `linebreak-style: windows` is error-level for `web/src/**`; edits must preserve CRLF or `pnpm lint` fails for reasons unrelated to typing.
+- **Threshold theatre (P4):** setting coverage thresholds before measuring guarantees either red CI or meaningless numbers. Measure first, ratchet second.
+
+## Appendix — reproduction commands
+
+```bash
+git rev-parse HEAD                                   # feb61dfaecceb092ee14b27d03223109cd1cb807
+grep -rn '\bany\b' web/src --include='*.ts'          # 151 lines / 16 files (150 code + 1 comment)
+grep -rn '?token=\|?ticket=' web/src src tests --include='*.ts'
+npx eslint --print-config web/src/main.ts | grep -A2 no-explicit-any   # severity 0 (off)
+npx eslint --print-config src/presentation/http/routes/auth.ts | grep -A2 no-explicit-any  # severity 2 (error)
+docker info                                          # daemon unreachable in this environment
+npx vitest run --coverage                            # MISSING DEPENDENCY '@vitest/coverage-v8'
+pnpm lint && pnpm build && pnpm test                 # baseline: all exit 0, 222 tests passed
+```

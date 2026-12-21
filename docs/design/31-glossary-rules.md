@@ -1,5 +1,7 @@
 # 31 · 术语管理规则
 
+现状基线：2026-12-22（HEAD e621eca）
+
 > 本文是术语管理的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§5 详细）按代码事实逐层展开。
 > 术语门禁判据与保留/结算联动的权威定义在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3/§4，本文 §4 做摘要并补充匹配口径。
 > 历史旧表述（如 `keep_english`、`fixed_renderings`、5% 线性频次阈值）与已移除的跨任务自动提升均不再有效，以本文与代码为准。
@@ -90,7 +92,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 触发（导入路径，`runTaskImport` 术语阶段）：工作集非空（过滤空白词条后 `work.length > 0`）且 `skipTermAnalysis !== true`。纯本地正则处理，无联网翻译（导入期只复用已有译文）。
 
 1. **分块聚合**：文本按 `TERM_CHUNK=200` 分片；逐片收集未过滤频次与大小写词频（`collectTermCaseCounts`：候选同款正则的大写计数 `capitalized`，以及长度 ≥2 的全小写 token 计数 `lowercase`，句首孤立单大写词同样不计入候选）；跨片计数用 `mergeTermCaseCounts` 合并；频次按术语原文 `f.term` 精确归并（大小写不同视为不同候选，不折叠），收尾按全量条目数统一阈值过滤。
-2. **模式匹配**：`/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g` 匹配大写开头短语，长度 ≥2；>6 词、重复 token 短语（同一词 ≥3 连写/整短语重叠）丢弃；句首孤立单大写词不计（多词短语不受影响）；周几与月份等常见时间专名（`Monday..Sunday`、`January..December`，21 个词，大小写精确）单 token 直接丢弃。
+2. **模式匹配**：`/\b[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\b/g` 匹配大写开头短语，长度 ≥2；>6 词、重复 token 短语（同一词 ≥3 连写/整短语重叠）丢弃；句首孤立单大写词不计（多词短语不受影响）；周几与月份等常见时间专名（`TIME_NOISE_WORDS`：`Monday..Sunday` 7 个 + `January..December` 12 个，共 **19 个词**，大小写精确）单 token 直接丢弃（`candidate-extractor.ts`）。
 3. **停用/功能词过滤**：`STOP` 集管单词与首词（全停用词短语、首词为停用词的短语丢弃）；`FUNCTION_WORDS` 管多词短语任意位置，含核心功能词即判句子碎片整短语丢弃。
 4. **大小写一致性（按词计数比较）**：判断单位是候选的每个组成词，比较该词的全小写计数 `lowercase` 与作为候选词出现的大写计数 `capitalized`；仅当某个组成词 `lowercase >= capitalized`（小写出现次数不少于大写候选次数）时整条排除。原本只在全文中零星出现小写形式（如 `Katelyn` 大写 279 次、小写 2 次）的人名/地名不再被误杀；从未出现过小写时 `lowercase = 0 < capitalized`，不会排除。
 5. **频次自适应阈值**（`adaptiveMinCount`，以条目数 N 为据）：
@@ -137,7 +139,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 ### 4.2 占位符 ⟦T{n}⟧
 
-常开：`claimBatch` 认领时加载适用术语（任务级覆盖全局，原文精确去重、长术语优先），按统一匹配器把每处命中替换为独立编号 `⟦T{n}⟧`（keep/fixed 用同一词边界规则）；原文已含 `⟦T{n}⟧` 的整条跳过；翻译节点返回严格计数（每 token 恰一次、无游离）后还原，失败走 `term-placeholder` 门禁失败换翻译节点链。探针结论见 28 号文档。
+术语占位符当前**常开、无配置开关**，发送前替换与收方还原的权威实现定义在 [33-node-management.md](33-node-management.md) §4「发送」（`send-text.ts`）。本文只保留术语侧摘要：`claimBatch` 认领组批时使用当前术语快照的 `batchTerms`（任务级覆盖全局、原文精确去重），把源文中命中的 keep 术语原文与译文非空的 fixed 术语替换为独立编号 `⟦T{n}⟧`（keep 还原为术语原文，fixed 还原为固定译文）。命中筛选走统一匹配器 `containsTerm`/`replaceTermMatches`，随后由 `applyTermPlaceholders` 按术语长度降序依次替换；fixed 译文为空的术语不占位，原文已含 `⟦T{n}⟧` 的整条跳过占位替换。翻译节点返回后按严格计数还原（每个预期 token 恰出现一次、无游离 token；引擎常见改形先归一化）；失败项名 `term-placeholder`，按术语门禁失败处理：候选不写入 `entry_versions`，继续换翻译节点收集；节点统计在本次运行结束时汇总为 `nodeStats.placeholderStats: {checks, passed, failed, reasons, strings}`（运行中按节点累计 `placeholderChecks/Passed/Failed/Reasons/Strings`）。仅 keep 占位符失败且 fixed 占位符完整时，仍可走保留原文自动判定（判据见 30 号 §4.1）；fixed 占位符失败不放行。
 
 ### 4.3 术语门禁（`checkTermGate`）
 
@@ -147,6 +149,13 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 - **长术语优先**：长术语命中时，其子串短术语不单独判（防重复计罚）；
 - **语义检查同口径**：`semanticChecks` 的 `contains-fixed-*`、`isSourceEntirelyFixedTerms` 也通过统一匹配器与长术语优先判断，不再以裸字符串包含/切分判术语；
 - 完整结算与保留联动见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §2.3/§4；自动保留原文判定 `keepOriginalHit` 同样使用统一匹配器。
+
+### 4.4 作用域与运行期快照缓存
+
+- **作用域**：`glossary.task_id=''` 为全局行，其余为任务级行；同一术语任务级行覆盖全局行。运行翻译加载时按 `SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC` 读取（任务级在前），再按原文精确去重（首个生效；大小写不同是不同术语），`kind='fixed'` 取 `fixed`、其余归一为 `keep`，`translation = target ?? term`。
+- **运行级术语缓存**（`run-translation.ts` 的 `loadGlossarySnapshot`）：每个运行实例一份局部缓存，默认 **5 秒 TTL**；TTL 内批次认领、逐条门禁、保留判定、QA 语义选项都读同一快照。TTL 到点重查数据库，但只有术语内容变化才重建快照；术语列表（term/kind/translation，含顺序）逐项相同则由 `sameGlossaryTerms` 判定复用上一快照的派生数据（只刷新 `at` 时间戳），不重复构建索引。术语在运行中变更时，新值最迟在下一个 TTL 到期后的查询生效；TTL 窗口内仍可能使用旧快照。
+- **快照内容与复用**（`src/application/translation/glossary-snapshot.ts`，HEAD 0bf1f14 优化）：`buildGlossarySnapshot(terms, at)` 一次性构建 `gateIndex`（术语门禁索引）、`qaOptions`（`fixedTerms`/`coverageTerms`/`allowedResidueWords`）、`qaIndex`（语义检查预建索引，作为 `semanticChecks` 第五参传入）、`batchTerms` 与 `keepTerms`；此后本运行内所有条目、所有批次共享这些不可变结构，不再逐条或逐批重建。快照按内容复用，**不是每个任务重建一次、也不是每批重建一次**。
+- **全量校验路径**（`validate-all.ts`）：单次 `validateAllEntries` 调用开始时读一次全局+任务行（不走运行时 5s TTL 缓存），本轮校验内只构建一次 `qaOptions`/`qaIndex`/`termGateIndex`，所有条目与分页复用。增量校验签名 `termsDigest` 由本轮适用术语集（term/kind/translation）计算，术语集变化即令签名失效并重判相关存量。
 
 ## 5. 详细：术语翻译、变更重置与补译
 
@@ -167,11 +176,16 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 审计：术语新增/修改、删除、批量删除、翻译、单条翻译、一键翻译、补译任务完成与重译影响标记均写 `audit_log`，动作前缀 `glossary.`（`upsert` / `delete` / `batch-delete` / `translate` / `translate-single` / `translate-all` / `translate-pending` / `retranslate-affected`）；`taskId` 记录作用域任务 id（全局/全部为 `NULL`），`target` 为术语名（批量删除为 `batch-delete`），补译任务结束由 `system` 记录，`result` 按状态为 `ok`/`cancelled`/`failed`。翻译类元数据含作用域、译文摘要、翻译节点、重置数量与 `skippedManual`；单条翻译记录实际解析翻译节点 `resolvedNodeId` 与是否 `fallback`；术语联动/重译标记默认跳过人工台账条目，显式 `includeManual` 生效时同步记录。
 
-变更联动重置（`resetEntriesForGlossaryChange`）口径：
+### 术语变更联动
 
-- 命中原词条的源文判定统一走 `containsTerm`（大小写敏感 + 词边界）；全局变更同时扫描全局与任务级；任务级变更仅扫该任务。
-- 命中且已结算（translated/retranslated/failed/kept_original 等，`no_translation` 自动联动跳过）、非人工保持（`manual_keep` 豁免）的条目重置为 `needs_retranslate`（`state_reason=glossary`，保留旧译文待回退）并入队；新译文已符合术语约束的条目不重置。`no_translation` 不参与自动术语联动，仅人工经显式强制重译入口重置（见接口 `includeNoTranslation`）。
-- 新增术语、切换 keep/fixed、修改 fixed 译文、删除术语均走同一规则；完全未变不重置；全局变更跳过仍有同名任务级术语行的任务。接口返回 `reset`/`resetTotal` 计数。
+`resetEntriesForGlossaryChange(term, matchKinds, taskScope, opts)`（`glossary-routes.ts`）+ `markLedgerRetranslate`（`repositories/ledger.ts`）：
+
+- **扫描范围**：`findLedgerEntriesBySourceContains` 按源文 `instr(source, term)` 大小写敏感预筛，再用统一匹配器 `containsTerm`（含 ASCII 词边界）确认；全局变更扫所有任务，任务级变更只扫该任务。全局变更时，仍保有同名任务级术语行的任务默认跳过（由任务级行治理；`skipTasksWithTaskLevel:false` 除外）。
+- **状态门槛**：只重置已结算的 `translated` / `retranslated` / `kept_original` / `failed`（`RESETTABLE_LEDGER_STATES`）。运行中仍在飞的条目台账状态是 `untranslated` / `needs_retranslate`，不在重置范围；`no_translation` 也不参与自动联动。人工条目（`origin='manual'` 或 `state_reason='manual_keep'`）跳过并计入 `skippedManual`。
+- **重置内容**：`markLedgerRetranslate` 把状态改为 `needs_retranslate`（`state_reason='glossary'`）并入队 pending；**目标为空（NULL/空白）时为 `untranslated`**（reason 清空，仍确保 pending 入队）；**target 不修改**；`markLedgerRetranslate` 会清除该条目的 `entry_versions` 版本行；`done` 任务回置为 `pending`。新译文已满足约束的条目跳过（fixed 新译文已含于 target；keep 新规则 target 已含术语原文）。
+- **触发时机**：新增术语、keep/fixed 切换、修改 fixed 译文（含空 fixed 自动补译成功回填）、删除术语；完全未变不重置。`POST /glossary/:term/translate` 另把任务状态显式回置 `pending`（见上表）。
+- **是否自动重启**：**不会自动启动运行**。术语变更只标记状态并入队；若任务本轮的 worker 已跑空结束，不会自动调度新一轮，需要用户再次触发 `POST /tasks/:id/run`（`runTask` 入口允许 `pending/paused/failed/done`，会回滚残留 `claimed` 为 `pending` 并为 `needs_retranslate` 补队列）。若任务仍在运行、worker 未退出，新加入的 pending 行会被存活的 worker 自动领取。
+- **运行中新增台账行不被本次运行感知**：`runTask` 在异步体开头一次性读取 `ledger` 构建 `byIdx` 快照（idx→source）；运行期间新插入的台账行不在此次运行的 `byIdx` 中，本次运行不会翻译它（即使队列里有 pending 行）。
 
 删除 `DELETE /glossary/:term`（路由不声明 body schema：前端 DELETE 默认无请求体，`taskId`/`retranslateAffected` 支持 query 或可选 JSON body）：
 

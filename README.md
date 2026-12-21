@@ -6,43 +6,47 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Fastify](https://img.shields.io/badge/Fastify-000000?logo=fastify&logoColor=white)](https://www.fastify.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Default Port](https://img.shields.io/badge/port-62163-blue)](docs/design/30-filtering-and-gates.md)
+[![Default Port](https://img.shields.io/badge/port-62163-blue)](docs/implementation/19-deployment.md)
 
-把一部几十万词条的长篇作品交给翻译引擎，最怕的不是慢，而是**中途断了就得重来、译坏了没人拦、译完了对不回原文件**。TransLedger 为此而生：它把导入的每一行文本变成台账里的一条记录——状态、译文、历史版本、用过的翻译节点、失败原因、每一次尝试都落盘保存；关机、断网、换机器，重启后从断点接着跑。相同原文只翻一次，术语与标签被门禁守住，译完按导入时的原文件形状逐行回填。
+TransLedger 把长篇翻译变成一本可追溯的账：导入的每一行都成为台账里的一条记录，译文、历史版本、使用的翻译节点、失败原因和每次尝试都落入 SQLite；暂停、重启或换机器后按台账与队列续跑。相同原文只翻一次，术语与标签由门禁守住，导出时按导入时的原文件形状逐行回填。
 
-无论是 RPG Maker 工程、Twine 叙事、游戏脚本，还是成千上万行的普通文本，TransLedger 都把它当成一本要长期经营的账：**导入有据、翻译有门禁、失败有出口、导出有形状**。
+它适合 RPG Maker 工程、Twine 叙事、游戏脚本和成批的普通文本——**导入有据、翻译有门禁、失败有出口、导出有形状**。
 
 ---
 
-## ✨ 核心能力
+## ✨ 功能
 
-- 📥 **增量导入与复用** —— 基于已有任务创建新任务时，相同原文直接继承已翻译完成的译文，只翻新增与变更部分；任务内同原文也只翻一次（运行复用），不重复消耗翻译节点配额。
-- 📦 **ZIP 保形往返** —— 一层或多层目录的 txt/json 压缩包按原结构导入，导出时逐文件回填：目录层级、文件格式、键序、缩进、未解析文件全部原样还原，整包完整还原。
-- 🧾 **台账状态机** —— 每条词条有明确状态与诊断原因（未翻译 / 翻译完成 / 需重译 / 待选择 / 无需翻译 / 保留原文 / 翻译失败），历史译文版本留痕可回选，暂停、续跑、删除都有确定的归宿。
-- 🛡️ **双重门禁** —— 术语门禁守住人名与固定译法（keep 保留原文、fixed 须用指定译文）；结构/语义门禁检查占位符、特殊字符运行、HTML/Twine 标签序列与长度比例，标签名被译、宏被吞都会被拦下。
-- 📚 **术语治理** —— 导入自动抽取候选术语并按频次自适应过滤；继承基任务术语再补新词；删除保留术语时，相关词条自动设为需重译（译文不改）；
-- 🔀 **翻译节点与代理调度** —— 多翻译节点按优先级与失败率轮换，先选代理端点再选翻译节点，失败只换翻译节点、全失败才冷却；代理支持订阅导入、控制台手动添加端点、定时刷新、健康检查、备选池自动补齐与订阅失败自动下线。
-- ♻️ **过滤前置** —— 纯数字、代码行、调用表达式、控制码、ID、notetag 等无需翻译的文本在导入时就被分流，不浪费翻译节点调用；任务列表页提供全局「过滤代码片段」开关（默认开启），关闭后仅放行代码类（`code`）规则、数字/ID/命令仍跳过；译文等于原文的拟声/感叹/专名短语有逃生门，不会卡在门禁失败里无限重试。
-- 🔍 **全量校验审校** —— 一键审校翻译完成条目的门禁合规度，并通过审校释放被误判的终态（误保留、门禁未过、误跳过、误标记），存量账目越用越干净。
+- 📥 **导入与增量复用** —— 支持 TXT、JSON、ZIP（txt/json，可多层目录）。基于已有任务创建新任务时继承已翻译语料与术语，只处理新增/变更部分；同一任务内相同原文复用已完成的译文，不重复消耗节点配额。
+- 📦 **保形导出** —— TXT/JSON 按导入的分隔符与结构回填；ZIP 逐文件还原目录层级、键序、缩进、注释与无法解析的文件。
+- 🧾 **台账状态机** —— 状态含 `untranslated`、`translated`、`retranslated`、`needs_retranslate`、`manual_keep`、`kept_original`、`no_translation`、`failed` 等；历史译文版本留痕，可在审校页回选版本；状态迁移见 [34 · 词条状态管理](docs/design/34-entry-state-management.md)。
+- ♻️ **过滤前置（代码片段开关可配）** —— 纯数字、ID/路径、命令、调用表达式、notetag 等无需翻译文本在入队前被分流；任务列表工具栏的「过滤代码片段」开关（默认开启，全局生效）关闭后只放行 `code` 类规则，其余规则仍生效。影响之后的新导入以及「全量校验」释放的存量词条。
+- 📚 **术语治理** —— 导入时自动抽取候选；支持任务级与全局术语（keep 保留原文 / fixed 指定译文）；术语变更会使已结算的受影响词条自动重译入队；运行和校验使用同一份术语快照。详见 [31 · 术语管理规则](docs/design/31-glossary-rules.md)。
+- 🛡️ **双重门禁** —— 术语门禁守住人名与固定译法（发送时以 `⟦T{n}⟧` 占位符携带并在返回后严格校验还原）；结构/语义门禁检查占位符、特殊字符、HTML/Twine 标签序列与长度比例，未通过可重译或人工选版。详见 [30 · 翻译过滤与质量门禁](docs/design/30-filtering-and-gates.md)。
+- 🔀 **翻译节点与代理池** —— 内置 8 个免费适配器和 `local-llama` 本地适配器（默认关闭；付费适配器当前不在实现内）；节点可启停并设优先级，调度器按优先级与失败率选节点，失败会冷却、连续失败升级熔断（CLOSED / OPEN / HALF_OPEN，全部节点失败后本轮统一冷却），批次与并发上限参与调度。代理池支持订阅导入、手动添加端点、健康检查、延迟优先轮询/纯轮询/固定最快策略；达到阈值后端点降级、休眠并退避复测（不会物理删除）。详见 [32 · 代理池](docs/design/32-proxy-pool.md)、[33 · 翻译节点管理](docs/design/33-node-management.md)。
+- 🧮 **全局并发与调度** —— 所有任务共享全局并发预算（默认 5，可在设置中调整为 1–200，下次开始翻译时生效）；每个任务有独立的工作目录与队列，节点调用受节点上限和全局预算约束。
+- 🔍 **全量校验审校** —— 手动「全量校验」对账目中的已完成/保留/重译条目复检门禁并释放误判终态；增量导入时只校验非复用条目。审校页列出待选择版本的 `retranslated` 条目供人工定版。详见 [35 · 导入任务完成流程与自动质量校验](docs/implementation/35-task-import-completion-flow.md)。
+- 📡 **进度刷新** —— 服务端提供 WebSocket `/ws`（先 `POST /auth/ws-ticket` 取一次性票据）并每 3 秒广播任务/节点进度；当前前端（HEAD `e621eca`）的连接与重连代码已写好，但缺少首次 `connectWs()` 调用，任务页实际由每 4 秒一次的轮询兜底（页面可见且有导入/运行中任务时）。没有 SSE 或事件回放。详见 [11 · Web UI 与认证](docs/design/11-web-ui.md)。
+- 🔐 **认证** —— `AUTH_ENABLED` 默认开启（仅显式设为 `false` 关闭），默认管理员为 `admin` / `admin`，**生产环境请务必通过环境变量修改**。
+- 🗃️ **产物管理** —— 任务导出的 JSON/TXT/ZIP 会登记到「产物管理」页，受保留期约束（默认 7 天，可设 1–3650 天）；删除有译文的任务时会尽力先导出并登记可下载产物，再延迟约 5 分钟清理（导出失败不会取消删除）。
 
 ## 🗺️ 流水线一图看懂
 
 ```mermaid
 flowchart LR
-    A[导入 TXT / JSON / ZIP] --> B{增量复用命中?}
+    A[导入 TXT / JSON / ZIP] --> B{命中增量复用?}
     B -- 是 --> C1[继承译文与状态]
     B -- 否 --> C2{命中跳过规则?}
     C2 -- 是 --> C3[no_translation 不入队]
-    C2 -- 否 --> D[入队未翻译]
-    D --> E{同 hash 已有翻译完成兄弟?}
-    E -- 是 --> F[复用译文走门禁]
+    C2 -- 否 --> D[入队 untranslated]
+    D --> E{同 hash 已有译文?}
+    E -- 是 --> F[复用译文并过门禁]
     E -- 否 --> G[翻译节点翻译]
     F --> H{术语 + QA 门禁}
     G --> H
-    H -- 过 --> I[入账为翻译完成]
+    H -- 通过 --> I[translated 入账]
     H -- 未过 --> J{保留判定 / 无可译形态?}
-    J -- 是 --> K[kept_original]
-    J -- 否 --> L[retranslated 待选择]
+    J -- 是 --> K[kept_original / no_translation]
+    J -- 否 --> L[retranslated 待选版 或 空译文回 untranslated]
     I --> M[按原文件形状导出]
     K --> M
     C3 --> M
@@ -59,17 +63,97 @@ pnpm build
 
 # 启动守护进程（默认端口 62163）
 pnpm start
-# 打开控制台
-open http://localhost:62163/ui
 ```
 
-开发模式（直接跑 TypeScript、免构建）：
+浏览器打开 <http://localhost:62163/ui>，使用默认账号 `admin` / `admin` 登录。**部署到共享或公网环境前请先修改默认凭据**：
 
 ```bash
-pnpm dev    # tsx src/runtime/daemon/server.ts
+# Linux / macOS
+ADMIN_USER=ops ADMIN_PASS='请换成强口令' pnpm start
 ```
 
-启动后在 **任务列表** 导入文件或 ZIP 包，点「开始翻译」即可开跑；术语、翻译节点、代理与运行日志都在左侧栏目里管理。
+```powershell
+# Windows PowerShell
+$env:ADMIN_USER='ops'; $env:ADMIN_PASS='请换成强口令'; pnpm start
+```
+
+生产环境建议放在 HTTPS 反向代理之后并设置 `TRUST_PROXY=true`；完全关闭登录（仅限可信本机）使用 `AUTH_ENABLED=false`。
+
+开发模式直接运行 TypeScript（免构建，前端需另行构建或在另一终端跑 `pnpm watch:web`）：
+
+```bash
+pnpm dev
+```
+
+## 📖 使用方式
+
+### 1. 导入任务
+
+1. 登录后进入 **任务列表**。工具栏里选择「导入文件」（支持 `.txt`、`.json`、`.zip`），按需要勾选/取消「过滤代码片段」，点击 **「导入并创建任务」**。
+2. 若希望复用已有任务的译文与术语，使用「基于任务」并选择基任务：相同原文直接继承译文与状态，只翻译新增/变更部分，导入完成后仅对非复用条目执行自动校验。
+3. 导入进度显示在导入区；失败时可点「重试导入」。导入/文件校验的限额与失败原因以 [12 · API 契约](docs/design/12-api.md)、[29 · ZIP 导入与导出](docs/design/29-zip-import-export.md) 为准。
+
+支持的输入格式：
+
+- **TXT**（rvpacker 风格）：每行一条；原文与已有译文以 `<#>` 分隔，无分隔符的行按原文导入，`<!>` 注释行原样保留。
+- **JSON**：字符串数组按未翻译原文导入；`{ "source", "target"? }` 对象数组可带入已有译文；也支持对象映射写法。
+- **ZIP**：压缩包内为 txt/json，可含多层目录与公共顶层目录；导入后按原路径、原格式、键序与缩进导出，无法解析的文件跳过并原样带回。
+
+### 2. 管理术语、节点与代理
+
+- **术语页**：查看导入时自动抽取的候选与术语表；支持任务级/全局术语、keep/fixed 两种处理方式、术语译文的批量补译（后台任务可查看进度）。新增/删除术语会自动标记受影响的已结算词条为 `needs_retranslate` 并补入队列；若任务已经跑空结束，需要再次点击「开始翻译」。
+- **翻译节点页**：查看/启停内置节点；内置免费节点 8 个，默认启用 `google-free`、`google-internal`、`bing`；`local-llama` 与其余节点默认关闭。
+- **代理池页**：配置代理开关、订阅链接、手动添加端点、刷新间隔、健康检查阈值与候选策略。**代理设置保存后写入待应用快照，下一次开始翻译时才统一生效**；健康检查失败的端点按阈值降级→休眠→退避复测，不会被物理删除。
+- **全局并发**：设置页中的全局并发数（默认 5，1–200）在下一次开始翻译时生效；启用代理时，实际并发还受可用备选端点数限制。
+
+### 3. 开始翻译与运行控制
+
+- 在任务行点击 **「开始翻译 / 继续翻译 / 重新翻译」**：分别对应首次启动、从暂停/中断处恢复、已完成任务的重新运行。运行中或导入中的任务不可重复启动。
+- 运行中可 **暂停**（等待当前批次停止）或 **取消**；暂停/取消后可再次开始，进度来自持久化的队列与台账，重启守护进程后不会丢失。
+- 当前任务页通过每 4 秒轮询（仅页面可见且存在导入/运行中任务时）刷新进度，进度本身来自持久化的队列与台账，刷新页面或重启守护进程后不会丢失；服务端 WebSocket 推送与客户端连接代码见 [11 · Web UI 与认证](docs/design/11-web-ui.md)。
+
+### 4. 校验、重译与选版
+
+- **全量校验**（可通过接口或审校页面触发）：逐条复检账目，按门禁规则把误判终态释放回 `no_translation`/`untranslated`，或标记 `needs_retranslate`；支持异步任务与进度/取消。
+- **审校页**：集中处理 `needs_retranslate` 与其他需人工确认的条目；`retranslated` 且已有候选版本的条目可对比并选定最终译文。
+- 门禁结果与状态语义以 [30 · 过滤与门禁](docs/design/30-filtering-and-gates.md)、[34 · 状态管理](docs/design/34-entry-state-management.md) 为准。
+
+### 5. 导出、产物与删除
+
+- **下载产物**：在任务行导出，格式与导入一致（JSON / TXT / ZIP，默认跟随任务格式）；同时登记到「产物管理」页，可在保留期内再次下载或删除记录。
+- **删除任务**：未开始翻译的任务立即删除；正在导入的任务先取消导入再删除；已有译文的任务先生成可下载产物并登记到「产物管理」，约 5 分钟后由后台清理；正在运行的任务须先暂停并等待批次停止。操作不可撤销。
+- 产物保留期默认 7 天（1–3650 天），在「产物管理」页设置；已过期产物后端不再返回。
+
+### 6. 日志与审计
+
+- **日志页**：查看运行日志（轮转文件与内存缓存），可切换日志级别；日志文件按大小同步轮转（默认单文件 10MB），已轮转文件超过 1 小时压缩，日志文件与审计记录保留期默认 30 天。详见 [10 · 日志与审计追溯](docs/design/10-logging-audit.md)。
+- **审计页**：按参与者、动作、结果、任务、时间、关键词筛选审计记录，支持 CSV 导出。`audit_log` 记录导入/校验、译文与状态变更、术语操作、代理端点与订阅移除、人工操作等。
+
+### 7. HTTP API 与命令行
+
+所有接口挂在根路径下（**没有 `/api` 前缀**）。除 `/`、`/ui`、`/app`、`/web/*`、`/health`、`/readyz`、`/auth/login` 与 WebSocket 握手外，开启认证时都需要 `Authorization: Bearer <token>`：
+
+```bash
+# 登录获取令牌（默认 admin/admin，请先修改）
+TOKEN=$(curl -s -X POST http://localhost:62163/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"username":"admin","password":"admin"}' | node -pe 'JSON.parse(fs.readFileSync(0)).token')
+
+curl -H "Authorization: Bearer $TOKEN" http://localhost:62163/tasks
+```
+
+- 实时推送（服务端已就绪，前端接通状态见上文）：先 `POST /auth/ws-ticket` 取一次性票据（60 秒有效），再连接 `/ws?ticket=<ticket>`。
+- 端点总览、请求/响应结构、状态码与错误格式见 [12 · API 契约](docs/design/12-api.md)。
+
+命令行工具（独立于 Web 流水线的轻量入口）：
+
+```bash
+# 逐行翻译 JSONL（每行含 idx 与 source/text），仅使用 GoogleFreeNode
+pnpm cli run --input in.jsonl --output out.txt --db data/translate.sqlite [--profile config/profiles/default.json]
+
+# 从 SQLite 按任务 ID 合并输出译文
+pnpm merge --db data/translate.sqlite --task <taskId> --output out.txt
+```
 
 ## 🐳 部署方式
 
@@ -77,10 +161,12 @@ pnpm dev    # tsx src/runtime/daemon/server.ts
 
 ```bash
 docker build -t transledger .
-docker run -d --name transledger -p 62163:62163 -v transledger-data:/app/data transledger
+docker run -d --name transledger -p 62163:62163 \
+  -e ADMIN_USER=ops -e ADMIN_PASS='请换成强口令' \
+  -v transledger-data:/app/data transledger
 ```
 
-或用 Compose（含数据卷持久化）：
+或使用 Compose（含数据卷持久化）：
 
 ```bash
 docker compose up -d --build
@@ -103,62 +189,76 @@ pnpm build
 pnpm watchdog   # node dist/runtime/watchdog/watchdog.js
 ```
 
+更完整的部署、备份、反向代理与故障排查见 [19 · 部署与运维](docs/implementation/19-deployment.md)。
+
 ## ⚙️ 配置
 
-全部通过环境变量注入（真实环境变量优先，见 `src/config/env.ts`）：
+全部通过环境变量注入（真实环境变量优先，见 [src/config/env.ts](src/config/env.ts) 与 [19 · 部署与运维](docs/implementation/19-deployment.md)）：
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `PORT` | `62163` | 守护进程监听端口 |
 | `DB_PATH` | `data/translate.sqlite` | SQLite 台账路径 |
-| `LOG_PATH` / `LOG_LEVEL` | 守护进程日志路径 / 级别 | 运行日志输出 |
-| `AUTH_ENABLED` | 按环境 | 是否启用登录鉴权 |
-| `ADMIN_USER` / `ADMIN_PASS` | 内置默认账号 | 鉴权开启时的管理员凭据 |
-| `PROXY_ENABLED` | `false` | 代理池总开关初值 |
-| `TRUST_PROXY` | 按部署 | 反代可信配置 |
+| `LOG_PATH` | `data/daemon.log` | 运行日志文件路径 |
+| `LOG_LEVEL` | 生产 `info` / 其他 `debug` | 运行日志级别 |
+| `LOG_MAX_BYTES` | `10485760`（10MB） | 单日志文件大小上限，超限同步轮转 |
+| `AUTH_ENABLED` | 开启（仅 `false` 关闭） | 是否启用登录鉴权 |
+| `ADMIN_USER` / `ADMIN_PASS` | `admin` / `admin` | 管理员凭据；默认值会输出告警，请务必修改 |
+| `PROXY_ENABLED` | `false`（仅 `true` 开启） | 代理池总开关初值 |
+| `TRUST_PROXY` | `false`（仅 `true` 开启） | 是否信任反向代理的 `X-Forwarded-For` |
+| `PROXY_IP_RATE_PER_SEC` | `10` | 代理出口 IP 限速（0 关闭） |
+| `PROXY_IP_BURST` | `20` | 代理出口 IP 突发容量（正整数） |
+| `NODE_ENV` | `development` | `development` / `production` / `test` |
+| `TRANSLATE_MEM_LIMIT_MB` | `2048` | 翻译相关内存限额（MB） |
+| `TRANSLATE_LOOP_MEDIUM_MS` / `TRANSLATE_LOOP_HIGH_MS` | `250` / `1000` | 事件循环延迟中/高压阈值（毫秒） |
+| `TRANSLATE_MEM_PRESSURE_PCT` / `TRANSLATE_MEM_RELEASE_PCT` / `TRANSLATE_MEM_HOLD_PCT` | `80` / `65` / `60` | 内存压力、释放、保持阈值（%），参与全局并发调节 |
 
-翻译节点、全局并发数、代理阈值等业务配置在控制台页面内维护，其中代理设置采用**待应用快照**语义：保存只写快照，下一次翻译运行开始时统一生效。
+翻译节点、术语、全局并发数、代理阈值、日志级别与产物/日志保留期在控制台页面内维护并持久化到 `app_settings` 等表；代理设置采用「待应用快照」语义：保存只写快照，下一次翻译运行开始时统一生效。
 
 ## 🗂️ 目录结构
 
 ```text
 src/
-  domain/          纯逻辑：文本规则、术语、状态枚举（无 IO）
+  domain/          纯逻辑：文本规则、术语、状态枚举、类型（无 IO）
   application/     应用服务：导入结算、翻译运行、调度、代理池、QA 门禁、队列
-  infrastructure/  存储(SQLite)、翻译节点适配器、代理抓取、日志
-  presentation/    HTTP 路由、CLI、WebSocket 推送
-  runtime/         daemon 守护进程入口、watchdog
-web/               控制台前端（原生 TS + Vite，深色侧栏布局）
+  infrastructure/  存储（SQLite 仓储与迁移）、翻译节点适配器、代理抓取、日志、WS 推送
+  presentation/    HTTP 路由与静态资源服务、CLI
+  runtime/         daemon 守护进程、watchdog
+  config/          env 与 profile 加载
+web/               控制台前端（TypeScript + Vite；源码在 web/src/）
 docs/              分层文档：product / architecture / design / implementation / audits
-tests/             单元与集成测试（Vitest）
+tests/             单元与集成测试（Vitest）；端到端（Playwright）在 tests/e2e/
 config/            默认配置（config/default.json）
-data/              运行时数据：台账数据库、任务侧车文件、最终产物
+data/              运行时数据：SQLite 台账、任务侧车文件、产物（默认位置）
 ```
 
-## 🛠️ 开发命令
+## 🛠️ 开发与测试
 
 | 命令 | 说明 |
 | --- | --- |
 | `pnpm dev` | 开发模式启动守护进程（tsx 直跑） |
-| `pnpm build` | 构建服务端（tsc）与前端（vite → `dist-web/`） |
+| `pnpm build` | 构建服务端（tsc）与前端（Vite → `dist-web/`） |
 | `pnpm start` | 运行构建产物 `dist/runtime/daemon/server.js` |
 | `pnpm lint` | ESLint + 三套 tsconfig 类型检查（main/test/web） |
 | `pnpm test` | Vitest 全量测试 |
 | `pnpm test:coverage` | 带覆盖率阈值的测试（CI 同款） |
-| `pnpm test:e2e` | Playwright 浏览器回归（先构建并启动真实守护进程；CI 的 `e2e` job 执行，本地需安装 Chromium） |
-| `pnpm cli` | 命令行运行入口（`src/presentation/cli/run.ts`） |
-| `pnpm merge` | 译文合并导出工具 |
+| `pnpm test:e2e` | Playwright 浏览器回归（先构建并启动真实守护进程；需安装 Chromium） |
+| `pnpm cli` / `pnpm merge` | 命令行工具入口（见上文用法） |
+
+2026-12-22（HEAD `e621eca`）本机实测：Vitest **103 个测试文件、1201 条用例通过**（约 21s）；Playwright `--list` 共 **11 个 spec、29 条用例**。若在受限沙箱终端里 Vitest 报 `EPERM` 加载配置，请换用普通终端或放开进程创建权限（属于沙箱限制，不是用例失败）。
 
 ## 📚 文档地图
 
-先从概览层入手，细节按需下钻——每个主题只有一份权威文档：
+文档采用单一维护原则：每个主题只有一份现行权威文档，历史设计稿与审计报告只在归档中保留。
 
-- [30 · 翻译过滤与质量门禁](docs/design/30-filtering-and-gates.md) —— 跳过规则、结构/语义/术语门禁、结算摘要
-- [31 · 术语管理规则](docs/design/31-glossary-rules.md) —— 抽取、频次策略、继承补充、删除联动
-- [32 · 代理池](docs/design/32-proxy-pool.md) —— 订阅刷新、健康检查、备选池与配置快照
-- [33 · 翻译节点管理](docs/design/33-node-management.md) —— 翻译节点注册、调度策略、批量组装与全局并发
-- [34 · 词条状态管理](docs/design/34-entry-state-management.md) —— 状态值域、转移表、版本留痕与操作面
-- [完整文档索引](docs/README.md)
+- [文档中心（索引）](docs/README.md)
+- [系统架构、模块地图与功能追溯](docs/architecture/system.md) —— 当前系统全貌与代码地图
+- [12 · API 契约](docs/design/12-api.md) —— 端点总览、鉴权与错误格式
+- [11 · Web UI 与认证](docs/design/11-web-ui.md) —— 页面与交互
+- [30 · 翻译过滤与质量门禁](docs/design/30-filtering-and-gates.md) —— 跳过规则、代码片段开关、门禁
+- [31 · 术语管理规则](docs/design/31-glossary-rules.md) —— 抽取、作用域、继承与变更联动
+- [32 · 代理池](docs/design/32-proxy-pool.md) · [33 · 翻译节点管理](docs/design/33-node-management.md) · [34 · 词条状态管理](docs/design/34-entry-state-management.md)
+- [历史设计档案（合并版）](docs/audits/design-history-archive.md) · [架构审计归档](docs/audits/architecture-audit-archive.md)
 
 ## 👤 作者与协议
 

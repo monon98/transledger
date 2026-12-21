@@ -1,5 +1,7 @@
 # 英文术语表（与代码标识对照）
 
+> 现状基线：2026-12-22（HEAD e621eca）
+
 > **本表为全局唯一权威版本，全仓只维护这一份。** 各文档正文以中文名称为主、代码标识首次出现时括注，不再自维护术语对照表；需要对照时链接本表。新增代码标识 / 状态值 / 字段名时，先在本表登记一行，再在文档中使用。
 
 ## 维护约定
@@ -29,9 +31,18 @@
 | `translate-all` | 一键翻译队列 | `POST /glossary/translate-all` 异步翻译当前作用域全部 `fixed` 术语；返回 `jobId`，复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消 |
 | `translateTermConsensus` | 术语多翻译节点共识 | 单条/一键/自动/批量补译对最多 3 个已启用翻译节点并行直译并投票，最高票胜出；`votes*2 > sampled` 为一致，并列按翻译节点顺序取先出现者 |
 | `detectGlossaryConflicts` | 术语冲突检测 | `GET /glossary/conflicts` 只读返回 `kind`（同词跨作用域类型冲突）、`target`（同词多个非空 fixed 译文）、`case`（仅大小写不同的拼写提醒） |
-| `channel` | 来源渠道 | `imported` 导入 / `reused` 复用 / `manual` 人工 / `retranslated` 重译恢复 |
+| `origin` | 条目来源 | 台账条目的译文/状态来源：`free` 自由翻译（翻译运行产出）/ `reused` 基于已有任务导入时复用 / `imported` 导入自带译文 / `manual` 人工录入或人工保留原文。旧字段 `channel`（`plain` / `glossary` / `fixed`，以及曾被误列为 `imported` / `reused` / `manual` / `retranslated` 的写法）已不再作为运行时语义；`retranslated` 只是 `state` 的取值（待选择），不是来源值 |
+| `node_id` | 翻译节点 | 产出当前译文（或复用/导入时保留来源）的翻译节点 id；翻译运行写入，人工录入可空 |
+| `reused` | 复用 | 基于已有任务（`baseTaskId`）导入时按 source hash 命中基任务同源条目，台账记 `origin='reused'`，继承基任务状态/节点/版本；复用行不参与导入自动校验（见 `validate-all`） |
+| `entry_versions` | 译文版本表 | 候选译文版本记录（`task_id`、`idx`、`target`、`node_id`、`selected` 等）；重译失败或人工保留原文时留档供选版 |
+| `entry_backups` | 译文备份表 | 保存被替换或人工保留原文时移出的旧译文备份，供恢复/对照 |
+| `placeholder` | 术语占位符 | 术语占位符 `⟦T{n}⟧`（常开、无配置开关）：发送前把命中的 keep 术语原文与译文非空的 fixed 术语替换为占位符，节点返回后按严格计数还原（每个预期 token 恰出现一次、无游离 token）；失败项名 `term-placeholder`，按术语门禁失败处理 |
 | `state` | 条目状态 | `translated` 翻译完成 / `untranslated` 未翻译 / `needs_retranslate` 需重译 / `retranslated` 待选择（门禁未过、候选保留供挑选）/ `failed` 翻译失败（翻译节点或传输失败终态）/ `no_translation` 无需翻译 / `kept_original` 保留原文 |
-| `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `manual` 人工设为需重译 / `revalidate` 审校释放 / `keep_original`、`manual_keep`、`skipReason` 值等 |
+| `needs_retranslate` | 需重译 | `state` 取值：已译条目因术语/QA 门禁未过、人工标记或审校释放被标需重译，入队等待重跑；`state_reason` 记原因（`term`/`qa`/`term+qa`/`manual`/`glossary`/`revalidate` 等），导出以源文替代 |
+| `kept_original` | 保留原文 | `state` 取值（终态）：保留原文自动判定、无可译形态原样返回或人工「保留原文」（`state_reason='manual_keep'`）；target=原文，导出同 `no_translation`，默认不入队但可人工设为需重译 |
+| `no_translation` | 无需翻译 | `state` 取值（终态）：按当前跳过规则（`skipReason`）判定无需翻译；target=源文（trim 后），计完成、导出带出原文；规则或 `filterCodeSnippets` 变化后可由校验重判或人工强制重译重置 |
+| `pending_delete` | 待删除 | 任务状态：`DELETE /tasks/:id` 对非运行中任务标记延迟删除（`delete_after`，约 5 分钟后由清理任务物理删除），期间保留最终产物；术语/审校/重译管理页不可见，不能再次运行或重复删除 |
+| `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `manual` 人工设为需重译 / `glossary` 术语变更联动 / `revalidate` 审校释放 / `keep_original`、`manual_keep`、跳过原因 `numeric`/`code`/`command`/`id`、门禁 `structure`/`gate` 等 |
 | `skipReason` | 跳过原因 | 文本分流命中项：`code` 代码 / `numeric` 纯数字 / `id` 标识 / `command` 命令形态 |
 | `filterCodeSnippets` | 代码片段过滤开关 | 全局设置（`app_settings` 键，默认开启）：开启时 `skipReason='code'` 的规则照常跳过；关闭后仅放行 `code` 类规则，`numeric` / `id` / `command` 仍跳过；对外接口 `GET/POST /settings/code-filter` |
 | `filterCode` | 分流过滤上下文 | `classifyEntryText` 的上下文布尔项（`EntryTextContext.filterCode`），缺省 `true`；为 `false` 时 `code` 类跳过规则不生效 |
@@ -40,7 +51,7 @@
 | `checkTermGate` | 术语门禁 | R3：保留术语与固定译法校验（仅 `keep`/`fixed` 参与） |
 | `structureChecks` | 结构检查 | R4：空译文、占位符、长度比、特殊字符串、标签序列、含下划线词等 6 项 |
 | `semanticChecks` | 语义检查 | R5：`translated` 翻译完成、`english-residue` 英文残留、固定术语命中等 |
-| `validate-all` | 全量校验 | 对整任务全部条目逐条复判的动作（接口 `POST /ledger/validate-all`） |
+| `validate-all` | 全量校验 | 对整任务全部条目逐条复判的动作（接口 `POST /ledger/validate-all`，支持同步与 async job 模式）；导入结束后的自动校验在带 `baseTaskId` 且存在复用行时改为增量范围（`scope:'incremental'`，跳过全部复用 idx，meta 记 `reusedSkipped`），无基任务或零复用行时全量；手动 validate-all 始终全量。实现入口 `validateAllEntries`（`src/application/quality/validate-all.ts`） |
 | `queue` | 翻译队列 | `untranslated` / `needs_retranslate` 等条目入队等待翻译（队列行不等于状态） |
 | `idx` | 词条序号 | 条目在导入包中的序号 |
 | `byReason` | 按原因分组 | 校验结果的 `term`/`qa`/`term+qa` 三维计数（兼容口径） |

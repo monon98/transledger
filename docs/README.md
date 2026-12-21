@@ -1,74 +1,78 @@
-# 翻译文本程序 · 文档中心
+# TransLedger · 文档中心
 
-单文件索引（Round4 文档整合后：分层 README 已并入本文件，重复功能文件已合并）。
+单一索引：先看 [architecture/system.md](architecture/system.md) 了解系统全貌与代码地图，再按需下钻；**每个主题只有一份现行权威文档**，历史设计稿与审计报告只保留在归档中。
 
-## 全局参考
-
-- [英文术语表（与代码标识对照）](glossary.md)：英文标识 ↔ 中文名称的全局唯一对照表，各文档统一引用、只维护这一份。
+- 现行基线：HEAD `e621eca`（2026-12-22），测试、路由、表数量等统计口径见 [system.md](architecture/system.md) 与 [13 · 测试用例](implementation/13-test-cases.md)。
+- 全局术语对照（英文标识 ↔ 中文名称）只维护一份：[glossary.md](glossary.md)。
 
 ## 分层清单
 
-阅读顺序建议：先 [architecture/system.md](architecture/system.md)（当前系统全貌，与代码现状对齐），再按需求进入 `product/` 或 `design/`；追溯关系见 [architecture/traceability.md](architecture/traceability.md)，模块与代码路径对应见 [architecture/module-map.md](architecture/module-map.md)。
+### 架构层（`architecture/`）—— 系统全貌
 
-### 产品层（`product/`）
+- [系统架构、模块地图、功能追溯与多任务隔离（唯一维护）](architecture/system.md) —— 进程入口、分层、路由与模块地图、数据表、功能追溯矩阵、多任务隔离与共享资源
+- [03 · 技术栈与路线](architecture/03-technology-stack.md)
+- [06 · 存储策略（高规模）](architecture/06-storage-scale.md)
+- [17 · 旧版代码审视：经验与避坑点](architecture/17-lessons-from-old.md)
+- [20 · 性能与压测](architecture/20-performance.md)
+- [21 · DuckDB/Parquet 离线分析（可选）](architecture/21-duckdb.md)
+- [架构决策记录（ADR）](architecture/adr/README.md)
 
-产品定义层：需求、场景与路线。追溯关系见 [architecture/traceability.md](architecture/traceability.md)。
+### 产品层（`product/`）—— 需求与场景
 
 - [00 · 概述](product/00-overview.md)
 - [01 · 产品需求清单（PRD）](product/01-product-requirements.md)
 - [07 · 增量翻译与任务场景](product/07-incremental-tasks.md)
-- [09 · 多任务隔离](product/09-multi-task-isolation.md)
-- [未来优化点（Future Optimizations）](product/19-future-optimizations.md)
+- [19 · 未来优化点](product/19-future-optimizations.md)
 
-### 架构层（`architecture/`）
+### 设计层（`design/`）—— 按主题的技术契约
 
-系统级架构：当前系统全貌、模块地图、追溯矩阵与 ADR。
+- [05 · 特殊文本处理](design/05-special-text.md) —— content-shield 检测与特殊字符归一化
+- [10 · 日志与审计追溯](design/10-logging-audit.md) —— 日志轮转、日志等级、审计查询与导出
+- [11 · Web UI 与认证](design/11-web-ui.md) —— 页面结构、静态资源服务、认证与实时推送
+- [12 · API 契约](design/12-api.md) —— 全部端点、鉴权、错误格式、任务/产物/删除与设置接口
+- [28 · TXT 格式层](design/28-txt-format-layer.md) —— TXT 解析、导出结构与行处理
+- [29 · ZIP 导入与往返导出](design/29-zip-import-export.md) —— ZIP 校验、跳过原因、manifest 与导出
+- [30 · 翻译过滤与质量门禁（统一）](design/30-filtering-and-gates.md) —— 跳过规则、代码片段开关、结构与语义门禁、零候选降级
+- [31 · 术语管理规则（统一）](design/31-glossary-rules.md) —— 抽取、作用域、继承、变更联动、术语占位符摘要
+- [32 · 代理池（统一）](design/32-proxy-pool.md) —— 订阅刷新、健康阈值与休眠退避、候选策略、设置快照
+- [33 · 翻译节点管理（统一）](design/33-node-management.md) —— 节点适配器、启停与优先级、失败分类与冷却/熔断、批量发送与术语占位符完整规则
+- [34 · 词条状态管理（统一）](design/34-entry-state-management.md) —— 状态值域、转移表、版本留痕、人工操作面
 
-- [02 · 架构](architecture/02-architecture.md)
-- [03 · 技术栈与路线](architecture/03-technology-stack.md)
-- [06 · 存储策略（高规模）](architecture/06-storage-scale.md)
-- [17 · 旧版代码审视：经验与避坑点](architecture/17-lessons-from-old.md)
-- [20. 性能与压测](architecture/20-performance.md)
-- [21. DuckDB/Parquet 离线分析（可选）](architecture/21-duckdb.md)
-- [架构决策记录（ADR）](architecture/adr/README.md)
-- [模块地图（模块 → 职责 → 代码路径 → 设计文档）](architecture/module-map.md)
-- [系统架构（当前代码现实 · post-t12/t7）](architecture/system.md)
-- [追溯矩阵（产品功能 → 设计模块 → 代码模块）](architecture/traceability.md)
+### 实施层（`implementation/`）—— 测试与运维
 
-### 设计层（`design/`）
+- [13 · 测试用例设计](implementation/13-test-cases.md) —— 测试分层、统计口径、覆盖率
+- [19 · 部署与运维](implementation/19-deployment.md) —— 环境变量、Docker/Compose/PM2、看门狗、备份与安全
+- [35 · 导入任务完成流程与自动质量校验](implementation/35-task-import-completion-flow.md) —— 导入结算、增量校验范围、全量校验与重译分支
 
-按模块/专题的技术设计。每篇设计应引用具体代码路径；当前代码对应见 [architecture/module-map.md](architecture/module-map.md)。注：专题设计成文较早，旧路径按 [architecture/traceability.md](architecture/traceability.md) 的换算表理解（`src/runtime/daemon/*-routes.ts` → `src/presentation/http/routes/*`；`web/app.js`、`web/js/*` → `web/src/*.ts`）。
+### 审计与归档层（`audits/`）—— 只读历史
 
-- [05 · 特殊文本处理](design/05-special-text.md)
-- [10 · 日志与审计追溯](design/10-logging-audit.md)
-- [11 · Web UI 与认证](design/11-web-ui.md)
-- [12 · API 契约](design/12-api.md)
-- [23 · 翻译失败处理与代理池/订阅链接增强设计](design/23-translation-failure-proxy-subscription.md)
-- [24 · TransLedger v2：翻译节点排序、产物管理、日志分批、代理池 UI 与自动需重译条件改进](design/24-ui-proxy-artifacts-v2.md)
-- [25 UI placement status v3](design/25-ui-placement-status-v3.md)
-- [27 · 批分隔符与 hash 转义](design/27-batch-separator-and-hash-escape.md)
-- [28 · txt 格式层](design/28-txt-format-layer.md)
-- [28 术语占位符存活探针（三家翻译实测）](design/28-term-placeholder-probe.md)
-- [29 · zip 导入与往返导出](design/29-zip-import-export.md)
-- [30 · 翻译过滤与质量门禁（统一）](design/30-filtering-and-gates.md)
-- [31 · 术语管理规则（统一）](design/31-glossary-rules.md)
-- [32 · 代理池（统一）](design/32-proxy-pool.md)
-- [33 · 翻译节点管理（统一）](design/33-node-management.md)
-- [34 · 词条状态管理（统一）](design/34-entry-state-management.md)
-- [36 · 大任务删除/导出卡顿修复建议方案](design/36-delete-export-stall-fix.md)
+历史文件中的路径、默认值、计数和状态均为成文或归档时的快照，**不作为现行依据**；其中的现行规则已分别落入上方的设计文档。
 
-### 实施层（`implementation/`）
+- [架构审计归档（合并版）](audits/architecture-audit-archive.md) —— Round 4 / Round 5 审计报告（锚点 `round-4`、`round-5`）
+- [历史设计档案（合并版）](audits/design-history-archive.md) —— 7 份历史设计稿/探针/方案：初始架构、失败处理与代理设计、v2/v3 UI 方案、批分隔与 hash 转义探针、术语占位符探针、删除/导出卡顿修复方案（锚点 `design-02`、`design-23`、`design-24`、`design-25`、`design-27`、`design-28-term`、`design-36`）
 
-实施与运维记录：测试、部署。现行部署事实以代码为准：PM2 `ecosystem.config.cjs`、Dockerfile 多阶段构建、入口产物 `dist/runtime/daemon/server.js`、前端产物 `dist-web/`（见 [architecture/system.md](architecture/system.md)）。
+## 主题 → 权威文档速查
 
-- [13 · 测试用例设计](implementation/13-test-cases.md)
-- [19. 部署与运维](implementation/19-deployment.md)
-- [35 · 导入任务完成流程与自动质量校验（自带译文导入 + 全量校验）](implementation/35-task-import-completion-flow.md)
+| 想了解 | 看这份 |
+| --- | --- |
+| 进程入口、路由总数、代码模块位置、功能追溯、多任务隔离 | [architecture/system.md](architecture/system.md) |
+| 导入/导出/任务/术语/代理/节点/设置/审计/日志/认证端点 | [design/12-api.md](design/12-api.md) |
+| 页面、登录、静态资源、WebSocket 推送 | [design/11-web-ui.md](design/11-web-ui.md) |
+| 哪些文本跳过、代码片段开关、术语/结构/语义门禁、重译判定 | [design/30-filtering-and-gates.md](design/30-filtering-and-gates.md) |
+| 术语抽取、全局/任务级作用域、继承、删除联动 | [design/31-glossary-rules.md](design/31-glossary-rules.md) |
+| 代理默认值、健康阈值、休眠退避、候选策略与生效时机 | [design/32-proxy-pool.md](design/32-proxy-pool.md) |
+| 节点类型、失败分类、重试/换节点、批发送、`⟦T{n}⟧` 占位符 | [design/33-node-management.md](design/33-node-management.md) |
+| 词条状态、转移条件、版本、人工操作 | [design/34-entry-state-management.md](design/34-entry-state-management.md) |
+| TXT / ZIP 格式细节、manifest、跳过原因 | [design/28-txt-format-layer.md](design/28-txt-format-layer.md)、[design/29-zip-import-export.md](design/29-zip-import-export.md) |
+| 日志轮转、审计字段、导出 | [design/10-logging-audit.md](design/10-logging-audit.md) |
+| 部署、环境变量与安全 | [implementation/19-deployment.md](implementation/19-deployment.md) |
+| 测试文件、数量、覆盖率 | [implementation/13-test-cases.md](implementation/13-test-cases.md) |
+| 导入结算、增量/全量校验、重译 | [implementation/35-task-import-completion-flow.md](implementation/35-task-import-completion-flow.md) |
 
-### 审计层（`audits/`）
+## 文档维护约定
 
-历次架构审计报告与分析（历史记录，其中的路径为成文时状态），现合并为 architecture-audit-archive.md 单文件。
-
-- [架构审计与产品历史归档（合并版）](audits/architecture-audit-archive.md)
-- [架构审计 Round 4 单篇报告（历史）](architecture-audit-round4.md)
-- [架构审计 Round 5 单篇报告（历史）](architecture-audit-round5.md)
+1. **事实只写一处**：现状规则/默认值只在其权威文档维护；其他文档用一句摘要 + 链接，不复制整张表或整段规则（例如状态定义在 34、门禁判据在 30、失败分类在 33、代理阈值在 32、API 端点只在 12）。
+2. **写清基线与测量**：修改时在文首更新「现状基线：HEAD `<sha>`（日期）」；从代码核对的数字标注口径与日期，历史测量与目标必须标注为历史或目标。
+3. **区分现行与历史**：已失效的方案、探针、单次审计报告移入 `audits/` 归档并保留原文（只改写链接），现行文档不再引用归档作为规则依据；不要删除历史证据。
+4. **路径/符号优先于行号**：定位用「文件 + 符号」；必须写行号时注明是某次基线。
+5. **术语统一**：中文名与代码标识以 [glossary.md](glossary.md) 为准，各文档不另起别名。

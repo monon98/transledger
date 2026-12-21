@@ -1,5 +1,7 @@
 # 翻译过滤与质量门禁（统一文档）
 
+现状基线：2026-12-22（HEAD e621eca）
+
 > 本文是过滤与门禁的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§6 详细）按代码事实逐层展开。
 > 状态定义与转移表的完整定义在 [34-entry-state-management.md](34-entry-state-management.md) §1–§2，本文 §3 只做结算摘要。
 > 旧文档中关于门禁的历史段落（如已废弃的 `retranslate_reason` 列）已删除或改指针，不再维护；判据以本文与代码为准。
@@ -23,11 +25,16 @@ flowchart TD
     G --> I{术语门禁 + QA 门禁<br/>见 §2}
     I -- 过 --> J[translated]
     I -- 未过 --> K{特殊逃生门<br/>见 §3}
-    K -- 保留原文判定命中 --> L[kept_original]
+    K -- 保留原文判定命中 --> L[kept_original<br/>清版本行]
     K -- 译文==原文且无可译形态 --> L
-    K -- 否 --> M[全翻译节点遍历仍未过<br/>retranslated 待选择<br/>error=失败检查名]
+    K -- 空译文 targetEmpty --> U[untranslated<br/>保留队列行，下次运行重领]
+    K -- 否 --> M[串行遍历剩余翻译节点<br/>收集候选]
+    M -- 任一通过并采纳 --> J
+    M -- 全败且有候选版本 --> P[retranslated 待选择<br/>error=最后评估候选的失败检查名]
+    M -- 全败且零候选版本<br/>如占位符校验失败不入册 --> Q[needs_retranslate<br/>恢复重译前旧译文<br/>下次运行入口补队列]
     J --> N[导出按导入形状回填]
     L --> N
+    P --> N
     C4 --> N
 ```
 
@@ -37,7 +44,7 @@ flowchart TD
 | 跳过分类 | 这条根本不用译吗？ | `src/domain/text/rules.ts` + `special.ts` | §1 |
 | 运行复用 | 本任务内同原文译过吗？ | `run-translation.ts` 批次分区 | §5 |
 | QA/术语门禁 | 候选译文能采纳吗？ | `src/application/quality/qa-gate.ts`、`src/application/term/term-service.ts` | §2 |
-| 结算状态机 | 落哪个状态？ | `src/infrastructure/storage/ledger.ts` `resolveEntryState` | §3（权威转移表见 34 号 §2） |
+| 结算状态机 | 落哪个状态？ | `src/infrastructure/storage/ledger.ts` `resolveEntryState` | §3（权威转移表见 [34-entry-state-management.md](34-entry-state-management.md) §2） |
 | 保留原文链路 | 何时保留原文、删术语后怎么办？ | keep 判定 / 删除联动 / 全量校验释放 | §4 |
 | 全量校验 | 存量误判怎么纠正？ | `POST /ledger/validate-all` | §4.3 |
 
@@ -88,11 +95,9 @@ flowchart TD
 
 ## 2. 详细：QA 与术语门禁
 
-候选译文逐条判定，判定顺序：发送前保护恢复（标签占位符还原、`#` 换行还原）→ 术语门禁 → 结构/语义检查。
+候选译文逐条判定，判定顺序：发送前保护恢复（标签占位符还原、`#` 换行还原、术语占位符还原）→ 术语门禁 → 结构/语义检查。
 
-术语占位符严格校验先于上述检查：存在占位符的候选先归一化引擎常见改形（引号/括号包裹、半剥括号，如 `“T0”`、`⟦T1♪`、`T0⟧`），再要求每个预期 token 恰出现一次且无游离 token；完全裸 `T0` 仍不放行；
-失败原因（`missing`/`duplicate`/`unexpected`）落 warn 日志、失败项名 `term-placeholder`，
-且该候选不写入 `entry_versions`（详见 28 号 §5、34 号 §5）。
+术语占位符（`⟦T{n}⟧`）当前常开、无配置开关，发送前替换/严格计数还原的权威定义在 [33-node-management.md](33-node-management.md) §4「发送」，术语侧摘要见 [31-glossary-rules.md](31-glossary-rules.md) §4.2。收方先归一化引擎常见改形（引号/括号包裹、半剥括号，如 `“T0”`、`⟦T1♪`、`T0⟧`），再要求每个预期 token 恰出现一次且无游离 token；完全裸 `T0` 仍不放行。还原失败使 `termGateOk=false`（失败项名 `term-placeholder`）：该候选不写入 `entry_versions`，继续换翻译节点收集；节点统计记 `placeholderChecks/Passed/Failed/reasons/strings`。仅 keep 占位符失败且 fixed 占位符完整时仍可命中保留原文自动判定（§4.1）；占位符通过而其他门禁失败仍留版本。状态与版本侧见 [34-entry-state-management.md](34-entry-state-management.md) §5。
 
 ### 2.1 结构检查（`structureChecks`）
 
@@ -143,15 +148,29 @@ stateDiagram-v2
     retranslated --> translated: 选择版本采纳
 ```
 
-结算优先级（同条目一次尝试多信号并存时）：运输失败回队 > 保留原文自动判定 > 译文等于原文且无可译形态（`isUntranslatableShape`：小写占比 <0.45 / 词重复 ≥3 / 全标识符词元）→ `kept_original` > 结构耗尽 `retranslated/structure` > 术语/QA 未过 `retranslated/gate`（error 记录失败检查名；全翻译节点收集全部失败时为最后一个被评估候选的失败名）> 成功采纳（清版本行）> 翻译节点失败 `failed`。
+结算优先级（`resolveEntryState`，同条目一次尝试多信号并存时按序先命中先定；详见 [34-entry-state-management.md](34-entry-state-management.md) §4）：
 
-版本留痕：每次尝试的候选译文即入册（同文本去重、selected=0），全翻译节点遍历仍未过门禁时保留在待选择条目上供挑选；任一采纳（过门禁/人工应用/选版）删除全部版本行；保留原文同样清全部版本行。人工保留原文（含人工译文保存为源文）在清版本前写入 `entry_backups` 单条备份（每词条仅保留最近一次）：有不同于原文的台账旧译文时备份旧译文，否则对待选择条目备份最新一条非空候选译文；可经 `POST /ledger/:taskId/:idx/restore-backup` 找回。自动保留原文不生成备份，设为需重译/校验/删除任务不影响该备份（删除任务时随任务清理）。
+1. 运输失败 → 回队（`requeue`，不结算、不写台账/版本，释放队列行并转 `pending`，由后续 run 重新领取重试；本批代理固定，不存在换代理重试）；
+2. 保留原文自动判定 `keepOriginalHit` → `kept_original`（reason=`keep_original`）；
+3. 译文等于原文且无可译形态（`isUntranslatableShape`：小写占比 <0.45 / 词重复 ≥3 / 全标识符词元）→ `kept_original`（reason=`keep_original`）；
+4. **空译文（`targetEmpty`：trim 后为空）且任一术语/结构/语义门禁未过 → `untranslated`**（不落待选择/需重译/失败；无候选可留）；
+5. 结构检查未过且全部翻译节点耗尽 → `retranslated`（reason=`structure`）；
+6. 节点成功（`ok`）但术语门禁未过或语义/结构检查未过（含非空门禁失败）→ `retranslated`（reason=`gate`；`error` 记录失败检查名）；
+7. 节点成功且门禁全过 → `translated`（采纳即清版本行）；
+8. 节点失败（有 `failureType`）→ `failed`（reason=失败分类；运输失败已在第 1 步拦截）；
+9. 其余保持前置状态。
+
+**空目标门禁失败的落库与队列**（`run-translation.ts` 结算段 + `ledger.ts` `appendLedger`）：第 4 步返回 `state='untranslated'` 后，`targetToSave` 仍是本次候选文本（trim 后为空，即空串/空白），`origin='free'`（或复用 `reused`），`error` 记门禁失败检查名，经 `appendLedger` 的 `INSERT ... ON CONFLICT(task_id, idx) DO UPDATE` 覆盖 target/origin/node_id/attempts/error/duration_ms/state/state_reason/created_at（不改 source）。该条目 **不进入** `pendingCollect`（只有结算为 `retranslated` 才登记补译）；队列行**不删除**（结算后仅 `translated`/`kept_original` 等终态删队列行，`untranslated`/`needs_retranslate` 保留原队列行）。这条规则同样适用于 `queue-service.ts` 的旧队列路径（`resolveEntryState` 返回 `untranslated` 时保留队列行）。下一轮运行入口不会为 `untranslated` 补队列，但入口会把残留 `claimed` 回滚为 `pending`，因此保留的队列行会在下次触发 run 时被重新领取。空译文没有可评估候选，不写版本行。
+
+**零候选降级**（补充收集阶段）：结算为 `retranslated` 的条目在事务提交后进入 `pendingCollect`，对未试翻译节点串行补译；每次候选先过占位符校验，通过才 `recordAttemptVersion`。若全部翻译节点尝试后仍未采纳且 `countEntryVersions === 0`（典型：所有候选都因术语占位符严格校验失败而不入册），则把**仅当前为 `retranslated` 的行**降级为 `needs_retranslate`（`UPDATE ... WHERE state='retranslated'`），并保留最后失败检查名于 `error`；若重译前存在非空且不等于原文的旧译文则同时恢复该旧 target，否则保持 target=原文。此降级**不在收集阶段补队列**（避免本轮 worker 立即原地重领），由下一次 `runTask` 入口统一为 `needs_retranslate` 补 pending。队列删除发生在结算终态时（`retranslated` 被视为待选择：结算时按非 `untranslated/needs_retranslate` 分支删除队列行），所以零候选降级后条目处于“无版本可选、队列已删”的中间态，直到下次触发运行。
+
+版本留痕：每次尝试的候选译文即入册（同文本去重、selected=0），全翻译节点遍历仍未过门禁时保留在待选择条目上供挑选；任一采纳（过门禁/人工应用/选版）删除全部版本行；保留原文同样清全部版本行；术语占位符严格校验失败的候选不入册。人工保留原文（含人工译文保存为源文）在清版本前写入 `entry_backups` 单条备份（每词条仅保留最近一次）：有不同于原文的台账旧译文时备份旧译文，否则对待选择条目备份最新一条非空候选译文；可经 `POST /ledger/:taskId/:idx/restore-backup` 找回。自动保留原文不生成备份，设为需重译/校验/删除任务不影响该备份（删除任务时随任务清理）。
 
 ## 4. 详细：保留原文链路
 
 ### 4.1 自动判定（`keepOriginalHit`）
 
-翻译节点成功但术语门禁未过、源文命中 keep 词（词边界匹配）、且历次版本与本次候选译文都不含该词 → 原文行保留、术语不译。首次翻译同样判定（不限重译）。reason=`keep_original`（自动）。
+翻译节点成功但术语门禁未过、源文命中 keep 词（词边界匹配）、且历次版本与本次候选译文都不含该词 → 原文行保留、术语不译。首次翻译同样判定（不限重译）。reason=`keep_original`（自动）。术语占位符严格校验失败也算术语门禁未过，但只有**仅 keep 占位符失败且 fixed 占位符完整**（`termPlaceholdersFixedIntact`）时才允许走本判定；fixed 占位符丢失不吞进保留原文，仍走待选择/补译链。
 
 ### 4.2 人工保留与二分源
 
@@ -162,7 +181,14 @@ stateDiagram-v2
 ### 4.3 删除联动与全量校验释放
 
 - **删除术语**（`DELETE /glossary/:term`）：若当前作用域查到术语行（keep/fixed 两态一致），命中的已结算词条同步设为需重译（`needs_retranslate`，reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级术语行的任务除外；行未命中且 `retranslateAffected=1` 时异步按统一匹配器标记源文命中词条并广播 `glossary-retranslate-done`（完整口径见 31 号 §5）。
-- **全量校验**（`POST /ledger/validate-all`）：除人工调整到最终状态的条目（人工录入译文 / 人工保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 设为需重译（`revalidate`，审校释放）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；无候选版本的待选择其余存量设为需重译（`revalidate`，审校释放）入队重跑，有候选版本者保留待选择供人工选版；`no_translation` 重判不命中 → 转未翻译入队（`releasedNoTranslation`，包含开关关闭后不再命中 `code` 规则的存量行；`numeric`/`id`/`command` 仍命中、不会释放）；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复翻译完成并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回：`needsRetranslate` 仅指本次新置，`existingNeedsRetranslate` 为已需重译复检仍未过条数，另返回 `releasedZeroCandidate` 与当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`；审校调整字段为 `releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`。
+- **全量校验**（`POST /ledger/validate-all`，`src/application/quality/validate-all.ts`）：人工调整到最终状态的条目（终态 translated/no_translation/kept_original 且 `origin='manual'` 或 `state_reason='manual_keep'`）跳过；其余按状态分流：
+  - `kept_original`（非 manual_keep）：仍命中当前 keep 术语或译文=源文且无可译形态（R2）则保留；源文现命中跳过规则（R1）→ `settleNoTranslationEntry` 转 `no_translation`（`releasedToNoTranslation`）；否则 `markLedgerRetranslate('revalidate')` → `needs_retranslate` 并入队（`releasedKept`，清版本行）。
+  - `no_translation`：按当前规则重判（含 `filterCode`）；不再命中且源文非空 → `resetLedgerTargetForRetry` + 入队 pending → `untranslated`（`releasedNoTranslation`）；仍命中则不动。
+  - `untranslated` 与 `state_reason='manual'` 的 `needs_retranslate`：源文现命中跳过规则 → `no_translation`（`releasedToNoTranslation`）。
+  - `needs_retranslate`（非 manual 原因）：译文为空 → `untranslated`（`resetUntranslated`）；否则先 R1/R2 分流，再复检术语+QA 门禁，通过 → 恢复 `translated` 并删队列行（`restoredNeeds`）；未过保持 `needs_retranslate`（更新 reason `term`/`qa`/`term+qa` 与失败检查名，`existingNeedsRetranslate`）。
+  - `retranslated`：**有候选版本（`hasEntryVersions`）→ 跳过，保留待选择供人工选版**；无候选版本 → 命中 R1 转 `no_translation`；否则 `markLedgerNeedsRetranslate('revalidate', 原 error)` → `needs_retranslate` 入队（`releasedZeroCandidate`）。
+  - `translated`：增量签名（含术语摘要、`RULES_VERSION='rv6'`、`filterCode` 开关值）一致直接计通过；否则 R1/R2 分流，其余重过术语+QA 门禁（含语义检查/英文残留）；通过则写签名计入 `passed`，未过 `markLedgerNeedsRetranslate` → `needs_retranslate`（reason `term`/`qa`/`term+qa`，清版本行，写 `error`）计入 `needsRetranslate`。
+  - 计数：`needsRetranslate` 仅本次由 translated 新置，`existingNeedsRetranslate` 为已需重译复检仍未过条数，另返回 `releasedZeroCandidate` 与当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`；审校调整字段为 `releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`。进入需重译会清版本行；重译采纳后按统一口径清版本行。
 
 ## 5. 详细：复用（增量 + 运行）
 
@@ -178,6 +204,6 @@ stateDiagram-v2
 | 旧文档 | 与本文关系 |
 | --- | --- |
 | [34-entry-state-management.md](34-entry-state-management.md) | 状态定义与完整转移表以其 §1–§2 为权威，本文 §3 是摘要 |
-| [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) | 失败分类正文保留，判据细节以本文 §2 与代码为准 |
+| [design-history-archive.md#design-23](../audits/design-history-archive.md#design-23) | 历史设计稿归档；翻译失败分类与重试现行规则见 [33-node-management.md](33-node-management.md) §3.4 |
 | [05-special-text.md](05-special-text.md) | 跳过谓词的历史设计，新增谓词（调用式/控制码/notetag 链）只在代码与本文 §1 |
 | [29-zip-import-export.md](29-zip-import-export.md) | 扩展名门禁与 ZIP 保形细节 |

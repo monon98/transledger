@@ -1,5 +1,7 @@
 # 32 · 代理池
 
+现状基线：2026-12-22（HEAD e621eca）
+
 > 本文是代理池域的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§6 详细）按代码事实逐层展开。
 > 旧文档中与代理池有关的段落已被本文取代，判据与默认值以本文与代码为准（多处旧默认值已过期，见 §3、§5）。
 > 维护约定（2026-12-13）：代理池主题全局只维护本文一份；后续新增订阅/健康/调度集成规则只补本文对应层，不再回写旧文档。
@@ -66,7 +68,7 @@ flowchart TD
 
 ### 1.3 `proxy_settings`（键值设置）
 
-`key TEXT PK, value TEXT`（均为字符串，数字由代码 `Number()` 还原）。启动时逐键恢复到池，写盘键共 11 个：`enabled`、`max_parallel`、`max_active`、`refresh_interval_ms`、`auto_refresh`、`ping_interval_ms`、`max_proxy_retries`、`ping_degraded_threshold`、`ping_unhealthy_threshold`、`ping_remove_threshold`、`subscription_fail_remove_threshold`（`proxy-routes.ts` `saveProxy`）。
+`key TEXT PK, value TEXT`（均为字符串，数字由代码 `Number()` 还原）。启动时逐键恢复到池，写盘键共 12 个：`enabled`、`max_parallel`、`max_active`、`refresh_interval_ms`、`auto_refresh`、`ping_interval_ms`、`max_proxy_retries`、`ping_degraded_threshold`、`ping_unhealthy_threshold`、`ping_remove_threshold`、`subscription_fail_remove_threshold`、`pick_strategy`（`proxy-routes.ts` `saveProxy`，`:161-175`）。
 
 ### 1.4 持久化方式
 
@@ -128,9 +130,9 @@ flowchart TD
 
 端点状态文案（`epStatus`，`web/src/utils.ts`）：`healthy && priority ≥ 60` → 健康；`priority > 0` → 降级；否则 → 失效（UI 另以 ✓/✗ 显示 `healthy`）。
 
-### 3.2 兜底 ping 与移除
+### 3.2 兜底 ping 与休眠退避（不物理删除）
 
-达 remove 阈值的端点立即 `finalPing` 一次（10s）：成功 → 同上全量重置并 `active=true`；失败 → 不删除，转为休眠（`active=false、healthy=false`，记录 `dormantSince/probeAttempts` 并按 30 分钟起指数退避设置 `probeAfter`，上限 24 小时）。`healthCheck` 每轮最多取 3 个到期的休眠端点直连探测：成功则重置健康统计、清空休眠字段并在备选池未满时重新激活；失败继续退避。休眠端点不参与备选池补齐（`refill` 跳过 `probeAfter != null` 的项），但仍保留在全池并可手动清理；只有订阅/端点删除或刷新合并逻辑才会移除端点记录。
+达 remove 阈值的端点立即 `finalPing` 一次（`http://example.com/`，10s）：成功 → 同上全量重置并 `active=true`；失败 → 不删除，调用 `markDormant` 转为休眠（`active=false、healthy=false`，`probeAttempts` 递增，`probeAfter = now + min(24h, 30min × 2^(attempts-1))`，`dormantSince` 首次记录）。`healthCheck` 每轮调用 `probeDormant()`，最多取 3 个到期（`probeAfter <= now`）休眠端点直连探测（`http://host:port`，5s）：成功则重置健康统计、清空休眠字段并在备选池未满时重新激活（满员只恢复健康不激活）；失败继续退避。休眠端点不参与备选池补齐（`refill` 跳过 `probeAfter != null` 的项），但仍保留在全池。端点记录只经手动 `delete-endpoint`、`remove-subscription` 且 `removeEndpoints=true`、或订阅刷新合并不再出现的条目移除；Ping 阈值路径不删行。`removedEndpoints` 是兼容历史字段，现行代码从未向其 `push`；ping 循环/健康检查路由只读取并清空它（旧语义已不存在）。
 
 ### 3.3 备选池补齐与裁剪
 
@@ -141,14 +143,14 @@ flowchart TD
 ## 4. 详细：与调度集成
 
 - **先选代理、后选翻译节点**（`run-translation.ts` 认领）：每批认领时先 `proxyPool.pick()`（启用时），整批共用这一个代理（注入为 `TranslateRequest.proxy {host, port, protocol}`，适配器不支持时忽略该字段）；再按优先级 `pickNode` 选翻译节点（避开上次翻译节点）。无可用代理时回退直连（`batchProxyArg=null`）。
-- `pick()` 规则（`proxy-pool.ts`）：禁用返回 `undefined`；候选顺序为 `healthy && active` → `healthy`（任意）→ 空返回 `undefined`；候选按 latency 升序后 round-robin 轮取。也可单独 `POST /proxy/pick` 试取。
-- **失败只换翻译节点、不换代理**（现行代码注释与实现一致：`fixedProxyArg` 全程不变）。旧文档「node_error 换代理重试 `maxProxyRetries` 次」已无代码对应：`maxProxyRetries` 仅余设置项与一处声明变量，不参与调度循环——不要按旧述理解。全部翻译节点失败后统一冷却：`rate_limited` 按（代理+翻译节点）组合冷却 60s 不冷却翻译节点本身；`quota_exhausted` 时翻译节点冷却 12h；其余翻译节点进默认失败冷却。
-- **备选不足封顶**：认领前比较 `activeCount()` 与全局条数（`entryConcurrency`），启用代理且备选数更小则以备选数为在飞批次数上限，并发 `concurrency-capped` 广播 + warn 日志提示。与 `entryConcurrency` 的全局口径细则见翻译节点文档，此处只说明接口关系。
+- `pick()` 规则（`proxy-pool.ts` `:699-712`）：禁用返回 `undefined`；候选先取 `healthy && active`，为空才回退全部 `healthy`，再为空返回 `undefined`；在飞软门控优先保留 `inFlight < maxParallel` 的端点，全部达上限时回退全集；`fastest` 取 latency 最小者（不推进 rrIndex）；`round_robin` 按候选现有顺序轮取；默认 `latency_rr` 先按 latency 升序（-1 视作 99999）排序再轮取。也可单独 `POST /proxy/pick` 试取。
+- **失败只换翻译节点、不换代理**（现行代码注释与实现一致：`fixedProxyArg` 全程不变）。旧文档「node_error 换代理重试 `maxProxyRetries` 次」已无代码对应：`maxProxyRetries` 仅余设置项与未使用的声明变量，不参与调度循环——不要按旧述理解。全部翻译节点失败后统一冷却：`rate_limited` 按（代理+翻译节点）组合冷却 60s 不冷却翻译节点本身；`quota_exhausted` 时翻译节点冷却 12h；其余翻译节点进默认失败冷却。失败分类与重试/切换现行规则见 [33-node-management.md](33-node-management.md) §3.4。
+- **备选不足封顶**：认领前比较 `activeCount()` 与全局条数（`entryConcurrency`），启用代理且备选数更小则以备选数为在飞批次数上限，并发 `concurrency-capped` 广播 + warn 日志提示。与 `entryConcurrency` 的全局口径细则见 [33-node-management.md](33-node-management.md)，此处只说明接口关系。
 - 审计：订阅移除、订阅自动移除等管理动作写审计；无按每次请求代理使用单独审计。代理仅用于翻译请求，不代理管理 API；日志与 API 不打印/回传代理凭据明文。导入与手动添加的凭据共用 `proxy_endpoints` 的 username/password 明文列存储，访问控制依赖数据目录与数据库权限。
 
 ## 5. 详细：配置项
 
-来源分三层：`config/default.json` 只有总开关 `proxyEnabled:false`（经 `env.PROXY_ENABLED` 注入建池）；其余默认值为池常量（`createProxyPool` + 启动恢复回退同值），`proxy_settings` 持久化覆盖于其上。下表代码核对于 `proxy-pool.ts` 默认对象、`proxy-routes.ts` 恢复回退与 `POST /proxy/settings` 校验范围。
+来源分三层：`config/default.json` 只有总开关 `proxyEnabled:false`（经 `env.PROXY_ENABLED` 注入建池）；阈值不在 `config/default.json`，而是池内设置字段/常量（`thresholds.pingDegraded/...`，`createProxyPool` 默认值 + 启动恢复回退同值），`proxy_settings` 持久化覆盖于其上。下表代码核对于 `proxy-pool.ts` 默认对象（`:277-286`）、`proxy-routes.ts` 恢复回退与 `POST /proxy/settings` 校验范围（`domain/proxy/proxy-settings.ts` `validateProxySettingsPatch`）。
 
 | 设置键 | `proxy_settings` 键 | 默认值 | 校验/生效 |
 | --- | --- | --- | --- |
@@ -163,12 +165,13 @@ flowchart TD
 | `thresholds.pingUnhealthy` | `ping_unhealthy_threshold` | 6 | 同上 |
 | `thresholds.pingRemove` | `ping_remove_threshold` | 9 | 同上 |
 | `thresholds.subscriptionFailRemove` | `subscription_fail_remove_threshold` | 5 | 待应用；安全整数 ≥1；达阈值自动移除订阅（§2.3） |
+| `pickStrategy` | `pick_strategy` | `latency_rr` | 待应用；仅接受 `latency_rr` / `round_robin` / `fastest`；`GET /proxy` 回池现行值 |
 
-**待应用快照语义**（核心约定）：`POST /proxy/settings`、`POST /proxy/max-parallel`、`POST /proxy/max-active` 保存时只写入内存快照 `pendingProxySettings` 并以**有效值（快照优先）**落盘，返回 `applied:false`；池的当前运行值不变。合并与校验在 `src/domain/proxy/proxy-settings.ts` 的纯函数 `validateProxySettingsPatch` 中完成：以当前有效值为 base 做部分合并，未知阈值键、非安全整数、越界值或阈值顺序不合法均拒绝整次更新，不改动 `pendingProxySettings`；`pickStrategy` 只接受 `latency_rr` / `round_robin` / `fastest`。首次设置或任一后续更新均保存完整快照，随后单独恢复零/关闭类字段不会丢失其余已待应用字段。下次翻译 run 开始时 `applyProxySettingsSnapshot()` 才统一把快照赋给池（含重设 `maxActive` 触发裁剪）、清空快照并 `saveProxy()`。`GET /proxy/settings` 返回有效值并带 `pending` 标志；`GET /proxy` 除 `autoRefresh` 取有效值外，其余字段为池现行值。定时 ping/refresh 路径的 `saveProxy()` 写有效值，防止没保存的池现值把待应用草稿冲回。
+**待应用快照语义**（核心约定）：`POST /proxy/settings`、`POST /proxy/max-parallel`、`POST /proxy/max-active` 保存时只写入内存快照 `pendingProxySettings` 并以**有效值（快照优先）**落盘，返回 `{ok:true, applied:false, ...}`（`/proxy/settings` 返回 `{ok:true, applied:false, settings}`）；池的当前运行值不变。合并与校验在 `src/domain/proxy/proxy-settings.ts` 的纯函数 `validateProxySettingsPatch` 中完成：以当前有效值为 base 做部分合并，未知阈值键、非安全整数、越界值或阈值顺序不合法均拒绝整次更新，不改动 `pendingProxySettings`；`pickStrategy` 只接受 `latency_rr` / `round_robin` / `fastest`。首次设置或任一后续更新均保存完整快照，随后单独恢复零/关闭类字段不会丢失其余已待应用字段。下次翻译 run（`POST /tasks/:id/run` 入口）开始时 `applyProxySettingsSnapshot()` 才统一把快照赋给池（含重设 `maxActive` 触发裁剪）、清空快照并 `saveProxy()`。`GET /proxy/settings` 返回有效值并带 `pending` 标志；`GET /proxy` 返回 `{enabled,maxParallel,maxActive,pickStrategy,refreshIntervalMs,autoRefresh,pingIntervalMs,thresholds,endpoints,subscriptions,subscriptionUrls,refreshProgress}`，其中 `autoRefresh` 取有效值、其余策略/池字段为池现行值。定时 ping/refresh 路径的 `saveProxy()` 写有效值，防止没保存的池现值把待应用草稿冲回。
 
 ## 6. 详细：UI（代理页）
 
-页面 `web/src/pages/proxy.ts`（`loadProxy` 渲染，模板骨架在 web 壳文件），数据来自 `GET /proxy`（`enabled/maxParallel/maxActive/refreshIntervalMs/autoRefresh/pingIntervalMs/thresholds/endpoints/subscriptions/subscriptionUrls`，端点已按 §3.3 排序、订阅已派生计数）。
+页面 `web/src/pages/proxy.ts`（`loadProxy` 渲染，模板骨架在 web 壳文件），数据来自 `GET /proxy`（`enabled/maxParallel/maxActive/pickStrategy/refreshIntervalMs/autoRefresh/pingIntervalMs/thresholds/endpoints/subscriptions/subscriptionUrls/refreshProgress`，端点已按 §3.3 排序、订阅已派生计数）。
 
 - **状态汇总**：一行状态文本「全池 N 个端点 · 备选（已启用）M 个 · 订阅 S 个」，有休眠端点时追加「休眠探测 D 个」，再显示代理已启用/已停用及刷新进度；代理启用开关（`proxyToggle`）独立常驻可操作。
 - **手动添加端点**：页面「手动添加端点」区块提供主机、端口、协议（HTTP / SOCKS5）与可选用户名、密码。提交前由 `validateProxyManualEndpoint` 按与后端相同的规则在浏览器校验并规范化主机/端口/可选凭据，非法时不发请求，在 `proxyManualError` 行内提示并 toast，已填内容保留，修改任一输入即清除旧错误。请求进行中禁用提交按钮并显示「添加中…」，防重复提交；成功后重置表单、toast「端点已添加，可在全池中启用」并重载代理数据，状态区提示「已添加端点 host:port，可在全池中启用；当前共 N 个端点」。后端拒绝或网络失败时保留输入，行内与 toast 显示「添加端点失败：<真实错误>」。
@@ -179,7 +182,7 @@ flowchart TD
 ## 7. 详细：凭据、限流、轮换、审计与休眠探测（2026-12-15）
 
 - 端点凭据：Clash 导入保留 username/password；proxy_endpoints 加凭据两列（ensureColumns 补列）；订阅刷新给存量端点补填；proxy-fetch 构造带认证 URL（agent 使用）；GET /proxy 只回 hasCredentials 布尔、不回明文，前端端点行加 🔐。
-- per-IP 令牌桶：proxy-fetch 按代理端点隔离，env PROXY_IP_RATE_PER_SEC（默认 10）/PROXY_IP_BURST（默认 20，0 关闭），桶空时等待不拒绝，与既有换代理重试叠加。
+- per-IP 令牌桶：`src/infrastructure/proxy/proxy-fetch.ts` 按代理端点隔离；`PROXY_IP_RATE_PER_SEC`（`env.ts`，默认 10，最小 0）为每秒补充速率，`PROXY_IP_BURST`（默认 20，`.int().positive()`，最小 1）为桶容量，计算用 `Math.max(1, burst)`——`PROXY_IP_BURST=0` 不是关闭开关。桶空时等待获取令牌（不吃令牌不拒绝，最小间隔计算含桶等待）；关闭 IP 桶只能用 `PROXY_IP_RATE_PER_SEC=0`（`rate <= 0` 直接返回 0）。不存在“与既有换代理重试叠加”：认领批次时 `fixedProxyArg` 固定，翻译失败只换节点，`maxProxyRetries` 不参与重试循环（§4）。
 - 轮换策略可配置：`pickStrategy` 可选 `latency_rr`（默认，按延迟排序轮取）/`round_robin`/`fastest`，与其余代理设置一起经待应用快照落盘，下次翻译 run 开始时生效（见 §5）；前端代理设置区下拉提供各策略选项。
 - per-request 审计：proxy-fetch 每请求落结构化日志（目标主机、脱敏端点、状态、耗时、桶等待时长）。
 - 休眠探测：§3.2 的兜底 ping 失败即移除语义自本节起改为休眠：finalPing 失败转 dormant（30 分钟起指数退避、上限 24 小时），healthCheck 每轮至多探测 3 个到期休眠端点，成功按 active 空位恢复并清休眠字段，refill 跳过未到期项。
@@ -188,5 +191,5 @@ flowchart TD
 
 | 旧文档 | 与本文关系 |
 | --- | --- |
-| [23-translation-failure-proxy-subscription.md](23-translation-failure-proxy-subscription.md) 代理段 | §3.1–3.3 数据模型、§4 全池持久化、§5 订阅管理、§6 Ping、§9.1–9.2 API、§10.1 代理页 UI、§13 配置代理项被本文取代；23 的翻译失败分类/重试切换正文仍在其域，本文 §4 只摘要代理接口 |
-| [24-ui-proxy-artifacts-v2.md](24-ui-proxy-artifacts-v2.md) F7/F8 与 §5.6/§6.5 代理 UI 段 | 被本文 §6 取代（编辑保存与页面分区以代码为准） |
+| [设计稿 23（归档）](../audits/design-history-archive.md#design-23) 代理段 | 仅作历史说明：其代理数据模型、持久化、订阅/Ping/API/UI/配置段已被本文取代；翻译失败分类/重试/切换现行规则已并入 [33-node-management.md](33-node-management.md) §3.4，本文 §4 只摘要代理接口。**现行规则以本文为准，不再以 23 号作依据。** |
+| [设计稿 24（归档）](../audits/design-history-archive.md#design-24) 代理 UI 段 | 仅作历史说明：被本文 §6 取代（编辑保存与页面分区以代码为准） |
