@@ -55,6 +55,7 @@
 - `AUTH_ENABLED`：`src/config/env.ts:27-32` 为 `optional().transform(v => v !== 'false')`，即**未设置/空/任何非 `'false'` 值都开启认证**；仅精确字符串 `AUTH_ENABLED=false` 关闭。旧文档"认证默认关闭"已过时。
 - 默认账号密码：`ADMIN_USER` 默认 `admin`、`ADMIN_PASS` 默认 `admin`（明文默认值，启动时若仍为默认会打印告警）；生产环境必须显式设置强密码。
 - 登录：`POST /auth/login {username,password}` → `{token, expiresAt}`；错误凭据 401 `{error:'invalid credentials'}`。按来源 IP 限制尝试：15 分钟窗口内累计 10 次失败返回 429 `{error:'too many attempts'}` 并锁定该 IP 15 分钟（`TRUST_PROXY` 开启时按 `x-forwarded-for` 首个 IP 识别；否则按连接 remoteAddress）。token 为 32 字节随机十六进制串，仅存进程内存 `Map`，TTL 24 小时，**进程重启失效**；过期/清理后的 token 401。前端登录后把 token 存 `localStorage('authToken')`，后续请求与 `ws-ticket` 均带 `Authorization: Bearer <token>`。
+- **前端现状（无登录页）**：`web/src/auth.ts:13-29` 的 `ensureAuth()` 在无 token 时直接用硬编码的 `{username:'admin', password:'admin'}` 调 `/auth/login`；`web/src/api.ts:58-65` 在请求 401 时清 token 后由 `ensureAuth()` 自动重试一次。`web/index.html` 与 `web/src/` 没有用户名/密码输入界面、错误提示或退出登录入口。因此修改 `ADMIN_PASS` 后浏览器自动登录会失败且无从输入；登录页面与退出登录列为待办，见 [product/19-future-optimizations.md](../product/19-future-optimizations.md) A2。
 - 白名单（认证开启时匿名可访问）：`/`（302→`/ui`）、`/health`、`/readyz`、`/ui`、`/app`、`/web/*`、`/auth/login`。`/ws` 不走普通白名单，由 `?ticket=` 一次性票据认证；`POST /auth/ws-ticket` 本身需要 Bearer。其余所有 REST 端点要求 `Authorization: Bearer <token>`，不匹配/过期返回 401 `{error:'unauthorized'}`。`/auth/login`、`/auth/ws-ticket` 属于认证路由文件，共 2 条。
 - **限制/安全**：单管理员、无多用户/角色/权限模型；token 为内存态随机串、重启失效；默认 `admin/admin` 仅适合本地开发，生产务必覆盖；ticket 60 秒一次性并在消费后删除。认证关闭仅应通过显式 `AUTH_ENABLED=false`。
 

@@ -22,7 +22,7 @@
 - [00 · 概述](product/00-overview.md)
 - [01 · 产品需求清单（PRD）](product/01-product-requirements.md)
 - [07 · 增量翻译与任务场景](product/07-incremental-tasks.md)
-- [19 · 未来优化点](product/19-future-optimizations.md)
+- [19 · 未来优化点与待办清单](product/19-future-optimizations.md) —— 用户待办、文档已记录但未实现的功能、未验证项的唯一清单
 
 ### 设计层（`design/`）—— 按主题的技术契约
 
@@ -68,6 +68,7 @@
 | 部署、环境变量与安全 | [implementation/19-deployment.md](implementation/19-deployment.md) |
 | 测试文件、数量、覆盖率 | [implementation/13-test-cases.md](implementation/13-test-cases.md) |
 | 导入结算、增量/全量校验、重译 | [implementation/35-task-import-completion-flow.md](implementation/35-task-import-completion-flow.md) |
+| 待办事项、未实现/未接线功能、未验证项 | [product/19-future-optimizations.md](product/19-future-optimizations.md) |
 
 ## 文档维护约定
 
