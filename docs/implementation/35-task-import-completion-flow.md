@@ -25,7 +25,7 @@ flowchart TD
   C --> D{逐条分流}
   D -->|有基任务且哈希命中| E[复用行 channel=reused, 沿用旧 state]
   D -->|自带译文, 无基任务复用| F[导入行 channel=imported, state=translated<br/>写入时尚不校验]
-  D -->|无译文且命中跳过规则| G[no_translation, target=原文, 不入队]
+  D -->|无译文且命中跳过规则（code 类受全局过滤开关控制）| G[no_translation, target=原文, 不入队]
   D -->|无译文且未命中跳过规则| H[untranslated + 入队为未翻译]
   E --> I[台账分批事务写入, 仅 untranslated/needs_retranslate 入队]
   F --> I
@@ -92,7 +92,7 @@ flowchart TD
 
 | # | 规则组 | 定义位置 | 内容 | 调用点（现行） |
 |---|---|---|---|---|
-| R1 | 文本分流规则注册表 `classifyEntryText` | `src/domain/text/rules.ts:40-54` | skip 11 项按序命中首个：纯数字→`numeric`；纯代码 / 调用式 / 控制序列 / 美元引用 / 冒号数字→`code`；标识符令牌 / 资源路径→`id`；帕斯卡命令 / 命令序列（多 token 类名+方法名行，如 `TransitionHistory saveMapPos`）/ 注释标签行→`command`；另有 rvpacker 专属打标规则（只打标）；单个首字母大写词不跳过（原 `single-capital-word` 规则 2026-12-17 移除） | 导入写账本（仅无译文行）；全量校验（`validate-all.ts` 前置分流 `settleByTextRules`，`:94-95`，对有译文行同样生效） |
+| R1 | 文本分流规则注册表 `classifyEntryText`（`TEXT_RULES`） | `src/domain/text/rules.ts` | 共 23 条 = 22 条 skip + 1 条 rvpacker 打标规则 `in-game-name`（只打标）。skip 按序命中首个：`numeric` 2 条（纯数字/千分位/数字元组、hex 色值）；`code` 13 条（`pure-code`/`pure-symbol`/`call-expression`/`control-sequence`/`dollar-ref`/`colon-number`/`quote-fragment`/`code-comment`/`code-expression`/`plugin-requirement`/`shader-code`/`plugin-diagnostic`/`css-declaration`）；`id` 3 条（`id-token`/`resource-path`/`filename`）；`command` 4 条（`pascal-command`/`camel-command`/`command-sequence`/`notetag-line`）；单个首字母大写词不跳过（原 `single-capital-word` 规则 2026-12-17 移除）。全局代码片段过滤开关（`app_settings.filterCodeSnippets`，默认开启）关闭时 `ctx.filterCode=false`，仅 `code` 类 skip 规则不生效，`numeric`/`id`/`command` 仍照常跳过（各规则命中条件见 30 号 §1） | 导入写账本（仅无译文行，`task-import-service.ts` 导入时读取一次开关，关闭时同步释放继承自基任务的 `no_translation/code`）；全量校验（`validate-all.ts` 的 `settleByTextRules` / `classifyCached` 按当前开关分类，对有译文行同样生效）；队列领取过滤（`queue-service.ts` 的 `isSkippableText(source, { filterCode })`） |
 | R2 | 无可译形态判定 `isUntranslatableShape` | `src/domain/text/special.ts:283-303` | 译文与原文完全相同且源文无可译形态（纯符号串、小写占比过低、词元重复 ≥3 次、词元全为标识符形态等）→ 正确保留原文 | 翻译运行结算（落 `kept_original/keep_original`）；全量校验同口径分流（见 §6） |
 | R3 | 术语门禁 `checkTermGate` | `src/application/term/term-service.ts` | 保留术语原文须保留、固定术语译文须命中；仅保留 / 固定类参与，候选不参与 | 翻译运行；全量校验 |
 | R4 | 结构检查 `structureChecks` | `src/application/quality/qa-gate.ts:81-117` | 6 项：空译文、占位符数、长度比、特殊字符串、标签序列、含下划线词 |
@@ -109,7 +109,7 @@ flowchart TD
 | 人工豁免（渠道 `manual` 或原因 `manual_keep`） | `validate-all.ts:123` | 跳过，不复查 | `skipped` |
 | `kept_original`（自动） | `:126` 起 | 源文不再命中保留术语且同文不命中 R2 → 设为需重译（`revalidate`）；仍命中任一则保持保留 | `releasedKept` / `skipped` |
 | `retranslated`（待选择） | 释放二 | 命中 R1 → 转无需翻译并删队列行；否则设为需重译 | `releasedToNoTranslation` |
-| `no_translation` | 释放三 | 重判不命中 R1 → 清译文转未翻译并入队；仍命中则保持 | `releasedNoTranslation` / `skipped` |
+| `no_translation` | 释放三 | 重判不命中 R1 → 清译文转未翻译并入队；仍命中则保持（关闭代码片段过滤后，原 `code` 类存量不再命中而被释放） | `releasedNoTranslation` / `skipped` |
 | `needs_retranslate` 且原因为 `manual` | 释放四 | 命中 R1 → 转无需翻译；否则跳过（不复检） | `releasedToNoTranslation` / `skipped` |
 | `untranslated` | 释放五 | 命中 R1 → 转无需翻译；否则保持未翻译 | 计 `checked`、`releasedToNoTranslation` |
 | `needs_retranslate`（非 manual，`:180`） | 复检 | 先走 R1/R2 前置分流；再复检现行译文：通过 → 恢复翻译完成并删队列行；译文为空 → 降未译；失败保持需重译并**刷新**状态原因与 `error` 检查项名（不重复计入三维） | `restoredNeeds` / `resetUntranslated` |
@@ -130,10 +130,10 @@ flowchart TD
 
 ## 7. 实现落点（按文件）
 
-- **`src/application/quality/validate-all.ts`（新增，核心服务）**：`validateAllEntries(deps)` 汇总计数对象；判定序与 `error` 列写入在此实现；审计（`ledger.validate-all` 的 started/ok/failed）与日志下沉至服务，导入与手动两条路径记录一致；分页 1000 条 / 页，逐页支持中止回调、让出事件循环、进度回调（导入路径传入，避免长时间阻塞）。
+- **`src/application/quality/validate-all.ts`（新增，核心服务）**：`validateAllEntries(deps)` 汇总计数对象；判定序与 `error` 列写入在此实现；审计（`ledger.validate-all` 的 started/ok/failed）与日志下沉至服务，导入与手动两条路径记录一致；分页 1000 条 / 页，逐页支持中止回调、让出事件循环、进度回调（导入路径传入，避免长时间阻塞）。增量校验签名 `RULES_VERSION = 'rv6'` 且包含代码片段过滤开关位；开关关闭时 `classifyEntryText` 仅忽略 `code` 类规则。
 - **`src/presentation/http/routes/ledger-routes.ts`**：`POST /ledger/validate-all` handler 收缩为「解析 taskId → 调服务 → 原样返回」；响应新增 `byCheck`、`byDisposition` 为纯增量字段，旧前端忽略未知字段。
 - **`src/infrastructure/storage/repositories/ledger.ts`**：`markLedgerNeedsRetranslate`（`:163`）增可选 `error` 参数；新增结算函数 `settleKeptOriginalEntry`（`:225`，置保留原文 + 删队列行；不复用写 `manual_keep` 的旧函数，语义相反）、`updateLedgerNeedsRetranslateReason`（`:231`，复检失败时刷新原因与检查项名）；`settleNoTranslationEntry`（`:219`）与 `restoreLedgerTranslated`（`:180`，现追加清 `error`）。
-- **`src/application/task/task-import-service.ts`（导入挂接，`:415-455`）**：写账本与模板落盘完成之后、状态结算之前同步调用全量校验（术语提取先于写账本落库，校验读到的术语集完整）；导入进度增 `validate` 阶段。**独立错误隔离**：校验抛错只记日志 + 审计 `task.import-validate/failed` + 记录 `validationError`，绝不冒泡到导入主兜底（会把已落库任务误标失败）；用户中止导入（`IMPORT_ABORTED`）例外上抛。结算计数按校验后台账现状重算：待办数 = 状态为未译 / 需重译条数，无需翻译数 = 无需翻译状态条数，任务状态据此定 `done`/`pending`；断点记录、审计 meta 与 `task-imported` 广播携带 `validation` 汇总（失败时为 `validationError`）。
+- **`src/application/task/task-import-service.ts`（导入挂接，`:415-455`）**：写账本与模板落盘完成之后、状态结算之前同步调用全量校验（术语提取先于写账本落库，校验读到的术语集完整）；导入进度增 `validate` 阶段。**独立错误隔离**：校验抛错只记日志 + 审计 `task.import-validate/failed` + 记录 `validationError`，绝不冒泡到导入主兜底（会把已落库任务误标失败）；用户中止导入（`IMPORT_ABORTED`）例外上抛。结算计数按校验后台账现状重算：待办数 = 状态为未译 / 需重译条数，无需翻译数 = 无需翻译状态条数，任务状态据此定 `done`/`pending`；断点记录、审计 meta 与 `task-imported` 广播携带 `validation` 汇总（失败时为 `validationError`）。代码片段过滤开关在导入时读取一次作用于本次分流；关闭时跳过判定只命中 `numeric`/`id`/`command`，并把继承自基任务的 `no_translation/code` 行按当前规则重判，不再命中的转 `untranslated` 并入队。
 - **前端（最小承接）**：`web/src/utils.ts` 导入阶段文案增「质量校验」，并提供校验项中文文案映射（`checkNameZh` / `formatCheckCounts` / `formatCheckErrorList`）；`web/src/main.ts` 导入完成提示拼接自动校验摘要（通过数 / 需重译数 / 未过检查项中文名称 / 分流转数，失败时提示手动全量校验）；`web/src/pages/review.ts` 手动校验提示追加审校调整、未过检查项中文名称与改判条数明细；`web/src/pages/retranslate.ts` 需重译条目失败原因同样显示中文检查项名称，不向用户暴露内部检查项键名。
 
 测试覆盖：`tests/integration/http/ledger-validate.test.ts` 的 T5 用例（R1 转无需翻译、R2 转保留原文、真实残留判需重译且 `error` 含检查项名、通过行不变）；`tests/integration/http/task-import.test.ts` 的导入自动校验用例（五形态夹具端到端落态、断点记录含校验汇总、任务状态与校验后待办一致）。注：既有「继承术语」用例的人工注入需重译夹具已改为真实术语违例（保留术语在源文而译文缺失），因导入自动校验会按现行语义复检人工注入行——该用例断言的继承语义不变。

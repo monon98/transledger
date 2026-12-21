@@ -30,6 +30,7 @@ let viewStatus: ViewStatus = 'idle';
 let rawRows: TaskRecord[] = [];
 let renderedSig = '';
 const actionBusy = new Set<string>();
+let codeFilterRequest = 0;
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T | null {
   return document.getElementById(id) as T | null;
@@ -310,10 +311,26 @@ export function enterTasks(ctx: AppContext) {
   boundCtx = ctx;
   pageActive = true;
   void loadTasks(ctx, true);
+  void loadCodeFilterSetting();
+}
+
+/** 读取全局“过滤代码片段”开关并同步到导入工具栏勾选框（默认开启；失败时保持勾选）。 */
+async function loadCodeFilterSetting() {
+  const seq = ++codeFilterRequest;
+  try {
+    const r = assertApiSuccess(await api('/settings/code-filter')) as { enabled?: unknown } | null;
+    if (seq !== codeFilterRequest || !pageActive) return;
+    const el = byId<HTMLInputElement>('codeSnippetFilter');
+    if (el && typeof r?.enabled === 'boolean') el.checked = r.enabled;
+  } catch (e) {
+    if (seq !== codeFilterRequest || !pageActive) return;
+    showToast(`代码片段过滤设置加载失败：${taskErrorMessage(e)}`, 'error');
+  }
 }
 
 export function leaveTasks() {
   pageActive = false;
+  codeFilterRequest++;
   loadRequests.invalidate();
   loading = false;
   actionBusy.clear();
@@ -347,6 +364,29 @@ export function initTasksHandlers(ctx: AppContext) {
     if (pageActive && viewStatus === 'ready') renderTasks(ctx, true);
   });
   retryEl()?.addEventListener('click', () => { void loadTasks(ctx, true); });
+  // 代码片段过滤开关：即时保存到全局设置（POST /settings/code-filter），保存失败回滚勾选状态。
+  byId<HTMLInputElement>('codeSnippetFilter')?.addEventListener('change', async (event) => {
+    const el = event.currentTarget as HTMLInputElement;
+    const wanted = el.checked;
+    el.disabled = true;
+    try {
+      const r = assertApiSuccess(await api('/settings/code-filter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: wanted }),
+      })) as { enabled?: unknown } | null;
+      const saved = typeof r?.enabled === 'boolean' ? r.enabled : wanted;
+      el.checked = saved;
+      showToast(saved
+        ? '已开启代码片段过滤：纯代码、符号、变量引用等规则命中的词条不送翻译'
+        : '已关闭代码片段过滤：纯代码、符号、变量引用等词条也会翻译（数字、ID/路径、命令仍跳过）', 'ok');
+    } catch (e) {
+      el.checked = !wanted;
+      showToast(`保存代码片段过滤设置失败：${taskErrorMessage(e)}`, 'error');
+    } finally {
+      el.disabled = false;
+    }
+  });
   byId('tasksBody')?.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target.closest('button[data-action]') as HTMLButtonElement | null : null;
     if (!target || target.disabled) return;

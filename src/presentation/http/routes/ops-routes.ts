@@ -12,7 +12,7 @@ import { env } from '../../../config/env.js';
 import { queryAudit, listAuditFiltered, type AuditFilter } from '../../../infrastructure/storage/repositories/audit.js';
 import { auditRowsToCsv } from '../audit-csv.js';
 import { listActiveArtifacts, getArtifactById, getArtifactByIdOrFileName, upsertArtifact, deleteArtifactById, listArtifactFileRefs, effectiveArtifactExpiresAt, isArtifactExpired, normalizeArtifactRetentionDays, ARTIFACT_RETENTION_DEFAULT, ARTIFACT_RETENTION_MAX } from '../../../infrastructure/storage/repositories/artifacts.js';
-import { setSetting as repoSetSetting, getSetting as repoGetSetting } from '../../../infrastructure/storage/repositories/settings.js';
+import { setSetting as repoSetSetting, getSetting as repoGetSetting, isCodeSnippetFilterEnabled, setCodeSnippetFilterEnabled } from '../../../infrastructure/storage/repositories/settings.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel, LOG_LEVELS } from '../../../infrastructure/logging/logger.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 import { parseEntryConcurrencyInput } from '../../../domain/nodes/node-update.js';
@@ -516,6 +516,28 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
+  // 代码片段过滤开关（全局，落 app_settings.filterCodeSnippets）：默认 true 过滤 skipReason='code' 的规则；
+  // 关闭后仅放行 code 类（纯代码/符号/变量引用/着色器/样式声明等），numeric/id/command 仍照常跳过。对之后的新导入与全量校验生效。
+  app.get('/settings/code-filter', async () => ({ enabled: isCodeSnippetFilterEnabled(storage.db) }));
+  // 不用 Fastify schema：全局 ajv 开了 coerceTypes，会把 'no'/1/null 强转成 boolean 后才进 handler，
+  // 导致非法输入被静默接受；这里只保留 handler 内的 typeof 严格校验。
+  app.post('/settings/code-filter', async (req, reply) => {
+    const body = (req.body ?? null) as { enabled?: unknown } | null;
+    if (body === null || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((k) => k !== 'enabled') || typeof body.enabled !== 'boolean') {
+      reply.code(400);
+      return { error: 'enabled must be boolean' };
+    }
+    try {
+      setCodeSnippetFilterEnabled(storage.db, body.enabled);
+    } catch (e) {
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { error: 'failed to save code filter setting' };
+    }
+    try { logger.info({ scope: 'settings', codeSnippetFilter: body.enabled }, 'code snippet filter updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    return { ok: true, enabled: isCodeSnippetFilterEnabled(storage.db) };
+  });
   app.post('/settings/logs', { schema: { body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
     const body = (req.body ?? null) as { retentionDays?: unknown } | null;
     const n = body?.retentionDays;

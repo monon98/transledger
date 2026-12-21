@@ -40,7 +40,7 @@
 
 ## 跳过翻译的文本规则（注册表）
 
-规则清单、命中口径与优先级统一维护在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1（注册表 `src/domain/text/rules.ts`，谓词 `src/domain/text/special.ts`）；本节旧表已删除，当前以 30 号 §1 为准（22 条通用 skip + 1 条 rvpacker tag）。命中 skip 的条目导入时落 `no_translation`，存量 pending 条目在队列领取时同样过滤（`queue-service.ts`）。
+规则清单、命中口径与优先级统一维护在 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1（注册表 `src/domain/text/rules.ts`，谓词 `src/domain/text/special.ts`）；本节旧表已删除，当前以 30 号 §1 为准（22 条通用 skip + 1 条 rvpacker tag）。命中 skip 的条目导入时落 `no_translation`，存量 pending 条目在队列领取时同样过滤（`queue-service.ts`）。全局代码片段过滤开关（`app_settings.filterCodeSnippets`，默认开启）关闭时仅 `code` 类规则不生效，`numeric` / `id` / `command` 仍照常跳过；接口、生效范围与存量释放见 30 号 §1。
 
 ## 限制与约束
 - 编码检测仅 UTF-8 + NFC；不支持 GBK/Shift-JIS/BOM 解码。

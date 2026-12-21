@@ -10,6 +10,7 @@ import type { Logger } from 'pino';
 import { isTxtTemplate } from '../format/txt.js';
 import { ENTRY_STATES } from '../../domain/translation/api-schemas.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
+import { isCodeSnippetFilterEnabled } from '../../infrastructure/storage/repositories/settings.js';
 import { validateAllEntries, type ValidateAllSummary } from '../quality/validate-all.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
 import { containsTerm } from '../../domain/term/term-matcher.js';
@@ -291,13 +292,27 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       const importedWork = pendingWork.filter((e) => !!e.target);
       // 规则注册表命中的可跳过文本（纯数字/纯代码/大驼峰指令）：标记 no_translation（ledger.state），target 置原文——
       // 导出（target && state≠failed/untranslated）原样带出、进度计完成、不入队、不消耗翻译节点，单独计数见 checkpoint/广播 noTranslation。
-      const entryCtx = (e: RawEntry): EntryTextContext => ({ format: typeof body?.format === 'string' ? body.format : undefined, inGame: (e as { inGame?: unknown }).inGame === true });
+      // 代码片段过滤开关：导入时读取一次，作用于本次导入（skipWork 判定）；关闭时仅放行 code 类规则。
+      const filterCode = isCodeSnippetFilterEnabled(storage.db);
+      const entryCtx = (e: RawEntry): EntryTextContext => ({ format: typeof body?.format === 'string' ? body.format : undefined, inGame: (e as { inGame?: unknown }).inGame === true, filterCode });
       const skipWork = pendingWork.filter((e) => !e.target && classifyEntryText(e.source, entryCtx(e)).skipReason !== null);
       const skipIdx = new Set(skipWork.map((e) => e.idx));
       const pendingEntries = pendingWork.filter((e) => !e.target && !skipIdx.has(e.idx));
       type LedgerRow = { idx: number; sourceHash: string; source: string | null; target: string | null; origin: string | null; state: string; stateReason?: string | null; nodeId?: string | null; attempts?: number; durationMs?: number };
       const rows: LedgerRow[] = [];
       const workByIdx = new Map(work.map((e) => [e.idx, e]));
+      // 关闭代码片段过滤后，继承自基任务的 no_translation（reason=code）按当前开关重判：不再命中跳过规则的转为待翻译并入队。
+      if (!filterCode) {
+        for (const r of reusedRows) {
+          if (r.state !== 'no_translation' || r.stateReason !== 'code') continue;
+          const w = workByIdx.get(r.idx);
+          if (!w || !String(w.source ?? '').trim()) continue;
+          if (classifyEntryText(String(w.source), entryCtx(w)).skipReason !== null) continue;
+          r.state = 'untranslated';
+          delete r.stateReason;
+          delete r.target;
+        }
+      }
       for (const r of reusedRows) {
         const priorState = r.state ?? 'translated';
         const priorReason = r.stateReason ?? null;

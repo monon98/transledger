@@ -93,6 +93,8 @@
 - `GET /settings/logs`：`{ retentionDays }`（默认 30，运行日志与审计记录共用）。
 - `POST /settings/logs`：body `{ retentionDays: number }`，必须为正整数（Fastify 默认会把数字字符串等可转换值做强转）；不合法返回 400 `{ error: 'retentionDays must be a positive integer' }`，保存失败 500 `{ error: 'failed to save log retention' }`；成功返回 `{ ok: true, retentionDays }` 并持久化到设置。
 - `GET /settings/log-level`：返回 `{ level, saved, levels }`（当前生效级别、已保存值或 null、可选项）；`POST /settings/log-level`：body `{ level }` 或 `{ value }` 取合法级别，400 `{ error: 'invalid log level' }`；成功持久化并即时生效，返回 `{ ok: true, level }`。
+- `GET /settings/code-filter`：`{ enabled }`，全局代码片段过滤开关，默认 `true`（存 `app_settings.filterCodeSnippets`，`'0'` 为关闭）。
+- `POST /settings/code-filter`：body 只允许 `{ enabled: boolean }`（严格布尔，不做 AJV 强制转换；字符串/数字/null/缺字段/额外字段/非对象均返回 400 `{ error: 'enabled must be boolean' }` 且不落库）；成功返回 `{ ok: true, enabled }`，保存失败返回 500 `{ error }`。关闭后仅放行 `skipReason='code'` 的跳过规则，`numeric`/`id`/`command` 仍跳过；对之后的新导入（含增量复用释放 `no_translation/code`）与下一次全量校验生效，已落库存量需重新导入或手动全量校验才会释放。
 
 ## 账本/审计/日志
 - `GET /ledger?taskId=`：账本查询（原整表回包保持兼容；`paged=1` 时支持 `page`/`pageSize`、`status`、`sourceKeyword`、`targetKeyword` 与 `regex=1`，返回 `{rows,total,page,pageSize,counts}`；超大任务拒绝未分页整表拉取）。

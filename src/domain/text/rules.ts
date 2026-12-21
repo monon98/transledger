@@ -25,6 +25,11 @@ export interface EntryTextContext {
   format?: string | undefined;
   /** 是否为 rvpacker 的 IN-GAME 词条（解析器前缀标记，贯通后由调用方传入）。 */
   inGame?: boolean | undefined;
+  /**
+   * 是否过滤代码片段（skipReason='code' 的规则）。缺省 true（保持原行为）。
+   * 设为 false 时仅放行 code 类规则；numeric / id / command 规则仍照常跳过。
+   */
+  filterCode?: boolean | undefined;
 }
 
 /** 单条翻译规则。 */
@@ -87,6 +92,8 @@ export function classifyEntryText(text: string, ctx: EntryTextContext = {}): Cla
     if (!ruleApplies(rule, ctx)) continue;
     if (!rule.matches(text, ctx)) continue;
     if (rule.disposition === 'tag') tags.push(rule.id);
+    // 关闭代码片段过滤：命中的 code 类跳过规则不生效，继续尝试其余规则（numeric/id/command 仍会跳过）。
+    else if (rule.skipReason === 'code' && ctx.filterCode === false) continue;
     else if (skipReason === null && rule.skipReason) skipReason = rule.skipReason;
   }
   return { skipReason, tags };

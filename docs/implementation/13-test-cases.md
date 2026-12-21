@@ -1,6 +1,6 @@
 # 13 · 测试用例设计
 
-> 现行结构（2026-12-21）：Vitest 全量 100 个测试文件、1180 条用例（`pnpm test`）；覆盖率门槛由 `pnpm test:coverage` 显式启用。目录：`tests/unit/`（纯逻辑与 Web 页面状态、请求错误归一化与异步生命周期）、`tests/integration/http/`（Fastify 路由集成）、`tests/integration/storage/`（迁移/backfill）、`tests/integration/translation/`（翻译结算）以及 `tests/e2e/`（Playwright 浏览器回归，11 个 spec、29 条用例，`pnpm test:e2e`）。`pnpm lint` 含 eslint + 三套 tsc（main/test/web）。下文早期设计稿中的类名（PipelineOrchestrator 等）为规划态，以现行代码与测试目录为准。
+> 现行结构（2026-12-22）：Vitest 全量 103 个测试文件、1201 条用例（`pnpm test`）；覆盖率门槛由 `pnpm test:coverage` 显式启用。目录：`tests/unit/`（纯逻辑与 Web 页面状态、请求错误归一化与异步生命周期）、`tests/integration/http/`（Fastify 路由集成）、`tests/integration/storage/`（迁移/backfill）、`tests/integration/translation/`（翻译结算）以及 `tests/e2e/`（Playwright 浏览器回归，11 个 spec、29 条用例，`pnpm test:e2e`）。`pnpm lint` 含 eslint + 三套 tsc（main/test/web）。下文早期设计稿中的类名（PipelineOrchestrator 等）为规划态，以现行代码与测试目录为准。
 
 ## 单元测试（Domain）
 
@@ -59,7 +59,7 @@ tests/
 │   ├── scheduler/
 │   ├── term/ (cluster-enhanced, term-gate, term-normalize)
 │   ├── web/ (runtime-smoke, api-error, async-lifecycle, task-view, node-format 等)
-│   └── text/ (special)
+│   └── text/ (special、code-snippet-filter)
 ├── integration/
 │   ├── checkpoint/ (recovery)
 │   ├── http/ (Fastify 路由、校验、导入与日志边界)

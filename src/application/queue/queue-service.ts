@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { enqueueMany, claimNext, deleteQueueEntry } from '../../infrastructure/storage/queue.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
 import { isSkippableText } from '../../domain/text/rules.js';
+import { isCodeSnippetFilterEnabled } from '../../infrastructure/storage/repositories/settings.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
@@ -25,7 +26,9 @@ export function createQueueService(db: DatabaseSync): QueueService {
     enqueueAll(taskId, entries) {
       // 提供 source 的调用方会过滤规则注册表命中的可跳过文本（纯数字/纯代码/大驼峰指令，
       // no_translation 不入队、不消耗节点，与 POST /tasks 导入分流一致）；未提供 source 的旧调用方行为不变。
-      const filtered = entries.filter((e) => !(e.source !== undefined && isSkippableText(e.source)));
+      // 代码片段过滤开关关闭时仅放行 code 类规则（numeric/id/command 仍跳过），与导入/审校口径一致。
+      const filterCode = isCodeSnippetFilterEnabled(db);
+      const filtered = entries.filter((e) => !(e.source !== undefined && isSkippableText(e.source, { filterCode })));
       // 单条 prepared 语句 + 单事务批量入库（旧实现逐条 prepare 并自动提交，大批量时极慢）
       enqueueMany(db, taskId, filtered);
     },

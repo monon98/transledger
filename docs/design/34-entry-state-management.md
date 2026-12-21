@@ -44,14 +44,14 @@ stateDiagram-v2
 | `translated` | 翻译完成：首次翻译成功（或导入/增量复用带入、人工应用，门禁通过） | 非空译文 | 是 | 导出译文 |
 | `needs_retranslate` | 需重译：有译文或候选译文但被标需重译（人工/术语变更/全量校验未过/零候选降级时保留旧译文） | 非空旧译文或门禁未过的候选译文 | 是 | 导出当前 target |
 | `retranslated` | 待选择：全翻译节点遍历仍未过门禁（首译/重译同一终态），有候选版本保留供挑选；无候选版本（如占位符严格校验失败未入册）结算为 `needs_retranslate` | = 原文 | 否 | 同 `no_translation`（导出源文） |
-| `no_translation` | 无需翻译：系统按当前跳过规则判定（§跳过规则，30 号 §1）；规则可能随版本调整，可经人工强制重译重置 | = 原文（trim 后） | 是 | 带出（JSON 导出带出；rvpacker 不回填槽位） |
+| `no_translation` | 无需翻译：系统按当前跳过规则判定（§跳过规则，30 号 §1）；全局代码片段过滤开关关闭时 `code` 类规则不生效；规则可能随版本调整，可经人工强制重译重置 | = 原文（trim 后） | 是 | 带出（JSON 导出带出；rvpacker 不回填槽位） |
 | `kept_original` | 保留原文：保留原文自动判定、无可译形态原样返回、人工「保留原文」 | = 原文 | 是 | 同 `no_translation` |
 | `failed` | 翻译失败：翻译节点/传输失败终态（可经 retry-failed 重试） | 可为 NULL 或保留的旧译文（不导出） | 否 | 不导出 |
 
 `state_reason` 取值：`numeric` / `code` / `command` / `id`（跳过规则命中）、`keep_original`（自动保留判定）、`manual_keep`（人工保留，与自动分源）、`structure` / `gate`（门禁结算）、`term` / `qa` / `term+qa`（全量校验复检未过）、`manual`（人工设为需重译）、`glossary`（保留术语删除联动）、`revalidate`（全量校验审校释放）、失败分类前缀（`failed` 时，见 23 号 §7.1）。`error` 列保留最近失败详情：`failed`（失败分类+错误）、`retranslated`（失败检查名列表；全翻译节点收集全部失败时更新为最后一个被评估候选的失败名）、以及校验/零候选降级后的 `needs_retranslate`（保留失败检查名）；采纳或恢复后清空。
 
 关键区分（2026-12-13 状态拆分后口径）：
-- `no_translation` 按**当前跳过规则**自动判定，自动联动（术语变更/删除等）不重置；人工可经显式强制入口（`POST /ledger/:taskId/:idx/retranslate` 或 `retranslate-affected` 传 `includeNoTranslation`）重置为未翻译/需重译并入队；若仍命中现行跳过规则，后续全量校验可能再次判回 `no_translation`；
+- `no_translation` 按**当前跳过规则**自动判定（含全局 `filterCodeSnippets` 开关：关闭时仅放行 `code` 类规则；见 30 号 §1），自动联动（术语变更/删除等）不重置；人工可经显式强制入口（`POST /ledger/:taskId/:idx/retranslate` 或 `retranslate-affected` 传 `includeNoTranslation`）重置为未翻译/需重译并入队；若仍命中现行跳过规则，后续全量校验可能再次判回 `no_translation`；
 - `kept_original` 与 `retranslated` 是**结算结果**（保留是主动决定、待选择是回落），默认不入队，但允许人工设为需重译（`needs_retranslate`）重新入队；`retranslated` 只有在存在候选版本时才保留，零候选降级为 `needs_retranslate`（error 保留失败检查名，下一次运行入口自动补队列）；
 - `needs_retranslate` 已有可用译文或候选、只是不满意或待复检；`retranslated`（待选择）没有可通过的译文、target 回落原文，版本行保留各翻译节点候选供人工挑选；
 - `failed` 是传输/翻译节点侧瞬时失败（重试可能成功）；`retranslated`（待选择）是内容侧门禁未过、已串行遍历全部可用翻译节点（人工挑一版采纳，或设为需重译重跑）。
@@ -61,7 +61,7 @@ stateDiagram-v2
 | 事件 | 前置 state | 结果 state | target | queue |
 | --- | --- | --- | --- | --- |
 | 导入·未翻译词条 | — | `untranslated` | NULL | 入队 pending |
-| 导入·命中跳过规则（30 号 §1 十一类） | — | `no_translation`（reason=规则原因） | 原文 trim | 不入队 |
+| 导入·命中跳过规则（30 号 §1；当前 22 条 skip，关闭代码片段过滤时 `code` 类不命中） | — | `no_translation`（reason=规则原因） | 原文 trim | 不入队 |
 | 导入·自带译文 | — | `translated`，channel=imported | 导入译文 | 不入队 |
 | 增量复用命中 | 旧行 state ∈ translated/retranslated/no_translation/kept_original | **原样继承** | 旧 target | 不入队 |
 | 增量复用命中 | 旧行 needs_retranslate | `needs_retranslate`（继承 reason） | 旧 target | 入队 pending |
@@ -86,7 +86,7 @@ stateDiagram-v2
 | 结构失败但还有翻译节点可换 | 任意 | 不变（留在 claimed 循环内换翻译节点，不写 ledger 终态） | 不变 | 仍 claimed |
 | 运行复用命中（同 hash 翻译完成兄弟，30 号 §5） | untranslated/needs_retranslate | 按门禁结算（通过→`translated` 并清版本行；未过→`retranslated` 待选择）（channel=reused） | 兄弟译文 | 删行 |
 
-注：全量校验（`POST /ledger/validate-all`）复检全部条目（人工录入译文/人工保留原文等最终状态除外），转移见 30 号 §4.3：翻译完成类复检未过→`needs_retranslate`(term/qa/term+qa)（进入需重译清译文版本行，只留台账原文与译文）；`needs_retranslate` 复检通过→恢复翻译完成，译文为空→`untranslated`；自动 kept 不再命中 keep 词→`needs_retranslate`(revalidate)；待选择/人工标记/未翻译存量重分类命中跳过→`no_translation`，无候选版本的待选择其余存量→`needs_retranslate`(revalidate) 入队重跑，有候选版本继续保留供人工选版；无需翻译重判不命中→`untranslated` 并入队。校验汇总区分 `needsRetranslate`（本次新置）、`existingNeedsRetranslate`（复检仍未过）并返回当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`。跳过规则或校验逻辑变化时须递增 `RULES_VERSION`（当前 `rv5`，2026-12-19 第三轮扩展 code-expression/shader-code/plugin-diagnostic/css-declaration/quote-fragment/id-token）使增量校验签名失效、存量 `no_translation` 重判释放。
+注：全量校验（`POST /ledger/validate-all`）复检全部条目（人工录入译文/人工保留原文等最终状态除外），转移见 30 号 §4.3：翻译完成类复检未过→`needs_retranslate`(term/qa/term+qa)（进入需重译清译文版本行，只留台账原文与译文）；`needs_retranslate` 复检通过→恢复翻译完成，译文为空→`untranslated`；自动 kept 不再命中 keep 词→`needs_retranslate`(revalidate)；待选择/人工标记/未翻译存量重分类命中跳过→`no_translation`，无候选版本的待选择其余存量→`needs_retranslate`(revalidate) 入队重跑，有候选版本继续保留供人工选版；无需翻译重判不命中→`untranslated` 并入队（全局代码片段过滤开关关闭时，`skipReason='code'` 的存量 `no_translation` 属此类，`numeric`/`id`/`command` 不受影响）。校验汇总区分 `needsRetranslate`（本次新置）、`existingNeedsRetranslate`（复检仍未过）并返回当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`。跳过规则、校验逻辑或过滤开关变化时须使增量校验签名失效（当前 `RULES_VERSION = 'rv6'`，签名含过滤开关值；rv5 为 2026-12-19 第三轮扩展 code-expression/shader-code/plugin-diagnostic/css-declaration/quote-fragment/id-token）以重判存量 `no_translation` 释放。
 
 审校页的批量动作只提交当前页词条，后端逐条按上表规则处理并回报实际结果：设为需重译区分 `affected/unchanged/skippedManual/invalid`，保留原文区分 `affected/unchanged/skipped（无需翻译）/invalid/backupsSaved`（重复保留同一词条为无变化，不重复写备份或审计），设为翻译完成只处理 `needs_retranslate` 并区分 `affected/unchanged/invalid`。候选翻译仅生成建议、不写台账；人工采纳候选与手工输入同走 `apply-translation`，只有 `changed` 明确为真才视为保存成功。全量校验异步执行时仅允许一个后台任务运行，取消由任务状态确认，进度获取失败不改变词条状态。
 

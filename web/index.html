@@ -90,6 +90,7 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
           <span class="toolbar-title">导入</span>
           <label>导入文件 <input type="file" id="importFileInput" accept=".json,.txt,.zip" title="支持 ZIP（txt/json 压缩包，多层目录与公共顶层文件夹，导出按原结构还原，跳过文件原样带回）、JSON 与 rvpacker TXT（原文&lt;#&gt;译文，&lt;!&gt; 注释行保留）"/></label>
           <button id="importFileBtn" class="btn-primary">导入并创建任务</button>
+          <label title="默认开启：纯代码、符号、变量引用、着色器/样式声明等代码片段不送翻译，原文原样保留并记为无需翻译。关闭后这些代码片段也送翻译；纯数字、ID/路径/文件名、命令仍会跳过。全局生效，对之后的新导入以及点「全量校验」时释放的存量词条生效。"><input type="checkbox" id="codeSnippetFilter" checked/> 过滤代码片段</label>
         </div>
         <div class="toolbar-group">
           <label>基于任务 <select id="newTaskBase"><option value="">无</option></select></label>

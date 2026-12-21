@@ -7,6 +7,7 @@ import { createStorage } from '../../../src/infrastructure/storage/storage.js';
 import { registerLedgerRoutes } from '../../../src/presentation/http/routes/ledger-routes.js';
 import { validateAllEntries } from '../../../src/application/quality/validate-all.js';
 import { insertEntryVersion } from '../../../src/infrastructure/storage/repositories/versions.js';
+import { setCodeSnippetFilterEnabled } from '../../../src/infrastructure/storage/repositories/settings.js';
 
 describe('ledger validate-all + batch-keep-original', () => {
   let app: ReturnType<typeof Fastify>;
@@ -168,6 +169,46 @@ describe('ledger validate-all + batch-keep-original', () => {
     expect(row).toMatchObject({ state: 'untranslated', state_reason: null, target: null });
     const q = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T7' AND idx=1 AND status='pending'").get() as { c: number }).c);
     expect(q).toBe(1);
+  });
+
+  it('validate-all keeps code-class no_translation rows while the code snippet filter is on (default)', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('T-CSF-ON', 1, '', 'const x = 1;', 'const x = 1;', 'free', 'no_translation', 'code', now);
+    const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T-CSF-ON' } });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload)).toMatchObject({ ok: true, total: 1, releasedNoTranslation: 0 });
+    const row = db.prepare("SELECT state, state_reason, target FROM ledger WHERE task_id='T-CSF-ON' AND idx=1").get() as { state: string; state_reason: string | null; target: string | null };
+    expect(row).toMatchObject({ state: 'no_translation', state_reason: 'code', target: 'const x = 1;' });
+    const q = Number((db.prepare("SELECT COUNT(*) c FROM queue WHERE task_id='T-CSF-ON'").get() as { c: number }).c);
+    expect(q).toBe(0);
+  });
+
+  it('validate-all releases only code-class no_translation rows (to untranslated + pending) when the filter is off', async () => {
+    const db = storage.db;
+    const now = Date.now();
+    const ins = db.prepare('INSERT INTO ledger (task_id, idx, source_hash, source, target, origin, state, state_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    ins.run('T-CSF-OFF', 1, '', 'const x = 1;', 'const x = 1;', 'free', 'no_translation', 'code', now);
+    ins.run('T-CSF-OFF', 2, '', '12345', '12345', 'free', 'no_translation', 'numeric', now);
+    ins.run('T-CSF-OFF', 3, '', 'EV001', 'EV001', 'free', 'no_translation', 'id', now);
+    ins.run('T-CSF-OFF', 4, '', 'ShowMessage', 'ShowMessage', 'free', 'no_translation', 'command', now);
+    setCodeSnippetFilterEnabled(db, false);
+    try {
+      const res = await app.inject({ method: 'POST', url: '/ledger/validate-all', payload: { taskId: 'T-CSF-OFF' } });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.payload)).toMatchObject({ ok: true, total: 4, releasedNoTranslation: 1 });
+      const rows = db.prepare("SELECT idx, state, state_reason, target FROM ledger WHERE task_id='T-CSF-OFF' ORDER BY idx").all() as Array<{ idx: number; state: string; state_reason: string | null; target: string | null }>;
+      const byIdx = new Map(rows.map((r) => [r.idx, r]));
+      expect(byIdx.get(1)).toMatchObject({ state: 'untranslated', state_reason: null, target: null });
+      expect(byIdx.get(2)).toMatchObject({ state: 'no_translation', state_reason: 'numeric' });
+      expect(byIdx.get(3)).toMatchObject({ state: 'no_translation', state_reason: 'id' });
+      expect(byIdx.get(4)).toMatchObject({ state: 'no_translation', state_reason: 'command' });
+      const queued = (db.prepare("SELECT idx FROM queue WHERE task_id='T-CSF-OFF' ORDER BY idx").all() as Array<{ idx: number }>).map((r) => r.idx);
+      expect(queued).toEqual([1]);
+    } finally {
+      setCodeSnippetFilterEnabled(db, true);
+    }
   });
 
   it('validate-all rechecks needs_retranslate rows and exempts manual-final entries', async () => {

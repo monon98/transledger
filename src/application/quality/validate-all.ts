@@ -20,6 +20,7 @@ import { countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, 
 import { insertQueuePending } from '../../infrastructure/storage/repositories/queue.js';
 import { hasEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
+import { isCodeSnippetFilterEnabled } from '../../infrastructure/storage/repositories/settings.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 export interface ValidateAllSummary {
@@ -90,9 +91,11 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const termGateIndex: TermGateIndex | null = terms.length > 0 ? buildTermGateIndex(terms) : null;
     // 增量校验签名：via source+target+术语集摘要+规则版本；签名一致的翻译完成行跳过全部门禁（口径 checked/passed 不变）。
     // 规则/门禁逻辑变更时必须递增 RULES_VERSION，否则存量行会被旧签名误跳过。
-    const RULES_VERSION = 'rv5';
+    // rv6：新增代码片段过滤开关（filterCodeSnippets）——签名纳入该开关，切换开关后同一行会按新口径重判。
+    const RULES_VERSION = 'rv6';
+    const filterCode = isCodeSnippetFilterEnabled(db);
     const termsDigest = createHash('sha256').update(terms.map((x) => `${x.term.length}:${x.term}${x.kind}${x.translation.length}:${x.translation}`).sort().join('|')).digest('hex').slice(0, 16);
-    const sigOf = (source: string, target: string): string => createHash('sha256').update(`${source.length}:${source}${target.length}:${target}${termsDigest}${RULES_VERSION}`).digest('hex').slice(0, 32);
+    const sigOf = (source: string, target: string): string => createHash('sha256').update(`${source.length}:${source}${target.length}:${target}${termsDigest}${RULES_VERSION}${filterCode ? '1' : '0'}`).digest('hex').slice(0, 32);
     // 流式分批扫描：总数先取计数，逐页读取逐条判定，避免一次性载入整个任务行集（15 万行级）压爆内存上限
     const total = countLedgerByTask(db, taskId);
     const progressTotal = idxFilter ? idxFilter.size : total;
@@ -115,7 +118,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     const classifyCached = (source: string): { skipReason: string | null } => {
       let v = classifyCache.get(source);
       if (v === undefined) {
-        v = classifyEntryText(source).skipReason;
+        v = classifyEntryText(source, { filterCode }).skipReason;
         if (classifyCache.size > 10000) classifyCache.clear();
         classifyCache.set(source, v);
       }

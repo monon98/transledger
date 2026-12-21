@@ -33,7 +33,9 @@
 | `state` | 条目状态 | `translated` 翻译完成 / `untranslated` 未翻译 / `needs_retranslate` 需重译 / `retranslated` 待选择（门禁未过、候选保留供挑选）/ `failed` 翻译失败（翻译节点或传输失败终态）/ `no_translation` 无需翻译 / `kept_original` 保留原文 |
 | `state_reason` | 状态原因 | `term` 术语未过 / `qa` 质量未过 / `term+qa` 两者未过 / `manual` 人工设为需重译 / `revalidate` 审校释放 / `keep_original`、`manual_keep`、`skipReason` 值等 |
 | `skipReason` | 跳过原因 | 文本分流命中项：`code` 代码 / `numeric` 纯数字 / `id` 标识 / `command` 命令形态 |
-| `classifyEntryText` | 文本分流分类 | 按注册表（R1）判定条目是否属于无需翻译形态 |
+| `filterCodeSnippets` | 代码片段过滤开关 | 全局设置（`app_settings` 键，默认开启）：开启时 `skipReason='code'` 的规则照常跳过；关闭后仅放行 `code` 类规则，`numeric` / `id` / `command` 仍跳过；对外接口 `GET/POST /settings/code-filter` |
+| `filterCode` | 分流过滤上下文 | `classifyEntryText` 的上下文布尔项（`EntryTextContext.filterCode`），缺省 `true`；为 `false` 时 `code` 类跳过规则不生效 |
+| `classifyEntryText` | 文本分流分类 | 按注册表（R1）判定条目是否属于无需翻译形态（受 `filterCode` 影响） |
 | `isUntranslatableShape` | 无可译形态判定 | R2：译文与原文相同且源文无可译形态 |
 | `checkTermGate` | 术语门禁 | R3：保留术语与固定译法校验（仅 `keep`/`fixed` 参与） |
 | `structureChecks` | 结构检查 | R4：空译文、占位符、长度比、特殊字符串、标签序列、含下划线词等 6 项 |

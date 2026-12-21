@@ -13,7 +13,7 @@ flowchart TD
     B -- 是 --> C1[继承译文与状态<br/>origin=reused]
     B -- 否 --> C2{自带译文?}
     C2 -- 是 --> C3[落 translated<br/>不判跳过]
-    C2 -- 否 --> D{命中跳过规则?<br/>23 条规则 / 22 条 skip, 见 §1}
+    C2 -- 否 --> D{命中跳过规则?<br/>23 条规则 / 22 条 skip，code 类受全局开关控制，见 §1}
     D -- 是 --> C4[no_translation<br/>target=原文, 不入队]
     D -- 否 --> E[untranslated 入队]
     E --> F{运行复用?<br/>同 hash 已有翻译完成兄弟}
@@ -46,6 +46,8 @@ flowchart TD
 ## 1. 详细：导入跳过规则
 
 注册表 `TEXT_RULES`（`rules.ts`），按序命中第一条生效；`state_reason` 取命中规则的 `skipReason`。仅作用于**无自带译文且未被增量复用命中**的条目（`task-import-service.ts` 结算分流）。
+
+**全局代码片段过滤开关**（`app_settings.filterCodeSnippets`，默认开启）：关闭时 `classifyEntryText` 跳过所有 `skipReason='code'` 的规则（`pure-code`/`pure-symbol`/`call-expression`/`control-sequence`/`dollar-ref`/`colon-number`/`quote-fragment`/`code-comment`/`code-expression`/`plugin-requirement`/`shader-code`/`plugin-diagnostic`/`css-declaration`），这些条目按正常文本进入 `untranslated` 入队；`numeric`/`id`/`command`（含 `resource-path`/`filename`/`id-token`/`pascal-command` 等非 code 规则）不受开关影响，仍按原规则跳过。生效范围：之后的新导入（无译文条目分流、以及增量复用/基任务继承时把原先 `no_translation/code` 行释放为 `untranslated` 并入队）、`POST /ledger/validate-all`（`RULES_VERSION` 升为 `rv6`，增量校验签名包含开关值）、以及 CLI 全量补入队（`queue-service.ts`）。已落库的存量 `no_translation/code` 行不会因切换开关自动搬运，需要手动全量校验（或重新导入走增量复用）才会释放。开关是全局的，不按任务/语言区分。
 
 | # | 规则 id | reason | 命中条件（摘要） |
 | --- | --- | --- | --- |
@@ -80,6 +82,7 @@ flowchart TD
 - 2026-12-18 增补三条高置信度技术规则（`code-comment`/`code-expression`/`plugin-requirement`），扩展 `id-token` 覆盖事件/资源/下划线编号；同时收紧 `quote-fragment`，多词自然对白残片不再误判为代码。全量校验规则版本升至 `rv3`，存量 `no_translation` 重判释放；生产库 118,275 条去重原文只读回放中，旧 `quote-fragment` 误伤 43 条（41 条当前 `no_translation`），新规则命中：注释 65、表达式 2,204、插件依赖 13、ID 700（均为规则直接命中，部分与旧规则重叠）。
 - 2026-12-19 再增补三条高置信度技术规则（`shader-code`/`plugin-diagnostic`/`css-declaration`），并扩展 `id-token` 覆盖尾随下划线、数字/年份前缀与井号标记；全量校验规则版本升至 `rv4`，存量 `no_translation` 重判释放。生产库 118,275 条去重原文只读回放：旧规则未命中 102,616 条中，新规则独有命中 shader 224、plugin diagnostic 76、css 10；新一批手工保留原文集合中，旧规则未覆盖 312 条，现覆盖 265 条（剩 47），并已排除 `float away`、带句末点的英文说明句、`RS_Credits epilogue card` 等正文误伤。
 - 2026-12-19 第三轮：不新增规则 id，扩展 `code-expression`（短代数/数学函数公式片段）、`shader-code`（变量与向量分量片段）、`plugin-diagnostic`（Steamworks 诊断与 OTB 错误行）、`css-declaration`（MIME/前缀/颜色函数/字体简写/字体族/阴影尾部 rgba）、`quote-fragment`（JSON 键值残片）与 `id-token`（事件标记、带序号标签）；全量校验规则版本升至 `rv5`。生产库 118,275 条去重原文只读回放（2026-12-19 03:12 CST 快照）：相对 rv4 旧规则，新规则独有命中 821（code-expression 500、shader-code 104、quote-fragment 80、id-token 74、css-declaration 40、plugin-diagnostic 23）；手工保留原文集合 3,083 条中旧规则覆盖 1,043、新规则后覆盖 1,644（新增 601），仍剩 1,439。已排除 `+5 Max HP`、`+2 hp`、`+1 ATK`、`2, 5%`、`-Tier2-`、`Mseumentrance`、`MSGCORE`、`MSP`、`50% HP Color` 等误伤。
+- 2026-12-21 新增全局开关 `filterCodeSnippets`（默认开启，同原行为）：关闭后只放行 `code` 类规则，`numeric`/`id`/`command` 仍跳过；`RULES_VERSION` 升至 `rv6`，规则签名包含 `filterCode`。开关入口 `GET/POST /settings/code-filter`，UI 位于任务页导入工具栏「过滤代码片段」。
 - 这些规则的历史背景与逐类正反例见 `tests/unit/text/special.test.ts`、`rules.test.ts`。
 - 2026-12-15 增补（源于 ManualTransFile 任务未译残片复盘）：色值、纯符号、文件名、协议相对 URL、小驼峰指令、引号碎片、脚本比较运算符、全大写标签+数字参数、蛇形放宽至单下划线——均只拦"整条即残片"形态，不扩到含正文词的句子；单引号奇数（撇号）、无 CJK 短条、数字重条、≤3 字短条经抽样确认误伤面大，明确不设规则。
 
@@ -159,7 +162,7 @@ stateDiagram-v2
 ### 4.3 删除联动与全量校验释放
 
 - **删除术语**（`DELETE /glossary/:term`）：若当前作用域查到术语行（keep/fixed 两态一致），命中的已结算词条同步设为需重译（`needs_retranslate`，reason=`glossary`）并入队，**target 不修改**；`manual_keep` 不动；全局删除时仍保有同名任务级术语行的任务除外；行未命中且 `retranslateAffected=1` 时异步按统一匹配器标记源文命中词条并广播 `glossary-retranslate-done`（完整口径见 31 号 §5）。
-- **全量校验**（`POST /ledger/validate-all`）：除人工调整到最终状态的条目（人工录入译文 / 人工保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 设为需重译（`revalidate`，审校释放）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；无候选版本的待选择其余存量设为需重译（`revalidate`，审校释放）入队重跑，有候选版本者保留待选择供人工选版；`no_translation` 重判不命中 → 转未翻译入队；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复翻译完成并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回：`needsRetranslate` 仅指本次新置，`existingNeedsRetranslate` 为已需重译复检仍未过条数，另返回 `releasedZeroCandidate` 与当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`；审校调整字段为 `releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`。
+- **全量校验**（`POST /ledger/validate-all`）：除人工调整到最终状态的条目（人工录入译文 / 人工保留原文）外全部条目都复检——自动 kept 不再命中 keep 词 → 设为需重译（`revalidate`，审校释放）；`retranslated`（待选择）、manual 标记行与 `untranslated` 存量现命中跳过规则 → 转 `no_translation` 结算并删队列行；无候选版本的待选择其余存量设为需重译（`revalidate`，审校释放）入队重跑，有候选版本者保留待选择供人工选版；`no_translation` 重判不命中 → 转未翻译入队（`releasedNoTranslation`，包含开关关闭后不再命中 `code` 规则的存量行；`numeric`/`id`/`command` 仍命中、不会释放）；`needs_retranslate`（非 manual 原因）复检当前译文，通过恢复翻译完成并删队列行，译文为空降为 `untranslated`；同时对 translated/retranslated 重过术语+QA 门禁（含英文残留）。进入需重译时清译文版本行，只保留台账原文与译文；重译采纳后按统一口径清版本行。计数分开返回：`needsRetranslate` 仅指本次新置，`existingNeedsRetranslate` 为已需重译复检仍未过条数，另返回 `releasedZeroCandidate` 与当前状态计数 `currentNeedsRetranslate/pendingSelection/untranslatedRemaining`；审校调整字段为 `releasedKept/releasedNoTranslation/releasedToNoTranslation/restoredNeeds/resetUntranslated`。
 
 ## 5. 详细：复用（增量 + 运行）
 

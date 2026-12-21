@@ -46,15 +46,16 @@
 - [23 · 翻译失败处理与代理池/订阅链接增强设计](design/23-translation-failure-proxy-subscription.md)
 - [24 · TransLedger v2：翻译节点排序、产物管理、日志分批、代理池 UI 与自动需重译条件改进](design/24-ui-proxy-artifacts-v2.md)
 - [25 UI placement status v3](design/25-ui-placement-status-v3.md)
-- [34 · 词条状态管理（统一）](design/34-entry-state-management.md)
-- [36 · 大任务删除/导出卡顿修复建议方案](design/36-delete-export-stall-fix.md)
 - [27 · 批分隔符与 hash 转义](design/27-batch-separator-and-hash-escape.md)
 - [28 · txt 格式层](design/28-txt-format-layer.md)
+- [28 术语占位符存活探针（三家翻译实测）](design/28-term-placeholder-probe.md)
 - [29 · zip 导入与往返导出](design/29-zip-import-export.md)
 - [30 · 翻译过滤与质量门禁（统一）](design/30-filtering-and-gates.md)
 - [31 · 术语管理规则（统一）](design/31-glossary-rules.md)
 - [32 · 代理池（统一）](design/32-proxy-pool.md)
 - [33 · 翻译节点管理（统一）](design/33-node-management.md)
+- [34 · 词条状态管理（统一）](design/34-entry-state-management.md)
+- [36 · 大任务删除/导出卡顿修复建议方案](design/36-delete-export-stall-fix.md)
 
 ### 实施层（`implementation/`）
 
@@ -69,3 +70,5 @@
 历次架构审计报告与分析（历史记录，其中的路径为成文时状态），现合并为 architecture-audit-archive.md 单文件。
 
 - [架构审计与产品历史归档（合并版）](audits/architecture-audit-archive.md)
+- [架构审计 Round 4 单篇报告（历史）](architecture-audit-round4.md)
+- [架构审计 Round 5 单篇报告（历史）](architecture-audit-round5.md)

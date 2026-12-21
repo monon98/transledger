@@ -14,7 +14,7 @@
 | 账本路由 | `src/presentation/http/routes/ledger-routes.ts` | 条目查询、候选翻译（经 factory 取翻译节点子集） | [design/12-api.md](../design/12-api.md) |
 | 翻译节点路由 | `src/presentation/http/routes/nodes-routes.ts` | 翻译节点列表与管理（04 号设计） | [design/33-node-management.md](../design/33-node-management.md) |
 | 代理路由 | `src/presentation/http/routes/proxy-routes.ts` | 代理池设置、健康检查、代理挑选 | [design/32-proxy-pool.md](../design/32-proxy-pool.md)、[design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
-| 运维路由 | `src/presentation/http/routes/ops-routes.ts` | 审计、产物、设置（并发条数/日志/产物）、日志 | [design/10-logging-audit.md](../design/10-logging-audit.md) |
+| 运维路由 | `src/presentation/http/routes/ops-routes.ts` | 审计、产物、设置（并发条数/日志/产物/代码片段过滤开关）、日志 | [design/10-logging-audit.md](../design/10-logging-audit.md)、[design/12-api.md](../design/12-api.md) |
 | 认证 | `src/presentation/http/routes/auth.ts` | 登录与鉴权前置钩子 | [design/11-web-ui.md](../design/11-web-ui.md) |
 | 静态 Web | `src/presentation/http/static-web.ts` | 从仓库根 `dist-web/` 提供 `/ui`、`/app`、`/web/*` | [design/11-web-ui.md](../design/11-web-ui.md) |
 | WS 推送 | `src/presentation/http/routes.ts`、`src/presentation/http/ws-push.ts` | WebSocket 升级与任务状态推送 | [design/11-web-ui.md](../design/11-web-ui.md) |
@@ -26,7 +26,7 @@
 | 模块 | 代码路径 | 职责 | 设计文档 |
 |---|---|---|---|
 | 翻译运行引擎 | `src/application/translation/run-translation.ts` | 批次派发、翻译节点轮换、失败换翻译节点、冷却 | [design/33-node-management.md](../design/33-node-management.md)、[design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
-| 任务导入服务 | `src/application/task/task-import-service.ts` | 导入解析、分片进度、状态机 | [design/31-glossary-rules.md](../design/31-glossary-rules.md) |
+| 任务导入服务 | `src/application/task/task-import-service.ts` | 导入解析、分片进度、状态机 | [design/31-glossary-rules.md](../design/31-glossary-rules.md)、[design/30-filtering-and-gates.md](../design/30-filtering-and-gates.md) |
 | 任务服务 | `src/application/task/`（其余） | 任务生命周期、版本、继承 | [design/12-api.md](../design/12-api.md) |
 | 调度器 | `src/application/scheduler/` | 全局条数批派发（先代理后翻译节点） | [design/33-node-management.md](../design/33-node-management.md)、[design/33-node-management.md](../design/33-node-management.md) |
 | 术语规范化 | `src/application/term/term-normalizer.ts` 等 | 术语归一/聚类入口（调用 domain 纯函数） | [design/31-glossary-rules.md](../design/31-glossary-rules.md) |
@@ -45,7 +45,7 @@
 | 翻译节点端口契约 | `src/domain/translation/node-port.ts` | 翻译节点适配器接口（infra 实现、application 消费） | [design/33-node-management.md](../design/33-node-management.md) |
 | API 模式校验 | `src/domain/translation/api-schemas.ts` | 外部 API 响应的运行时校验边界（Rule B 豁免） | [design/23-translation-failure-proxy-subscription.md](../design/23-translation-failure-proxy-subscription.md) |
 | 术语纯函数 | `src/domain/term/`（`normalize`、`cluster`） | 术语归一与聚类（539 行级纯逻辑） | [design/31-glossary-rules.md](../design/31-glossary-rules.md)、[design/31-glossary-rules.md](../design/31-glossary-rules.md) |
-| 文本纯函数 | `src/domain/text/special.ts` | 特殊文本（纯数字/编号等）判定 | [design/05-special-text.md](../design/05-special-text.md) |
+| 文本纯函数 | `src/domain/text/special.ts`、`src/domain/text/rules.ts` | 特殊文本（纯数字/编号等）判定、规则注册表 `TEXT_RULES` 与 `classifyEntryText`（含 `filterCode` 代码片段过滤开关） | [design/05-special-text.md](../design/05-special-text.md)、[design/30-filtering-and-gates.md](../design/30-filtering-and-gates.md) |
 
 已删除的死 domain 文件（t12，零引用）：`glossary/glossary.ts`、`translation/mask.ts`、
 `translation/validate.ts`、`quality/gate.ts`、`ratelimit/policy.ts`。详见 audits 分层 t13 分析。
