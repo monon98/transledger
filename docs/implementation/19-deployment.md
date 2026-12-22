@@ -50,8 +50,10 @@
 - `AUTH_ENABLED` 未设置时**默认开启**，只有显式设置为字符串 `false` 才关闭。
 - 单管理员账号口令来自 `ADMIN_USER`/`ADMIN_PASS`（默认 `admin`/`admin`）。`registerAuth` 在认证开启且仍为默认凭据时启动日志会打印警告：`AUTH_ENABLED with default admin credentials; set ADMIN_USER/ADMIN_PASS in production`。**部署前务必改掉默认口令，并在前面启用 HTTPS 反向代理**；反代终止 TLS 时按需设置 `TRUST_PROXY=true`，不要把明文 62163 直接暴露公网。
 - 登录：`POST /auth/login`，请求体 `{"username":"...","password":"..."}`，成功返回 `{ token, expiresAt }`（内存令牌 TTL 24h，重启失效）。同一 IP 连续失败 10 次后锁定 15 分钟，锁定期间返回 `429 {"error":"too many attempts"}`；失败返回 `401 {"error":"invalid credentials"}`。
+- 会话探测：`GET /auth/session`（无需令牌）返回 `{ authEnabled, authenticated }`；`authEnabled=false` 时 `authenticated=true`，认证开启时无有效 Bearer 为 `false`。退出登录：`POST /auth/logout` 无需令牌、幂等返回 `{ ok: true }`，带有效 Bearer 时同时删除该令牌。
+- Web 控制台：未登录只显示独立登录页（`#loginScreen`），页面启动先探测会话，已认证才加载主界面；登录失败显示错误提示（锁定显示剩余等待提示）；REST 请求遇到 401 清空本地令牌并回到登录页并提示「登录已过期或服务已重启，请重新登录」；顶部导航右侧提供退出登录按钮（`AUTH_ENABLED=false` 时隐藏）。前端不再自动登录或硬编码 `admin/admin`，浏览器端须在登录页输入配置的 `ADMIN_USER`/`ADMIN_PASS`。
 - 调用受保护 REST API 时带 `Authorization: Bearer <token>`。未带/过期返回 `401 {"error":"unauthorized"}`。
-- 免鉴权路径：`/`、`/health`、`/readyz`、`/ui`、`/app`、`/web/*`、`/auth/login`。
+- 免鉴权路径：`/`、`/health`、`/readyz`、`/ui`、`/app`、`/web/*`、`/auth/login`、`/auth/session`。
 - WebSocket：先 `POST /auth/ws-ticket`（需 Bearer，返回 `{ ticket, expiresIn: 60 }`），再连接 `/ws?ticket=<ticket>`；票据 60s 一次性，复用/过期/伪造返回 401，`ticket=` 在访问日志中脱敏。`/ws` 升级路径仅接受 `?ticket=`（旧的 `?token=` 与 Bearer header 已移除）。
 - curl 示例：
 
@@ -61,6 +63,8 @@ TOKEN=$(curl -s -X POST http://127.0.0.1:62163/auth/login \
   -d '{"username":"admin","password":"admin"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).token))")
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:62163/tasks
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:62163/audit
+curl -s http://127.0.0.1:62163/auth/session
+curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:62163/auth/logout
 ```
 
 - 接口清单与请求/响应字段见 [12 · API 设计](../design/12-api.md)。关闭认证（仅限可信内网/本机调试）才设置 `AUTH_ENABLED=false`。

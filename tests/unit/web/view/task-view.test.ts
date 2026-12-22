@@ -9,7 +9,7 @@ import {
   taskMatchesFilter,
   taskStatusLabel,
   type TaskRecord,
-} from '../../../web/src/task-view.js';
+} from '../../../../web/src/view/task-view.js';
 
 const rows: TaskRecord[] = [
   { id: 't-old', name: '旧任务', status: 'done', created_at: 1000 },

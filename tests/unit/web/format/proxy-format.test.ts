@@ -12,7 +12,7 @@ import {
   validateProxyManualEndpoint,
   validateProxySettingsDraft,
   type ProxySettingsDraft,
-} from '../../../web/src/proxy-format.js';
+} from '../../../../web/src/format/proxy-format.js';
 
 function validDraft(overrides: Partial<ProxySettingsDraft> = {}): ProxySettingsDraft {
   return {

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare, cachedGet } from '../statement-cache.js';
+import { DEFAULT_TARGET_LANG, normalizeTargetLang, type TargetLangCode } from '../../../domain/translation/languages.js';
 
 export function getSetting(db: DatabaseSync, key: string): string | undefined {
   const row = cachedGet<{ value?: unknown }>(db, 'SELECT value FROM app_settings WHERE key=?', key);
@@ -21,6 +22,22 @@ export function isCodeSnippetFilterEnabled(db: DatabaseSync): boolean {
 /** 持久化代码片段过滤开关；关闭后 numeric / id / command 仍照常跳过。 */
 export function setCodeSnippetFilterEnabled(db: DatabaseSync, enabled: boolean): void {
   setSetting(db, CODE_SNIPPET_FILTER_KEY, enabled ? '1' : '0');
+}
+
+/** app_settings 中“新建/导入任务的全局默认目标语言”的键；仅作新任务缺省值。 */
+export const DEFAULT_TARGET_LANG_KEY = 'defaultTargetLang';
+
+/** 全局导入默认语言；未配置或值损坏时回落简体中文。已有任务不受该设置影响。 */
+export function getDefaultTargetLang(db: DatabaseSync): TargetLangCode {
+  return normalizeTargetLang(getSetting(db, DEFAULT_TARGET_LANG_KEY)) ?? DEFAULT_TARGET_LANG;
+}
+
+/** 持久化全局导入默认语言；只接受白名单语言，非法值抛错。 */
+export function setDefaultTargetLang(db: DatabaseSync, raw: unknown): TargetLangCode {
+  const lang = normalizeTargetLang(raw);
+  if (!lang) throw new Error(`unsupported default target language: ${String(raw)}`);
+  setSetting(db, DEFAULT_TARGET_LANG_KEY, lang);
+  return lang;
 }
 
 export function getProxySetting(db: DatabaseSync, key: string): string | undefined {

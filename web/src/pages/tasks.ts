@@ -4,6 +4,7 @@ import { assertApiSuccess } from '../api-error';
 import { RequestEpoch } from '../async-lifecycle';
 import { esc, statusBadge } from '../utils';
 import { showToast, pager } from '../ui';
+import { DEFAULT_TARGET_LANG, currentTargetLang, normalizeTargetLang, setTargetLangSelect, targetLangLabel, type TargetLangCode } from '../target-lang';
 import {
   normalizeTaskRows,
   parseTaskSort,
@@ -16,7 +17,7 @@ import {
   taskMatchesFilter,
   taskStatusLabel,
   type TaskRecord,
-} from '../task-view';
+} from '../view/task-view';
 
 type ViewStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -31,6 +32,8 @@ let rawRows: TaskRecord[] = [];
 let renderedSig = '';
 const actionBusy = new Set<string>();
 let codeFilterRequest = 0;
+let targetLangSettingRequest = 0;
+let savedDefaultTargetLang: TargetLangCode = DEFAULT_TARGET_LANG;
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T | null {
   return document.getElementById(id) as T | null;
@@ -103,8 +106,9 @@ function renderTaskRow(task: TaskRecord): string {
   const createdText = Number.isNaN(created.getTime()) ? '—' : created.toLocaleString();
   const navHint = a.canInspect ? '' : '任务已加入删除队列或已删除，不能进入管理页';
   const runningLock = importing ? '导入完成后可开始翻译' : a.runHint;
+  const targetLanguage = targetLangLabel(task.targetLang ?? 'zh-CN');
   return `<tr data-task-id="${esc(id)}">
-    <td><div class="task-id">${esc(id)}</div>${displayName && displayName !== id ? `<div class="task-name">${esc(displayName)}</div>` : ''}</td>
+    <td><div class="task-id">${esc(id)}</div>${displayName && displayName !== id ? `<div class="task-name">${esc(displayName)}</div>` : ''}<div class="task-target-lang">目标语言：${esc(targetLanguage)}</div></td>
     <td>${statusBadge(status, taskStatusLabel(status))}</td>
     <td>${progressHtml(task, importing)}</td>
     <td>${esc(createdText)}</td>
@@ -152,7 +156,6 @@ function renderTasks(ctx: AppContext, force = false) {
     baseSel.value = cur;
     if (baseSel.value !== cur) baseSel.value = '';
   }
-
   const resetBtn = byId<HTMLButtonElement>('tasksResetFiltersBtn');
   if (resetBtn) resetBtn.hidden = !(kw || status || sortValue !== 'created-desc');
   const pauseAll = pauseAllEl();
@@ -279,7 +282,7 @@ async function runTaskAction(ctx: AppContext, action: string, id: string, btn: H
   try {
     if (action === 'run') {
       const r = assertApiSuccess(await api(`/tasks/${encodeURIComponent(id)}/run`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
       }));
       showToast(task.status === 'paused' || task.status === 'failed' ? '已继续翻译任务' : '已启动翻译任务', 'ok');
     } else if (action === 'pause') {
@@ -312,6 +315,20 @@ export function enterTasks(ctx: AppContext) {
   pageActive = true;
   void loadTasks(ctx, true);
   void loadCodeFilterSetting();
+  void loadTargetLangSetting();
+}
+
+/** 读取服务端保存的全局导入默认语言并同步到工具栏；任务自身语言不受影响。 */
+async function loadTargetLangSetting() {
+  const seq = ++targetLangSettingRequest;
+  try {
+    const r = assertApiSuccess(await api('/settings/target-lang')) as { targetLang?: unknown } | null;
+    if (seq !== targetLangSettingRequest || !pageActive) return;
+    savedDefaultTargetLang = setTargetLangSelect(r?.targetLang);
+  } catch (e) {
+    if (seq !== targetLangSettingRequest || !pageActive) return;
+    showToast(`默认目标语言加载失败：${taskErrorMessage(e)}`, 'error');
+  }
 }
 
 /** 读取全局“过滤代码片段”开关并同步到导入工具栏勾选框（默认开启；失败时保持勾选）。 */
@@ -331,6 +348,7 @@ async function loadCodeFilterSetting() {
 export function leaveTasks() {
   pageActive = false;
   codeFilterRequest++;
+  targetLangSettingRequest++;
   loadRequests.invalidate();
   loading = false;
   actionBusy.clear();
@@ -364,6 +382,26 @@ export function initTasksHandlers(ctx: AppContext) {
     if (pageActive && viewStatus === 'ready') renderTasks(ctx, true);
   });
   retryEl()?.addEventListener('click', () => { void loadTasks(ctx, true); });
+  // 全局默认目标语言：只影响之后新建/导入的任务；保存失败回滚为服务端最后一次确认的值。
+  byId<HTMLSelectElement>('targetLangSelect')?.addEventListener('change', async (event) => {
+    const el = event.currentTarget as HTMLSelectElement;
+    const wanted = normalizeTargetLang(el.value) ?? currentTargetLang();
+    el.disabled = true;
+    try {
+      const r = assertApiSuccess(await api('/settings/target-lang', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetLang: wanted }),
+      })) as { targetLang?: unknown } | null;
+      savedDefaultTargetLang = setTargetLangSelect(r?.targetLang ?? wanted);
+      showToast(`已保存全局默认目标语言：${targetLangLabel(savedDefaultTargetLang)}（仅影响之后新建或导入的任务）`, 'ok');
+    } catch (e) {
+      el.value = savedDefaultTargetLang;
+      showToast(`保存默认目标语言失败：${taskErrorMessage(e)}`, 'error');
+    } finally {
+      el.disabled = false;
+    }
+  });
   // 代码片段过滤开关：即时保存到全局设置（POST /settings/code-filter），保存失败回滚勾选状态。
   byId<HTMLInputElement>('codeSnippetFilter')?.addEventListener('change', async (event) => {
     const el = event.currentTarget as HTMLInputElement;

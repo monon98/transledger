@@ -3,8 +3,8 @@ import { api } from '../api';
 import { esc, reviewStatusOf, reviewStatusZh, diffTokens, formatCheckErrorList } from '../utils';
 import { showToast, pager } from '../ui';
 import { errorMessage, ledgerEntryPath, loadTaskSelect, postJson, retranslateReasonZh, runTask } from './ledger-shared';
-import { clampPage, interpretRetranslateResponse, parseRetranslatePage } from './retranslate-state';
-import type { ActionFailure, RetranslateEntry, RetranslateVersion } from './retranslate-state';
+import { clampPage, interpretRetranslateResponse, parseRetranslatePage } from '../view/retranslate-state';
+import type { ActionFailure, RetranslateEntry, RetranslateVersion } from '../view/retranslate-state';
 
 // 重译页请求与交互状态只在进入路由后生效；离开后旧响应一律作废。
 let activeCtx: AppContext | null = null;

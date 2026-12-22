@@ -19,7 +19,7 @@ import {
   parseArtifactRetentionResponse,
   serializeArtifactPrefs,
   validateArtifactRetentionInput,
-} from '../artifact-view';
+} from '../view/artifact-view';
 
 interface ArtifactFilters {
   q: string;

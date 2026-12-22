@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { verifyNode } from '../../../src/application/node/verifier.js';
+import { verifyNode } from '../../../src/application/nodes/verifier.js';
 
 describe('node verifier', () => {
   it('runs all steps on a mock node', async () => {

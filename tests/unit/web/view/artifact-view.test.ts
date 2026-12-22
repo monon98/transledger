@@ -14,8 +14,8 @@ import {
   parseArtifactRetentionResponse,
   serializeArtifactPrefs,
   validateArtifactRetentionInput,
-} from '../../../web/src/artifact-view.js';
-import { parseContentDispositionFilename } from '../../../web/src/download-format.js';
+} from '../../../../web/src/view/artifact-view.js';
+import { parseContentDispositionFilename } from '../../../../web/src/format/download-format.js';
 
 describe('artifact view preferences and retention validation', () => {
   it('serializes and restores whitelisted preferences only', () => {

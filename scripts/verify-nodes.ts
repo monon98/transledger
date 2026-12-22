@@ -7,7 +7,7 @@ import { LaraNode } from '../src/infrastructure/nodes/free/lara-node.js';
 import { LingvanexNode } from '../src/infrastructure/nodes/free/lingvanex-node.js';
 import { MyMemoryNode } from '../src/infrastructure/nodes/free/mymemory-node.js';
 import { LocalLlamaNode } from '../src/infrastructure/nodes/local/llama-node.js';
-import { verifyNode } from '../src/application/node/verifier.js';
+import { verifyNode } from '../src/application/nodes/verifier.js';
 import type { TranslationNode } from '../src/domain/translation/node-port.js';
 
 const nodes: TranslationNode[] = [new GoogleFreeNode(), new AlibabaNode(), new BilibiliNode(), new BingNode(), new LaraNode(), new LingvanexNode(), new MyMemoryNode(), new LocalLlamaNode()];

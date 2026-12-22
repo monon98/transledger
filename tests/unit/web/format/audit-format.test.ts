@@ -5,7 +5,7 @@ import {
   buildAuditQuery, EMPTY_AUDIT_FILTERS,
   formatAuditMetaValue, formatAuditRelative, formatAuditTimestamp, formatUtcOffset,
   parseAuditMeta, summarizeAuditMeta,
-} from '../../../web/src/audit-format.js';
+} from '../../../../web/src/format/audit-format.js';
 
 describe('审计记录基础映射', () => {
   it('操作者：人工、系统（含旧记录空值）与未知值', () => {

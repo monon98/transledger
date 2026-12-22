@@ -215,6 +215,6 @@ test('重译管理页：加载失败可重试，不伪装为空；整队列动�
   await page.locator('#rtStartBtn').click();
   await expect(page.locator('#toast')).toContainText('已将 2 条词条设为需重译并启动任务翻译队列（队列中的其他待处理词条也可能运行）');
   expect(mock.markedPosts).toEqual([{}]);
-  expect(mock.runPosts).toEqual([{ targetLang: 'zh-CN' }, { targetLang: 'zh-CN' }]);
+  expect(mock.runPosts).toEqual([{}, {}]);
   await expect.poll(() => mock.versionRequests.length).toBeGreaterThan(beforeTop);
 });

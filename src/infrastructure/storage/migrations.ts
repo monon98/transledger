@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   profile TEXT NOT NULL,
   status TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  target_lang TEXT NOT NULL DEFAULT 'zh-CN'
 );
 CREATE TABLE IF NOT EXISTS queue (
   task_id TEXT NOT NULL,
@@ -347,7 +348,7 @@ function ensureColumns(db: DatabaseSync): void {
   // 在 MIGRATION_SQL 执行前后各跑一次：前一次补齐存量旧表（索引依赖列须先于 CREATE INDEX），
   // 后一次补齐由 MIGRATION_SQL 基础 CREATE 建出的表所缺的 v1 后加列。幂等 PRAGMA 门控。
   const specs: Record<string, string[]> = {
-    tasks: ['id TEXT', "profile TEXT NOT NULL DEFAULT ''", "status TEXT NOT NULL DEFAULT 'pending'", 'created_at INTEGER NOT NULL DEFAULT 0', 'updated_at INTEGER NOT NULL DEFAULT 0', 'name TEXT', 'display_name TEXT', 'delete_after INTEGER', 'run_started_at INTEGER', 'run_finished_at INTEGER'],
+    tasks: ['id TEXT', "profile TEXT NOT NULL DEFAULT ''", "status TEXT NOT NULL DEFAULT 'pending'", 'created_at INTEGER NOT NULL DEFAULT 0', 'updated_at INTEGER NOT NULL DEFAULT 0', 'name TEXT', 'display_name TEXT', 'delete_after INTEGER', 'run_started_at INTEGER', 'run_finished_at INTEGER', "target_lang TEXT NOT NULL DEFAULT 'zh-CN'"],
     queue: ["task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''", "status TEXT NOT NULL DEFAULT 'pending'", 'failed_source TEXT', 'preferred_node TEXT', 'priority INTEGER NOT NULL DEFAULT 0', 'avoid_node TEXT'],
     ledger: ["task_id TEXT NOT NULL DEFAULT ''", 'idx INTEGER NOT NULL DEFAULT 0', "source_hash TEXT NOT NULL DEFAULT ''", 'target TEXT', 'source TEXT', 'origin TEXT', 'node_id TEXT', 'attempts INTEGER DEFAULT 0', 'error TEXT', 'duration_ms INTEGER', "state TEXT NOT NULL DEFAULT 'untranslated'", 'state_reason TEXT', 'created_at INTEGER NOT NULL DEFAULT 0', "validate_sig TEXT NOT NULL DEFAULT ''"],
     checkpoint: ["task_id TEXT NOT NULL DEFAULT ''", "stage TEXT NOT NULL DEFAULT ''", "data TEXT NOT NULL DEFAULT ''", "checksum TEXT NOT NULL DEFAULT ''", 'updated_at INTEGER NOT NULL DEFAULT 0'],

@@ -39,6 +39,17 @@ export function registerAuth(app: FastifyInstance): void {
     }
     return req.ip || req.socket?.remoteAddress || 'unknown';
   };
+  const bearerToken = (req: FastifyRequest): string => {
+    const auth = req.headers.authorization ?? '';
+    return auth.replace(/^Bearer\s+/i, '');
+  };
+  const isValidToken = (t: string, now: number): boolean => {
+    if (!t) return false;
+    const exp = tokens.get(t);
+    if (exp === undefined) return false;
+    if (exp <= now) { tokens.delete(t); return false; }
+    return true;
+  };
   app.post('/auth/login', { schema: { body: { type: 'object', properties: { username: { type: 'string' }, password: { type: 'string' } }, required: ['username', 'password'] } } }, async (req, reply) => {
     const ip = clientIp(req);
     const now = Date.now();
@@ -58,6 +69,17 @@ export function registerAuth(app: FastifyInstance): void {
     loginAttempts.set(ip, st);
     reply.code(401).send({ error: 'invalid credentials' });
   });
+  // 前端启动门禁：公开端点，只返回认证开关与当前 Bearer 令牌是否有效（单管理员，不返回用户信息）。
+  app.get('/auth/session', async (req) => {
+    if (!authEnabled) return { authEnabled: false, authenticated: true };
+    return { authEnabled: true, authenticated: isValidToken(bearerToken(req), Date.now()) };
+  });
+  // 退出登录：删除服务端内存中的令牌，使当前浏览器持有的 token 立即失效。认证关闭时同样可调用。
+  app.post('/auth/logout', async (req) => {
+    const t = bearerToken(req);
+    if (t) tokens.delete(t);
+    return { ok: true };
+  });
   // 签发 WS 一次性票据（TTL 60s）。本端点不在免鉴权名单内：启用认证时
   // preHandler 要求有效 Bearer 登录令牌；关闭认证时直接签发。
   app.post('/auth/ws-ticket', async () => ({ ticket: issueWsTicket(), expiresIn: WS_TICKET_TTL_MS / 1000 }));
@@ -69,7 +91,7 @@ export function registerAuth(app: FastifyInstance): void {
   }, 60 * 1000);
   app.addHook('preHandler', async (req, reply) => {
     if (!authEnabled) return;
-    if (req.url === '/' || req.url === '/health' || req.url === '/readyz' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login') return;
+    if (req.url === '/' || req.url === '/health' || req.url === '/readyz' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login' || req.url === '/auth/session') return;
     // WS upgrade path: ONLY accept ?ticket= (legacy ?token= and Bearer header removed)
     if (req.url.startsWith('/ws')) {
       const qTicket = (req.query as { ticket?: unknown } | undefined)?.ticket;
@@ -82,9 +104,6 @@ export function registerAuth(app: FastifyInstance): void {
       return;
     }
     // REST APIs: Bearer token authentication
-    const auth = req.headers.authorization ?? '';
-    const t = auth.replace(/^Bearer\s+/i, '');
-    const exp = tokens.get(t);
-    if (!exp || exp <= Date.now()) { if (exp) tokens.delete(t); reply.code(401).send({ error: 'unauthorized' }); }
+    if (!isValidToken(bearerToken(req), Date.now())) reply.code(401).send({ error: 'unauthorized' });
   });
 }

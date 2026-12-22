@@ -12,7 +12,7 @@ import {
   parseLogPrefs,
   parseLogRetentionResponse,
   parseLogRetentionSave,
-} from '../../../web/src/log-format.js';
+} from '../../../../web/src/format/log-format.js';
 
 describe('log-format structured parsing', () => {
   it('parses pino fields, keeps extra fields and orders nested values readably', () => {

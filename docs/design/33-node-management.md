@@ -97,10 +97,10 @@ flowchart TD
 | # | 要求 | 代码依据（不满足的后果） |
 | --- | --- | --- |
 | 1 | 实现 `TranslationNode`：`id`/`type`/`enabled`/`maxChars`/`adult`/`translate()`，`translate` 返回 `{text, ok, error?}` | 端口类型；工厂与验证器按它构造与调用 |
-| 2 | 在 `factory.ts` 的 `NODE_CTORS` 注册，键与类 `id` 字段一致 | `listNodeIds()`/`createNodeById()` 以键为准；`tests/unit/node/node-factory.test.ts` 校验键=id，不一致测试红 |
+| 2 | 在 `factory.ts` 的 `NODE_CTORS` 注册，键与类 `id` 字段一致 | `listNodeIds()`/`createNodeById()` 以键为准；`tests/unit/nodes/node-factory.test.ts` 校验键=id，不一致测试红 |
 | 3 | 在运行引擎装配清单中可被构造（`run-translation.ts` 的硬编码 `NodeRegistry.add(new XxxNode())` 序列与适配器映射） | 只注册工厂不进运行清单时，调度选中该 id 也取不到自己的适配器、回退 google-free（同 `paid-api` 现状） |
 | 4 | 在 `nodes` 表有行（id/type/enabled/priority/max_chars/batch/adult），且 `enabled=1` 才参与调度 | 运行启动只把 DB 启用行装进 `schedNodes`；无行或未启用则 `pickNode` 永不选中，种子外新翻译节点须自备行 |
-| 5 | 过 `verifyNode`（`src/application/node/verifier.ts`）真实执行项：正常文本 `Hello world` 与探针文本 `probe text sample` 调用返回 `ok`；空输入与超限文本（`maxChars+10`）调用不崩溃（detail 只记录 accepted/rejected，不断言） | 验证器第 2、7 步以 `r.ok` 判 passed；第 1、3 步恒 passed 只记录形态。`tests/unit/node/verifier.test.ts` 示例即按此口径 |
+| 5 | 过 `verifyNode`（`src/application/nodes/verifier.ts`）真实执行项：正常文本 `Hello world` 与探针文本 `probe text sample` 调用返回 `ok`；空输入与超限文本（`maxChars+10`）调用不崩溃（detail 只记录 accepted/rejected，不断言） | 验证器第 2、7 步以 `r.ok` 判 passed；第 1、3 步恒 passed 只记录形态。`tests/unit/nodes/verifier.test.ts` 示例即按此口径 |
 | 6 | `node.enabled` 为 true（验证器 availability 步） | 第 10 步 `passed = node.enabled`；类默认关的翻译节点（如 google-internal 类字段）过不了此步，须以启用实例验证或先在实例上置开 |
 
 逐项核对结论——旧文 §4.3 十步中**不保留**的项（无代码强制对应）：术语表剥离/`fixed_renderings` 检查、`/health` 与 `/translate`（代码无此验证路径）、成人内容 3–5 条实测定级、QPS 并发 1–20 + 50 条连续记录、批量成功率 ≥99%、模拟超时验证重试与熔断、健康检查自动降级。其中 `timeout-config`/`retry-on-failure`/`error-classification`/`batch-boundary`/`rate-limit` 在验证器里恒 `passed:true` 的是占位记录（detail 写死为 default 10s / node handles internally 等），不是真实校验，不得当作通过标准引用。验证记录路径 `tests/results/verification-YYYY-MM-DD.md` 亦无代码引用，不作要求。
@@ -214,7 +214,7 @@ flowchart TD
 - **刷新与编辑保护**：载入或保存中显示状态，失败时展示后端错误并提供「重试」按钮，不静默吞错。后台刷新与保存重排后尽量恢复行内编辑焦点；优先级输入框仍有未保存草稿时，刷新不会用服务端旧值覆盖草稿。单行单字段保存期间禁用该控件，避免重复提交；网络或服务端失败时回滚到最近一次已保存值并提示。成功提示说明后续调度使用新配置。
 - **全局并发编辑**：输入框支持 1–200 的十进制整数（去首尾空白，允许前导零并规范化为数值）；前端在发送前校验并提示，保存中禁用按钮，成功后回填服务端返回值，失败时保留用户草稿和 `aria-invalid` 状态供修改重试。后台刷新不覆盖未保存的并发草稿；保存仍只在下次开始翻译时生效。
 - **写端点**：页面与旧兼容入口共用严格校验：body 必须是 JSON 对象，只允许 `enabled: boolean`、`priority: safe integer` 且至少包含其一；不转型、不忽略未知字段。校验失败返回 400 `{error}`；空 ID 或节点不存在返回 404 `{error:'node not found'}`；持久化异常返回 500 `{error:'failed to update node'}`；成功返回 `{ok:true,node}`。`POST /nodes/:id` 与旧端点 `POST /nodes/:id/enabled` 行为一致，旧端点也不再忽略同请求携带的 `priority`；同值保存同样返回成功。无新增/删除翻译节点、无改 `max_chars`/`batch`/`adult` 的端点——这三项的当前编辑途径是直接改 `nodes` 表行。
-- **测试**：严格校验与两端点行为由 `tests/unit/nodes/node-update.test.ts`、`tests/integration/http/node-management-validation.test.ts` 覆盖；前端展示与草稿校验由 `tests/unit/web/node-format.test.ts` 覆盖。
+- **测试**：严格校验与两端点行为由 `tests/unit/nodes/node-update.test.ts`、`tests/integration/http/node-management-validation.test.ts` 覆盖；前端展示与草稿校验由 `tests/unit/web/format/node-format.test.ts` 覆盖。
 
 ## 7. 详细：调度补充——开关、内容路由、耗时与全局预算（2026-12-15）
 

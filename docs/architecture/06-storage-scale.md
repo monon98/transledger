@@ -90,7 +90,7 @@
 ## 一致性
 
 - 翻译结算在显式事务内批量写 `ledger`（`run-translation.ts` 约 :662 起 `BEGIN IMMEDIATE`，成功 `COMMIT`）；状态以 `ledger.state/state_reason` 为准。
-- 任务导入阶段进度写入 `checkpoint` 表：生产路径走 `src/infrastructure/storage/repositories/checkpoint.ts` 的 `upsertCheckpoint(db, taskId, stage, dataText, now)`（`checksum` 写空串），调用点包括 `routes.ts:127`（`importing`）、`task-import-service.ts:455/478`（`imported`/`import-error`）、`task-import-routes.ts:170`；进度读取见 `task-import-routes.ts:161`、`tasks-routes.ts:299`。**未见 `ledger` 写入与 `checkpoint` 写入处于同一事务的代码保证**（旧文所称“同一事务、先 ledger commit 再 checkpoint upsert”未找到对应证据，不应作为现状）。
+- 任务导入阶段进度写入 `checkpoint` 表：生产路径走 `src/infrastructure/storage/repositories/checkpoint.ts` 的 `upsertCheckpoint(db, taskId, stage, dataText, now)`（`checksum` 写空串），调用点包括 `src/presentation/http/routes/index.ts` 的导入处理器（`importing`）、`task-import-service.ts:455/478`（`imported`/`import-error`）、`task-import-routes.ts:170`；进度读取见 `task-import-routes.ts:161`、`tasks-routes.ts:299`。**未见 `ledger` 写入与 `checkpoint` 写入处于同一事务的代码保证**（旧文所称“同一事务、先 ledger commit 再 checkpoint upsert”未找到对应证据，不应作为现状）。
 - 崩溃恢复以 SQLite 中的持久状态为准：`cleanup-jobs.ts` 启动清理将 `running` 任务置回 `pending`，并将对应 `claimed` 队列行复位为 `pending`；清理孤儿 `entry_backups`、任务级孤儿术语（保留全局 `task_id=''` 行）、过期产物/审计（审计默认保留 30 天）。
 
 ## 模块：Checkpoint（历史合并小节，按现状重写）

@@ -2,7 +2,7 @@ import { state, pageSizeFor } from '../state';
 import { api } from '../api';
 import { esc } from '../utils';
 import { showToast, pager } from '../ui';
-import { formatGlossaryJobStatus, glossaryErrorMessage, glossaryResponseError, glossaryScopeLabel, glossaryScopeParam, glossaryScopePayload, isGlossaryJobTerminal, parseGlossaryListResponse, type GlossaryJobView } from '../glossary-state';
+import { formatGlossaryJobStatus, glossaryErrorMessage, glossaryResponseError, glossaryScopeLabel, glossaryScopeParam, glossaryScopePayload, isGlossaryJobTerminal, parseGlossaryListResponse, type GlossaryJobView } from '../view/glossary-state';
 
 type TermSaveResponse = { reset?: number; skippedManual?: number; translated?: string; pendingTranslation?: boolean; translationError?: string } | null;
 

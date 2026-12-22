@@ -9,7 +9,7 @@ import {
   reviewBatchOutcome,
   reviewRowActions,
   safeReviewPage,
-} from '../../../web/src/pages/review-state';
+} from '../../../../web/src/view/review-state';
 
 describe('翻译审校页响应与分页', () => {
   it('区分分页统计响应、旧数组响应和畸形响应', () => {

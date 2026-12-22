@@ -1,9 +1,12 @@
-import { ensureAuth, setToken } from './auth';
+import { authToken, notifyUnauthorized, setToken } from './auth';
 import { ApiError, apiErrorFromResponse } from './api-error';
-import { parseContentDispositionFilename } from './download-format';
+import { parseContentDispositionFilename } from './format/download-format';
 
-// Re-export authToken live binding is not possible as mutable; expose getter via function.
-export { ensureAuth } from './auth';
+/** 带令牌请求收到 401：清除本地令牌并通知外壳回到登录页；不再用硬编码凭据自动重试。 */
+function handleUnauthorized() {
+  setToken('');
+  notifyUnauthorized();
+}
 
 export async function apiResponseError(r: Response): Promise<ApiError> {
   let payload: unknown;
@@ -26,8 +29,12 @@ export async function apiResponseError(r: Response): Promise<ApiError> {
 }
 
 export async function downloadWithAuth(url: string, filename: string) {
-  const token = await ensureAuth();
+  const token = authToken;
   const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+  if (r.status === 401) {
+    handleUnauthorized();
+    throw await apiResponseError(r);
+  }
   if (!r.ok) throw await apiResponseError(r);
   const blob = await r.blob();
   const cd = r.headers.get('content-disposition') || '';
@@ -55,13 +62,10 @@ export async function api(path: string, opts?: RequestInit & { timeoutMs?: numbe
     timer = setTimeout(() => controller?.abort(), timeoutMs);
   }
   try {
-    let token0 = await ensureAuth();
-    if (token0) headers.Authorization = 'Bearer ' + token0;
-    let r = await fetch(path, o);
+    if (authToken) headers.Authorization = 'Bearer ' + authToken;
+    const r = await fetch(path, o);
     if (r.status === 401) {
-      setToken('');
-      const token1 = await ensureAuth();
-      if (token1) { headers.Authorization = 'Bearer ' + token1; r = await fetch(path, o); }
+      handleUnauthorized();
     }
     if (!r.ok) throw await apiResponseError(r);
     const ct = r.headers.get('content-type') || '';

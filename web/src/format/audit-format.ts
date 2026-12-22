@@ -1,5 +1,5 @@
 // 审计日志的纯格式化/查询辅助：不触碰 DOM，便于单元测试。
-import { checkNameZh } from './utils.js';
+import { checkNameZh } from '../utils.js';
 
 export type AuditTone = 'ok' | 'fail' | 'warn' | 'info' | 'muted' | 'unknown';
 

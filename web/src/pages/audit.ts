@@ -7,7 +7,7 @@ import {
   buildAuditQuery, formatAuditRelative, formatAuditTimestamp, formatUtcOffset,
   parseAuditMeta, summarizeAuditMeta,
   type AuditMetaView,
-} from '../audit-format';
+} from '../format/audit-format';
 
 // 审计页只在本页可见时加载/刷新；筛选与每页条数保存在浏览器本机。
 const AUDIT_STORAGE_KEY = 'auditFilters';

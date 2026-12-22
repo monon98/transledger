@@ -13,8 +13,8 @@ import {
   reviewBatchOutcome,
   reviewRowActions,
   safeReviewPage,
-} from './review-state';
-import type { ReviewValidateJob, ReviewValidateSummary } from './review-state';
+} from '../view/review-state';
+import type { ReviewValidateJob, ReviewValidateSummary } from '../view/review-state';
 
 interface ReviewFilters {
   status: string;

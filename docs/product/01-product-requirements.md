@@ -52,7 +52,7 @@
 | F18 | ✅ | 守护进程入口 `dist/runtime/daemon/server.js`，支持 PM2（`ecosystem.config.cjs`，进程名 `transledger-daemon`）与 Docker；启动执行 `runCleanup` 并每 5 分钟重复；`pending_delete` 任务到期物理删除。 |
 | F19 | ✅ | 三种创建场景均可用：全新文本；基于已有任务（`baseTaskId`/`base_task_id`）；新文本 + 自带译文（`entries` 含 `target`）。详见 [07-incremental-tasks.md](07-incremental-tasks.md)。 |
 | F20 | ⚠️ 部分 | 没有独立的「任务完成后清理过程文件」接口；现行流程是删除任务时先尽力生成最终产物并登记到产物管理页，不强制用户导出/下载；已登记最终产物归产物保留期（默认 7 天）管理，`runCleanup` 到期清理登记与文件。 |
-| F21 | ⚠️ 部分 | `AUTH_ENABLED` 默认开启（未设或非 `'false'` 即开启，仅显式字符串 `'false'` 关闭）；单用户口令，`ADMIN_USER`/`ADMIN_PASS` 默认 `admin`/`admin`，启动时若仍为默认值会告警，部署必须修改。无内置 TLS、多用户或角色权限，HTTPS 由反向代理终止。 |
+| F21 | ✅ | `AUTH_ENABLED` 默认开启（未设或非 `'false'` 即开启，仅显式字符串 `'false'` 关闭）；单用户口令，`ADMIN_USER`/`ADMIN_PASS` 默认 `admin`/`admin`，启动时若仍为默认值会告警，部署必须修改。Web 控制台提供登录页、启动时会话探测（`GET /auth/session`）、401 回登录页与退出登录（`POST /auth/logout`），不再自动登录或硬编码凭据；WS 用一次性票据。无内置 TLS、多用户或角色权限，HTTPS 由反向代理终止（见 11 号、12 号）。 |
 
 ## 非功能需求
 

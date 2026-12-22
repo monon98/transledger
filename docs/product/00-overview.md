@@ -58,4 +58,4 @@
 - 重译与选版：已实现（`entry_versions` 版本行 + `entry_backups` 保留原文备份；`retranslated` 待选择、`needs_retranslate` 需重译；选版即采纳并清理其余版本）。
 - 质量门禁：QA 门禁（`src/application/quality/qa-gate.ts`，语义检查）、结构检查、术语门禁与文本分流已实现；全量/增量校验（`validate-all.ts`）与导入自动校验已接入；**自动修复未实现**，未过门禁的词条转为需重译或待选择，由重译或人工选版处置。
 - 实时推送：服务端 WebSocket `/ws`（`startWsPush` 每 3000ms 广播）；前端 `connectWs` 已定义并含重连逻辑，但当前没有首次调用，实际依赖任务页兜底轮询（见 [19-deployment.md](../implementation/19-deployment.md)）。
-- 认证：默认开启（仅 `AUTH_ENABLED=false` 关闭），单用户口令默认 `admin/admin`，启动时若仍为默认值会打告警。
+- 认证：默认开启（仅 `AUTH_ENABLED=false` 关闭），单用户口令默认 `admin/admin`，启动时若仍为默认值会打告警；Web 控制台有独立登录页、会话探测与退出登录，401 时回到登录页（见 [11-web-ui.md](../design/11-web-ui.md)）。

@@ -32,7 +32,7 @@ function postJson(path: string, body: unknown) {
 }
 
 function runTask(taskId: unknown) {
-  return postJson('/tasks/' + encodeURIComponent(String(taskId)) + '/run', { targetLang: 'zh-CN' });
+  return postJson('/tasks/' + encodeURIComponent(String(taskId)) + '/run', {});
 }
 
 function ledgerEntryPath(taskId: unknown, idx: unknown, action: string): string {

@@ -14,7 +14,7 @@ import {
   validateProxyManualEndpoint,
   validateProxySettingsDraft,
   type ProxySettingsDraft,
-} from '../proxy-format';
+} from '../format/proxy-format';
 
 let allEndpoints: Record<string, unknown>[] = [];
 let latestProxy: Record<string, unknown> = {};

@@ -28,7 +28,7 @@
 - 响应 `{ items, total, limit, offset, hasMore, retentionDays }`，按 `ts DESC, id DESC` 排序；迁移 v8 建了 `idx_audit_task_ts(task_id, ts DESC, id DESC)` 与 `idx_audit_action_ts(action, ts DESC, id DESC)`。
 - `GET /audit/export`：复用 `/audit` 的同一组筛选参数（忽略 `limit`/`offset`），导出全部匹配记录；返回 `text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="audit.csv"`、`Cache-Control: no-store`。CSV 带 UTF-8 BOM，列为 `id,ts,task_id,actor,action,target,result,meta`，RFC 4180 引号转义 + CRLF，对以 `=`、`+`、`-`、`@` 开头的文本前置 `'` 防公式注入（数值 `ts` 除外）。
 - **不存在**「导出 Markdown/JSON 轨迹报告」的审计路由；`GET /tasks/:id/export` 是译文包导出（zip/txt/json，见 [29-zip-import-export.md](29-zip-import-export.md)），不是审计轨迹报告。
-- `src/application/audit/duckdb-export.ts` 的 `exportLedgerForDuckDb` 只是离线函数，仅单测调用（`tests/unit/audit/duckdb.test.ts`），**没有**对应 HTTP/API 端点；不要把它写成可用接口。
+- `src/application/audit/duckdb-export.ts` 的 `exportLedgerForDuckDb` 只是离线函数，仅单测调用（`tests/unit/audit/duckdb.test.ts`），**没有**对应 HTTP/API 端点；不要把它写成可用接口。（该文件路径本轮 A3 未移动。）
 - `audit_log` 写入点包括术语变更（`glossary.*`）、人工台账/版本操作（`ledger.*`）、代理端点健康自动移除（如 `endpoint_removed_ping_failed`）等，动作/目标/结果/备注字段结构见上。
 
 ## `process_log` 与表清单
@@ -47,7 +47,7 @@
 - 日志保留期与写入级别设置位于运行日志页；客户端把保留期调低时需确认（更早的运行日志与审计记录将到期清理）。
 - 实时推送（`/ws`）只推任务、翻译节点与进度状态，不推送日志流；日志更新由运行日志页按上述拉取方式获取。
 - 审计页（`web/src/pages/audit.ts`，位于「审计日志」）：按本地日期分组的六列表格，操作者/动作/结果/备注中文化、未知值原样展示，长目标可点击回填关键词、任务 ID 可点击回填任务筛选；行内展开备注详情或原始文本回退。筛选支持关键词、任务 ID、操作者、动作、结果、起止日期，可重置；每页 20/50/100；筛选与每页条数存 `localStorage('auditFilters')`（页码不持久化，刷新回第一页）。支持导出当前筛选 CSV，加载中/失败保留旧数据并提供重试；仅在本页加载与刷新，可选 15 秒自动刷新，切走或标签页隐藏即停止，返回后恢复；过期请求不覆盖新结果。
-- 测试：`tests/unit/web/log-format.test.ts`、`tests/unit/web/audit-format.test.ts`、`tests/integration/http/logs-settings.test.ts`、`logs-bound.test.ts`、`log-level.test.ts`、`tests/integration/http/audit.test.ts`、`tests/e2e/audit.spec.ts`、`tests/unit/audit/duckdb.test.ts`。
+- 测试：`tests/unit/web/format/log-format.test.ts`、`tests/unit/web/format/audit-format.test.ts`、`tests/integration/http/logs-settings.test.ts`、`logs-bound.test.ts`、`log-level.test.ts`、`tests/integration/http/audit.test.ts`、`tests/e2e/audit.spec.ts`、`tests/unit/audit/duckdb.test.ts`。
 
 ## 限制与约束
 

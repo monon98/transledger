@@ -16,7 +16,8 @@ import { detectGlossaryConflicts } from '../../../domain/term/term-conflicts.js'
 import { isManualLedgerEntry } from '../../../domain/translation/manual-entry.js';
 import { selectTermConsensus, type TermTranslationVote } from '../../../application/term/term-consensus.js';
 import { insertQueuePending, updateQueuePendingPreferred } from '../../../infrastructure/storage/repositories/queue.js';
-import { listAllTaskIds, setTaskStatusFrom } from '../../../infrastructure/storage/repositories/tasks.js';
+import { listAllTaskIds, setTaskStatusFrom, getTaskTargetLang } from '../../../infrastructure/storage/repositories/tasks.js';
+import { DEFAULT_TARGET_LANG, normalizeTargetLang } from '../../../domain/translation/languages.js';
 import { listEnabledNodeIds, listNodes } from '../../../infrastructure/storage/repositories/nodes.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import type { TranslationNode } from '../../../domain/translation/node-port.js';
@@ -84,6 +85,12 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     return value === 'global' || value === 'all' ? '' : value;
   };
   const normalizeJobScope = (raw: unknown): string => normalizeTermScope(raw) || 'all';
+  /** 术语翻译的目标语言跟随作用域任务；全局/无任务作用域使用默认语言。 */
+  const targetLangForScope = (rawScope: unknown): string => {
+    const scope = normalizeTermScope(rawScope);
+    if (!scope) return DEFAULT_TARGET_LANG;
+    return normalizeTargetLang(getTaskTargetLang(storage.db, scope)) ?? DEFAULT_TARGET_LANG;
+  };
   const TERM_TRANSLATE_TIMEOUT_MS = Math.max(1, Math.floor(termTranslateTimeoutMs ?? 15000));
   const attemptsInput = Number(termTranslateMaxAttempts ?? 5);
   const TERM_TRANSLATE_MAX_ATTEMPTS = Number.isFinite(attemptsInput)
@@ -176,7 +183,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
    * 单个翻译节点术语翻译：统一加超时与有限重试，避免某个慢翻译节点无限挂起整个补译任务。
    * 仅对抛错、超时或适配器返回 !ok 重试；返回空译文交给上层做有效性校验。
    */
-  const translateOnNode = async (adapter: TranslationNode, term: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> => {
+  const translateOnNode = async (adapter: TranslationNode, term: string, targetLang: string = DEFAULT_TARGET_LANG): Promise<{ ok: true; text: string } | { ok: false; error: string }> => {
     let lastErr = 'translate failed';
     for (let attempt = 1; attempt <= TERM_TRANSLATE_MAX_ATTEMPTS; attempt++) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -184,7 +191,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const timeoutPromise = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(`timeout after ${TERM_TRANSLATE_TIMEOUT_MS}ms`)), TERM_TRANSLATE_TIMEOUT_MS);
         });
-        const r = await Promise.race([adapter.translate({ text: term, targetLang: 'zh-CN' }), timeoutPromise]);
+        const r = await Promise.race([adapter.translate({ text: term, targetLang }), timeoutPromise]);
         if (r.ok) return { ok: true, text: r.text ?? '' };
         lastErr = r.error ?? 'translate failed';
         if (isNonRetryableTermError(lastErr)) break;
@@ -202,7 +209,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
    * 多个翻译节点并行翻译并按票数优选：最多采样 3 个已启用翻译节点，全部返回后按译文完全一致投票，
    * 最高票获胜；平票按翻译节点顺序取最先出现者。仅保留通过 validTermTranslation 的结果。
    */
-  const translateTermConsensus = async (term: string, adapterMap?: Map<string, TranslationNode>, nodeIds?: string[]): Promise<
+  const translateTermConsensus = async (term: string, adapterMap?: Map<string, TranslationNode>, nodeIds?: string[], targetLang: string = DEFAULT_TARGET_LANG): Promise<
     | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[]; attempted: string[]; errors: string[] }
     | { ok: false; error: string }
   > => {
@@ -213,7 +220,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const results = await Promise.all(ids.map(async (nid) => {
       const ad = map.get(nid);
       if (!ad) return null;
-      const tr = await translateOnNode(ad, term);
+      const tr = await translateOnNode(ad, term, targetLang);
       if (!tr.ok) { errors.push(`${nid}: ${tr.error}`); return null; }
       const translated = tr.text.trim();
       if (!validTermTranslation(translated, term)) { errors.push(`${nid}: invalid translation`); return null; }
@@ -229,11 +236,11 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   };
 
   /** 服务端术语自动补译：并行采样最多 3 个已启用翻译节点并取最高票译文。 */
-  const autoTranslateTerm = async (term: string): Promise<
+  const autoTranslateTerm = async (term: string, targetLang: string = DEFAULT_TARGET_LANG): Promise<
     | { ok: true; translated: string; nodeId: string; votes: number; sampled: number; unanimous: boolean; candidates: TermTranslationVote[] }
     | { ok: false; error: string }
   > => {
-    const r = await translateTermConsensus(term);
+    const r = await translateTermConsensus(term, undefined, undefined, targetLang);
     if (!r.ok) return { ok: false, error: r.error };
     return { ok: true, translated: r.translated, nodeId: r.nodeId, votes: r.votes, sampled: r.sampled, unanimous: r.unanimous, candidates: r.candidates };
   };
@@ -356,7 +363,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
       if (changed && prevKind && prevKind !== kind) {
         applyReset(resetEntriesForGlossaryChange(term, matchKinds, taskIdNorm, { newKind: kind, newTarget: null }));
       }
-      const auto = await autoTranslateTerm(term);
+      const auto = await autoTranslateTerm(term, targetLangForScope(taskIdNorm));
       if (!auto.ok) {
         log.warn({ term, kind, taskId: taskIdNorm || 'all', error: auto.error }, 'empty fixed term auto translation pending');
         auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource, changed, reset, skippedManual, pendingTranslation: true, translationError: auto.error.slice(0, 200) });
@@ -435,6 +442,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
     const selectionToken = body?.selectionToken != null ? String(body.selectionToken) : '';
     const scope = normalizeTermScope(body?.taskId ?? body?.task_id ?? body?.scope);
+    const targetLang = targetLangForScope(scope);
     const inflightKey = `${scope || 'global'}:${term}`;
     if (singleTranslateInflight.has(inflightKey)) return { ok: false, busy: true, error: '该术语正在翻译中，请稍后再试' };
     const runningBatchId = runningBatchForScope(scope);
@@ -455,7 +463,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         if (rowsInScope.length > 0 && fixedRows.length === 0) return { ok: false, error: '保留原文术语不能翻译，请先切换为固定译文' };
         if (rowsInScope.length === 0 && (scope || allRows.length > 0)) return { ok: false, error: '当前范围未找到该术语' };
         // 未指定翻译节点：并行采样最多 3 个已启用翻译节点，返回带票数的候选与推荐译文（不落库）
-        const res = await translateTermConsensus(term);
+        const res = await translateTermConsensus(term, undefined, undefined, targetLang);
         if (!res.ok) return { ok: false, error: res.error };
         const issuedAt = Date.now();
         for (const [token, item] of pendingSingleSelections) {
@@ -490,7 +498,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
         const adapter = adapterMap.get(wanted) ?? adapterMap.get('google-free');
         if (!adapter) return { ok: false, error: 'no adapter' };
         resolvedNodeId = String((adapter as { id?: unknown }).id ?? wanted);
-        const tr = await translateOnNode(adapter, term);
+        const tr = await translateOnNode(adapter, term, targetLang);
         if (!tr.ok) return { ok: false, error: tr.error };
         // 单个翻译节点直译复用与 consensus 相同的译文有效性校验，拒绝空译文/原文回填/异常噪声结果。
         translated = tr.text.trim();
@@ -533,6 +541,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
   app.post('/glossary/translate-all', { schema: { body: { type: 'object', properties: { scope: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, overwriteManual: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { scope?: unknown; nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown; overwriteManual?: unknown } | null;
     const scopeNorm = normalizeTermScope(body?.scope ?? body?.taskId ?? body?.task_id);
+    const targetLang = targetLangForScope(scopeNorm);
     const overwriteManual = body?.overwriteManual === true;
     // 一键翻译只处理当前作用域的 fixed 行；keep 行不翻译、不写 target
     try {
@@ -569,7 +578,7 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
             broadcastJob(job);
             try {
               // 一键翻译同样采用多个翻译节点并行一致优选（最多 3 个启用翻译节点）
-              const tr = await translateTermConsensus(r.term, adapterMap, enabledIds);
+              const tr = await translateTermConsensus(r.term, adapterMap, enabledIds, targetLang);
               if (cancelRequestedJobs.has(job.id)) { job.status = 'cancelled'; break; }
               if (tr.ok) {
                 const translated = tr.translated;
@@ -748,12 +757,13 @@ export function registerGlossaryRoutes({ app, storage, broadcast, runInTransacti
           const enabledIds = resolveEnabledNodeIds(adapterMap);
           for (const row of rows) {
             if (cancelRequestedJobs.has(job.id)) { job.status = 'cancelled'; break; }
-            const taskIdRow = String(row.task_id ?? '');
+              const taskIdRow = String(row.task_id ?? '');
+              const targetLang = targetLangForScope(taskIdRow);
             try {
               job.currentTerm = row.term;
               persistJob(job);
               broadcastJob(job);
-              const tr = await translateTermConsensus(row.term, adapterMap, enabledIds);
+              const tr = await translateTermConsensus(row.term, adapterMap, enabledIds, targetLang);
               if (cancelRequestedJobs.has(job.id)) { job.status = 'cancelled'; break; }
               if (tr.ok) {
                 // 仅当该作用域 fixed 行仍为空时才回填，避免覆盖期间的人工修改

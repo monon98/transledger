@@ -19,7 +19,7 @@ import { LocalLlamaNode } from './local/llama-node.js';
 type NodeCtor = new () => TranslationNode;
 
 /**
- * 节点 id → 构造器。键必须与各节点类 `id` 字段一致（tests/unit/node/node-factory.test.ts 校验）；
+ * 节点 id → 构造器。键必须与各节点类 `id` 字段一致（tests/unit/nodes/node-factory.test.ts 校验）；
  * 顺序与历史路由 adapterMap 保持一致（google-free 在首位，路由以其为回退节点）。
  */
 const NODE_CTORS: ReadonlyMap<string, NodeCtor> = new Map<string, NodeCtor>([

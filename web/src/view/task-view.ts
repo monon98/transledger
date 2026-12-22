@@ -1,6 +1,6 @@
 // 任务列表页的纯展示策略：筛选、排序、状态文案与操作可用性。
 // 不访问 DOM，便于在 Node 单元测试中覆盖，不改变后端的权威状态。
-import { statusZh } from './utils';
+import { statusZh } from '../utils';
 
 export interface TaskRecord {
   id?: unknown;

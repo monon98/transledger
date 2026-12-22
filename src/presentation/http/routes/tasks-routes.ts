@@ -2,7 +2,8 @@ import { CheckpointPayloadSchema } from '../../../infrastructure/storage/checkpo
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Storage } from '../../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
-import { listTasksFiltered, getTaskStatus, getTaskNameRow, setTaskStatusFrom, markTaskPendingDelete, deleteTask } from '../../../infrastructure/storage/repositories/tasks.js';
+import { listTasksFiltered, getTaskStatus, getTaskNameRow, getTaskTargetLang, setTaskStatusFrom, markTaskPendingDelete, deleteTask } from '../../../infrastructure/storage/repositories/tasks.js';
+import { DEFAULT_TARGET_LANG, normalizeTargetLang } from '../../../domain/translation/languages.js';
 import { countLedgerByTask, countLedgerAggregatesByTasks, countLedgerDoneByTask, countLedgerDoneAltByTask, countDistinctLedgerIdxByTask, countLedgerByOrigin, countLedgerVersionStates, getLedgerSource, getLedgerTargetNode, listLedgerExportRows, listLedgerExportRowsForDelete, iterateLedgerExportRowsSorted, listLedgerVersionRows, listLedgerVersionRowsByStates, listLedgerVersionRowsPaged, listRetranslateMarked, listFailedLedgerRows, markLedgerRetranslate, resetLedgerTargetForRetry, applySelectedVersionToLedger, deleteLedgerByTask, keepOriginalLedgerEntry, getLedgerExportFingerprint } from '../../../infrastructure/storage/repositories/ledger.js';
 import { insertEntryVersion, getSelectedVersionTarget, getLatestVersionTarget, getVersionTargetsByIdxs, listEntryVersionsByTask, listEntryVersionsByTaskIdxs, getEntryVersionById, countEntryVersions, clearSelectedByIdx, deleteEntryVersionsByIdx, deleteEntryVersionsByTask } from '../../../infrastructure/storage/repositories/versions.js';
 import { listEntryBackupsByTaskIdxs, saveEntryBackup, deleteEntryBackupsByTask } from '../../../infrastructure/storage/repositories/entry-backups.js';
@@ -70,7 +71,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
         const total = agg?.total ?? 0;
         const done = agg?.done ?? 0;
         const st = runStats.get(t.id);
-        return { ...t, progress: total ? `${done}/${total}` : '0/0', noTranslation: agg?.noTranslation ?? 0, needsRetranslate: agg?.needsRetranslate ?? 0, pendingSelection: agg?.pendingSelection ?? 0, retranslateTotal: agg?.retranslateTotal ?? 0, retranslateDone: agg?.retranslateDone ?? 0, stateCounts: agg?.stateCounts ?? {}, runStartedAt: t.run_started_at ?? null, runFinishedAt: t.run_finished_at ?? null, runDurationMs: t.run_started_at ? ((t.run_finished_at ?? Date.now()) - t.run_started_at) : null, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
+        return { ...t, targetLang: normalizeTargetLang(t.target_lang) ?? DEFAULT_TARGET_LANG, progress: total ? `${done}/${total}` : '0/0', noTranslation: agg?.noTranslation ?? 0, needsRetranslate: agg?.needsRetranslate ?? 0, pendingSelection: agg?.pendingSelection ?? 0, retranslateTotal: agg?.retranslateTotal ?? 0, retranslateDone: agg?.retranslateDone ?? 0, stateCounts: agg?.stateCounts ?? {}, runStartedAt: t.run_started_at ?? null, runFinishedAt: t.run_finished_at ?? null, runDurationMs: t.run_started_at ? ((t.run_finished_at ?? Date.now()) - t.run_started_at) : null, ...(st ? { inFlight: st.inFlight, cap: st.cap, totalSlots: st.totalSlots, activeNodes: Object.keys(st.byNode).filter((k) => (st.byNode[k] ?? 0) > 0), nodeCounts: { ...st.byNode } } : {}) };
       });
     });
 
@@ -177,7 +178,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
-            upsertArtifact(storage.db, { id: `artifact-${id}-zip`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.zip`, filePath: `data/output/${id}.zip`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.zip`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+            upsertArtifact(storage.db, { id: `artifact-${id}-zip`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.zip`, filePath: `data/output/${id}.zip`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.zip`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
           } catch (e) { logSwallowed('tasks-routes.ts', e); }
         } catch (e) { logSwallowed('tasks-routes.ts', e); }
         reply.header('Content-Disposition', `attachment; filename="${id}.zip"`);
@@ -215,7 +216,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
-            upsertArtifact(storage.db, { id: `artifact-${id}-rvpacker`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.txt`, filePath: `data/output/${id}.txt`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.txt`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
+            upsertArtifact(storage.db, { id: `artifact-${id}-rvpacker`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.txt`, filePath: `data/output/${id}.txt`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.txt`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
           } catch (e) { logSwallowed('tasks-routes.ts', e); }
         } catch (e) { logSwallowed('tasks-routes.ts', e); }
         reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
@@ -246,7 +247,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
             const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
-            upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
+            upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
           } catch (e) { logSwallowed('tasks-routes.ts', e); }
         } catch (e) { logSwallowed('tasks-routes.ts', e); }
         reply.header('Content-Type', 'application/json');
@@ -278,7 +279,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
           const now = Date.now();
           const taskRow = getTaskNameRow(storage.db, id);
-          upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
+          upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
         } catch (e) { logSwallowed('tasks-routes.ts', e); }
       } catch (e) { logSwallowed('tasks-routes.ts', e); }
       try {
@@ -583,7 +584,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
           const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
           const now = Date.now();
           const taskRow = getTaskNameRow(storage.db, id);
-          upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: 'zh', sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
+          upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
         } catch (e) { logSwallowed('tasks-routes.ts', e); }
       } catch (e) { logSwallowed('tasks-routes.ts', e); }
       // 延迟删除：先导出，到期后由后台清理任务实际删除

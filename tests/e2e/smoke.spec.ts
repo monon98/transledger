@@ -15,6 +15,6 @@ test('web UI renders title and navigation', async ({ page, request }) => {
   await page.addInitScript((t) => { try { localStorage.setItem('authToken', t); } catch {} }, token);
   await page.goto('/ui');
   await expect(page).toHaveTitle(/TransLedger/);
-  await expect(page.getByText('译账台')).toBeVisible();
+  await expect(page.getByRole('navigation').getByText('译账台')).toBeVisible();
   await expect(page.getByRole('link', { name: '翻译节点' })).toBeVisible();
 });

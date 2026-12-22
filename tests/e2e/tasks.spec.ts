@@ -241,7 +241,7 @@ test('任务列表页：业务错误不当成功、删除确认与暂停全部�
   await expect(toast).toContainText('启动翻译失败：队列暂不可用');
   await expect(pending.getByRole('button', { name: '开始翻译' })).toBeEnabled();
   const runCall = mock.actionCalls.find((c) => c.path === '/tasks/task-pending/run');
-  expect(runCall?.body).toEqual({ targetLang: 'zh-CN' });
+  expect(runCall?.body).toEqual({});
 
   await pending.getByRole('button', { name: '开始翻译' }).click();
   await expect(toast).toContainText('已启动翻译任务');

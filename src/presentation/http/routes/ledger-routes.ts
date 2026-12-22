@@ -11,8 +11,10 @@ import { deleteQueueEntry } from '../../../infrastructure/storage/repositories/q
 import { deleteEntryVersionsByIdx, getLatestEntryVersionInfo } from '../../../infrastructure/storage/repositories/versions.js';
 import { saveEntryBackup, getEntryBackup, deleteEntryBackup } from '../../../infrastructure/storage/repositories/entry-backups.js';
 import { listEnabledNodeIds } from '../../../infrastructure/storage/repositories/nodes.js';
+import { getTaskTargetLang } from '../../../infrastructure/storage/repositories/tasks.js';
 import { buildNodeAdapterMap } from '../../../infrastructure/nodes/factory.js';
 import { ENTRY_STATES } from '../../../domain/translation/api-schemas.js';
+import { DEFAULT_TARGET_LANG, normalizeTargetLang } from '../../../domain/translation/languages.js';
 import { validateAllEntries } from '../../../application/quality/validate-all.js';
 import { childLogger } from '../../../infrastructure/logging/logger.js';
 import { randomUUID } from 'node:crypto';
@@ -26,6 +28,8 @@ export interface LedgerRouteDeps {
   app: FastifyInstance;
   storage: Storage;
   broadcast?: (msg: unknown) => void;
+  /** 可注入的节点构造器（测试用）；默认走生产工厂。 */
+  buildAdapters?: typeof buildNodeAdapterMap;
 }
 
 /**
@@ -120,7 +124,7 @@ function backupManualChange(
   return true;
 }
 
-export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDeps): void {
+export function registerLedgerRoutes({ app, storage, broadcast, buildAdapters = buildNodeAdapterMap }: LedgerRouteDeps): void {
   app.post('/ledger/batch-retranslate', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } }, includeManual: { type: 'boolean' } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown; includeManual?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
@@ -355,7 +359,8 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const row = getLedgerSource(storage.db, taskId, Number(idx));
     if (!row) return { error: 'entry not found' };
-    const adapters = buildNodeAdapterMap(['google-free', 'google-internal', 'mymemory', 'bing', 'alibaba', 'lara', 'lingvanex', 'bilibili']);
+    const adapters = buildAdapters(['google-free', 'google-internal', 'mymemory', 'bing', 'alibaba', 'lara', 'lingvanex', 'bilibili']);
+    const targetLang = normalizeTargetLang(getTaskTargetLang(storage.db, taskId)) ?? DEFAULT_TARGET_LANG;
     let enabledIds: string[] = [];
     try { enabledIds = listEnabledNodeIds(storage.db); } catch (e) { logSwallowed('ledger-routes.ts', e); }
     const ordered = enabledIds.filter((id) => adapters.has(id));
@@ -369,7 +374,7 @@ export function registerLedgerRoutes({ app, storage, broadcast }: LedgerRouteDep
         const timeout = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('candidate timeout')), REVIEW_CANDIDATE_TIMEOUT_MS);
         });
-        const tr = await Promise.race([node.translate({ text: String(row.source ?? ''), targetLang: 'zh-CN' }), timeout]);
+        const tr = await Promise.race([node.translate({ text: String(row.source ?? ''), targetLang }), timeout]);
         const ok = tr.ok !== false;
         const text = tr.text;
         if (ok && text && String(text).trim()) return { nodeId: nid, candidate: { nodeId: nid, text: String(text).trim() } };

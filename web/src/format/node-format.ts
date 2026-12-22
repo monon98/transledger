@@ -1,4 +1,4 @@
-import { failureTypeZh } from './utils';
+import { failureTypeZh } from '../utils';
 
 /** GET /nodes 的规范化视图模型；与后端响应字段保持一一对应。 */
 export interface NodeViewRow {

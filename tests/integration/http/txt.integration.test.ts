@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, existsSync, mkdirSync, unlinkSync, readFileSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStorage } from '../../../src/infrastructure/storage/storage.js';
-import { registerRoutes, type RouteContext } from '../../../src/presentation/http/routes.js';
+import { registerRoutes, type RouteContext } from '../../../src/presentation/http/routes/index.js';
 import { parseTxt } from '../../../src/application/format/txt.js';
 
 function fakeReply() {

@@ -12,10 +12,11 @@ import { env } from '../../../config/env.js';
 import { queryAudit, listAuditFiltered, type AuditFilter } from '../../../infrastructure/storage/repositories/audit.js';
 import { auditRowsToCsv } from '../audit-csv.js';
 import { listActiveArtifacts, getArtifactById, getArtifactByIdOrFileName, upsertArtifact, deleteArtifactById, listArtifactFileRefs, effectiveArtifactExpiresAt, isArtifactExpired, normalizeArtifactRetentionDays, ARTIFACT_RETENTION_DEFAULT, ARTIFACT_RETENTION_MAX } from '../../../infrastructure/storage/repositories/artifacts.js';
-import { setSetting as repoSetSetting, getSetting as repoGetSetting, isCodeSnippetFilterEnabled, setCodeSnippetFilterEnabled } from '../../../infrastructure/storage/repositories/settings.js';
+import { setSetting as repoSetSetting, getSetting as repoGetSetting, isCodeSnippetFilterEnabled, setCodeSnippetFilterEnabled, getDefaultTargetLang, setDefaultTargetLang } from '../../../infrastructure/storage/repositories/settings.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel, LOG_LEVELS } from '../../../infrastructure/logging/logger.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 import { parseEntryConcurrencyInput } from '../../../domain/nodes/node-update.js';
+import { normalizeTargetLang, unsupportedTargetLangMessage } from '../../../domain/translation/languages.js';
 
 type ArtifactRow = {
   id?: unknown; task_id?: unknown; task_name?: unknown; file_name?: unknown; file_path?: unknown;
@@ -516,6 +517,32 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
     return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
+  // 全局导入默认目标语言（app_settings.defaultTargetLang）：只决定以后新建/导入任务缺省语言。
+  // 任务自身语言仍持久化在 tasks.target_lang，运行、重译、产物与术语翻译只跟随任务。
+  app.get('/settings/target-lang', async () => ({ targetLang: getDefaultTargetLang(storage.db) }));
+  app.post('/settings/target-lang', async (req, reply) => {
+    const body = (req.body ?? null) as { targetLang?: unknown } | null;
+    if (body === null || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((k) => k !== 'targetLang')) {
+      reply.code(400);
+      return { ok: false, error: 'targetLang must be a supported language code' };
+    }
+    const raw = body.targetLang;
+    const targetLang = normalizeTargetLang(raw);
+    if (!targetLang) {
+      reply.code(400);
+      return { ok: false, error: 'unsupported-target-lang', message: unsupportedTargetLangMessage(raw) };
+    }
+    try {
+      const saved = setDefaultTargetLang(storage.db, targetLang);
+      try { logger.info({ scope: 'settings', defaultTargetLang: saved }, 'default target language updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
+      return { ok: true, targetLang: saved };
+    } catch (e) {
+      logSwallowed('ops-routes.ts', e);
+      reply.code(500);
+      return { ok: false, error: 'failed to save default target language' };
+    }
+  });
   // 代码片段过滤开关（全局，落 app_settings.filterCodeSnippets）：默认 true 过滤 skipReason='code' 的规则；
   // 关闭后仅放行 code 类（纯代码/符号/变量引用/着色器/样式声明等），numeric/id/command 仍照常跳过。对之后的新导入与全量校验生效。
   app.get('/settings/code-filter', async () => ({ enabled: isCodeSnippetFilterEnabled(storage.db) }));

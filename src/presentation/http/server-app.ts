@@ -10,7 +10,7 @@ import multipart from '@fastify/multipart';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createStorage } from '../../infrastructure/storage/storage.js';
-import { registerRoutes } from './routes.js';
+import { registerRoutes } from './routes/index.js';
 import { logger, getLogLevel, setLogLevel, isLogLevel } from '../../infrastructure/logging/logger.js';
 import { env } from '../../config/env.js';
 import { getSetting as repoGetSetting } from '../../infrastructure/storage/repositories/settings.js';

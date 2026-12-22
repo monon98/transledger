@@ -101,7 +101,7 @@
 ### 日志与审计
 
 23. **日志同步写入技术债**：旧 `pino.destination({ sync: true })`，无 rotation。
-    - 现状（已改写）：**轮转已实现**；`logger.ts` 用 `FanoutStream([process.stdout, new RotatingFileStream(logPath, env.LOG_MAX_BYTES)])`，在 `RotatingFileStream._write` 中 `writeSync` 同步写文件，超 `LOG_MAX_BYTES`（默认 10MB）时 rename 为 `<path>.YYYYMMDD-HHmmss`（重名追加 `.2` 等）再开新文件。仍是**同步写文件**（高并发可能阻塞事件循环，技术债仍在）；**纯异步文件写入未实现**。`server.ts`/`routes.ts` 不直接写文件，统一走 pino。`cleanup-jobs.ts` 对已轮转旧文件异步 gzip（>1h）并按 `logRetentionDays`（默认 30）删除。
+     - 现状（已改写）：**轮转已实现**；`logger.ts` 用 `FanoutStream([process.stdout, new RotatingFileStream(logPath, env.LOG_MAX_BYTES)])`，在 `RotatingFileStream._write` 中 `writeSync` 同步写文件，超 `LOG_MAX_BYTES`（默认 10MB）时 rename 为 `<path>.YYYYMMDD-HHmmss`（重名追加 `.2` 等）再开新文件。仍是**同步写文件**（高并发可能阻塞事件循环，技术债仍在）；**纯异步文件写入未实现**。`server.ts`/`routes/index.ts` 不直接写文件，统一走 pino。`cleanup-jobs.ts` 对已轮转旧文件异步 gzip（>1h）并按 `logRetentionDays`（默认 30）删除。
 
 24. **避免无 rotation/无 per-entry 审计**：结构化日志 + 审计表。
     - 现状：rotation 已实现（见 B.23）；结构化日志 pino JSON；审计表 `audit_log` 存在，另有 `entry_versions`/`entry_backups` 记录条目历史/备份；`cleanup-jobs.ts` 清理过期审计（默认 30 天，`logRetentionDays` 可配置）。是否对每个条目所有变更都写审计，未逐项验证。

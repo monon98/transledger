@@ -48,7 +48,8 @@ import { classifyEntryText } from '../../domain/text/rules.js';
 import { renderJsonSkeletonText } from '../../application/format/zip.js';
 import { writeSourceSortedExportJson } from '../../application/format/export-json.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
-import { getTaskStatus, setTaskStatusFrom } from '../../infrastructure/storage/repositories/tasks.js';
+import { getTaskStatus, setTaskStatusFrom, getTask, setTaskTargetLang } from '../../infrastructure/storage/repositories/tasks.js';
+import { DEFAULT_TARGET_LANG, normalizeTargetLang, unsupportedTargetLangMessage } from '../../domain/translation/languages.js';
 
 type DbNodeRow = { id: unknown; type?: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
@@ -237,7 +238,11 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
   const nodeLoadTracker = deps.nodeLoadTracker ?? new NodeLoadTracker();
   const runTask = async (rawId: string, targetLangInput?: string): Promise<Record<string, unknown>> => {
     const id = sanitizeName(rawId);
-    const targetLang = typeof targetLangInput === 'string' && targetLangInput ? targetLangInput : 'zh-CN';
+    const rawTargetLang = typeof targetLangInput === 'string' ? targetLangInput.trim() : '';
+    const requestedTargetLang = rawTargetLang ? normalizeTargetLang(rawTargetLang) : null;
+    if (rawTargetLang && !requestedTargetLang) {
+      return { ok: false, error: 'unsupported-target-lang', message: unsupportedTargetLangMessage(rawTargetLang) };
+    }
     if (runningTasks.has(id)) return { ok: false, error: 'already running' };
     // 导入未完成时禁止运行：ledger/queue 尚未写全，直接运行会读到空/残缺数据
     if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再运行' };
@@ -250,6 +255,19 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
     if (taskStatus === 'importing') return { ok: false, error: 'importing', message: '任务仍在导入中，请稍后重试' };
     if (taskStatus === 'running') return { ok: false, error: 'already running', message: '任务仍在运行中，请先等待其停止' };
     if (!['pending', 'paused', 'failed', 'done'].includes(taskStatus)) return { ok: false, error: 'invalid-task-state', message: `当前任务状态不可开始翻译（${taskStatus}）` };
+    // 目标语言归属任务：未显式传入时沿用任务已保存的语言；已有译文后禁止切换语言，
+    // 避免同一任务账本混入多种语言（需要换语言时应新建任务）。
+    const storedTargetLang = normalizeTargetLang(getTask(storage.db, id)?.target_lang) ?? DEFAULT_TARGET_LANG;
+    if (requestedTargetLang && requestedTargetLang !== storedTargetLang) {
+      let hasTranslated = false;
+      try {
+        hasTranslated = storage.db.prepare("SELECT 1 AS x FROM ledger WHERE task_id=? AND target IS NOT NULL AND target <> '' LIMIT 1").get(id) !== undefined;
+      } catch (e) { logSwallowed('run-translation.ts', e); }
+      if (hasTranslated) {
+        return { ok: false, error: 'target-lang-locked', message: `任务已有译文，不能把目标语言从 ${storedTargetLang} 改为 ${requestedTargetLang}；请新建任务并选择目标语言` };
+      }
+    }
+    const targetLang = requestedTargetLang ?? storedTargetLang;
     // 术语分析未完成禁止开始翻译：避免术语尚未生成/确认就开译导致译名不一致（前端确认提示之外再加一道服务端门禁）
     const termState = getTermAnalysisState(id);
     if (!termState.complete) {
@@ -262,6 +280,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
       runningTasks.delete(id);
       return { ok: false, error: 'task-state-changed', message: '任务状态已变化，请刷新后重试' };
     }
+    if (targetLang !== storedTargetLang) setTaskTargetLang(storage.db, id, targetLang);
     // 残留 claimed 回滚 pending（崩溃/强杀时在途批次遗留，否则永远不会被重新认领）
     try { storage.db.prepare("UPDATE queue SET status='pending' WHERE task_id=? AND status='claimed'").run(id); } catch (e) { logSwallowed('run-translation.ts', e); }
     // 兜底：needs_retranslate 是明确的可重跑状态；即使队列行缺失（例如无候选待选择降级、历史数据），开始运行时也补 pending 队列
@@ -1240,7 +1259,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         nodeTiming.delete(id);
       }
     })();
-    return { ok: true, id };
+    return { ok: true, id, targetLang };
   };
 
   return { runTask };

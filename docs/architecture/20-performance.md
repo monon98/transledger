@@ -31,8 +31,8 @@
 
 ## 测试套件参考记录（不是性能基准）
 
-- **Vitest 全量（主代理 2026-12-22 本地记录）**：103 个测试文件、1201 个用例通过，耗时 21.32s。该数字仅作测试套件时长参考，**不是性能基准**。本子任务在沙箱内两次执行 `pnpm test` 均在加载 `vitest.config.ts` 时因 esbuild `spawn EPERM` 失败，未能独立复跑该耗时/用例数（**未验证**）。测试文件数 103 已由 `tests/unit` + `tests/integration` 下 `*.test.ts` 静态计数核对。
-- **Playwright 列表（实测）**：`pnpm exec playwright test --list` → `Total: 29 tests in 11 files`（`tests/e2e` 下 11 个 spec）。仅说明用例规模，不是性能数据。
+- **Vitest 全量（2026-12-22 本机复跑）**：109 个测试文件、1230 个用例通过，耗时约 22s（含 A1 目标语言 / A2 登录页 / A3 目录归纳工作树改动）。该数字仅作测试套件时长参考，**不是性能基准**；受限沙箱内可能因 esbuild `spawn EPERM` 失败，需放开子进程权限。测试文件数 109 已由 `tests/unit`（61）+ `tests/integration`（48）下 `*.test.ts` 静态计数核对。
+- **Playwright 列表（实测）**：`pnpm exec playwright test --list` → `Total: 34 tests in 13 files`（`tests/e2e` 下 13 个 spec）。仅说明用例规模，不是性能数据。
 - 除上述外，不引用未经验证的吞吐、延迟、内存、耗时数字。
 
 ## 状态标注

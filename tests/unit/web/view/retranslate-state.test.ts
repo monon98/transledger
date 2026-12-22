@@ -3,7 +3,7 @@ import {
   clampPage,
   interpretRetranslateResponse,
   parseRetranslatePage,
-} from '../../../web/src/pages/retranslate-state';
+} from '../../../../web/src/view/retranslate-state';
 
 function validPage(): Record<string, unknown> {
   return {

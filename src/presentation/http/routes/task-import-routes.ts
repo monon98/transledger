@@ -8,8 +8,10 @@ import { processZipBuffer, ZipImportError, type ZipFileRecord, type ZipManifest,
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join as pathJoin } from 'node:path';
 
-type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown; jsonSkeleton?: unknown; jsonKind?: unknown };
-import { insertImportingTask, getTaskStatus } from '../../../infrastructure/storage/repositories/tasks.js';
+type ImportBody = { entries?: unknown; baseTaskId?: unknown; base_task_id?: unknown; targetLang?: unknown; skipTermAnalysis?: unknown; forceReanalyzeTerms?: unknown; fileName?: unknown; sourceFileName?: unknown; filename?: unknown; source_file_name?: unknown; name?: unknown; taskName?: unknown; id?: unknown; profile?: unknown; format?: unknown; rvpackerTemplate?: unknown; jsonSkeleton?: unknown; jsonKind?: unknown };
+import { insertImportingTask, getTaskStatus, getTaskTargetLang } from '../../../infrastructure/storage/repositories/tasks.js';
+import { normalizeTargetLang, unsupportedTargetLangMessage, type TargetLangCode } from '../../../domain/translation/languages.js';
+import { getDefaultTargetLang } from '../../../infrastructure/storage/repositories/settings.js';
 import { listLedgerSourcesByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { getCheckpointData } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { CheckpointPayloadSchema, type CheckpointPayload } from '../../../infrastructure/storage/checkpoint.js';
@@ -37,15 +39,27 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
     importingTasks, runningTasks, runTaskImport, runTermExtraction, runTranslationService, broadcastImportProgress, setImportCheckpoint,
   } = ctx;
 
-    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, forceReanalyzeTerms: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' }, jsonSkeleton: { type: 'string' }, jsonKind: { type: 'string' } } } } }, async (req, reply) => {
+    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, targetLang: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, forceReanalyzeTerms: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' }, jsonSkeleton: { type: 'string' }, jsonKind: { type: 'string' } } } } }, async (req, reply) => {
       const body = req.body as ImportBody | null;
+      const rawTargetLang = body?.targetLang;
+      const hasExplicitTargetLang = rawTargetLang !== undefined && rawTargetLang !== null && String(rawTargetLang).trim() !== '';
+      const explicitTargetLang = hasExplicitTargetLang ? normalizeTargetLang(rawTargetLang) : null;
+      if (hasExplicitTargetLang && !explicitTargetLang) {
+        return reply.code(400).send({ ok: false, error: 'unsupported-target-lang', message: unsupportedTargetLangMessage(rawTargetLang) });
+      }
+      const baseTaskId = typeof (body?.baseTaskId ?? body?.base_task_id) === 'string' && String(body?.baseTaskId ?? body?.base_task_id).trim() ? String(body?.baseTaskId ?? body?.base_task_id) : undefined;
+      const baseTaskTargetLang = baseTaskId ? normalizeTargetLang(getTaskTargetLang(storage.db, baseTaskId)) : null;
+      if (explicitTargetLang && baseTaskTargetLang && explicitTargetLang !== baseTaskTargetLang) {
+        return reply.code(400).send({ ok: false, error: 'base-task-lang-mismatch', message: `基于任务创建时目标语言必须与基任务一致（基任务为 ${baseTaskTargetLang}）` });
+      }
+      const targetLang: TargetLangCode = explicitTargetLang ?? baseTaskTargetLang ?? getDefaultTargetLang(storage.db);
       const sourceFileName = sanitizeName(body?.fileName ?? body?.sourceFileName ?? body?.filename ?? body?.source_file_name ?? '');
       // 默认任务名：原文件名（不含后缀）-YYMMDD.hhmmss；显式 name/taskName 优先（见下行）
       const defaultName = buildDefaultTaskName(sourceFileName);
       const name = sanitizeName(body?.name ?? body?.taskName ?? defaultName) || defaultName;
       const id = sanitizeName(body?.id ?? defaultName) || defaultName;
       try {
-        insertImportingTask(storage.db, { id, profile: typeof body?.profile === 'string' && body.profile ? body.profile : 'default', name, now: Date.now() });
+        insertImportingTask(storage.db, { id, profile: typeof body?.profile === 'string' && body.profile ? body.profile : 'default', name, now: Date.now(), targetLang });
       } catch (e) {
         if (errMsg(e).includes('UNIQUE') || errMsg(e).includes('constraint')) {
           return reply.code(409).send({ ok: false, error: 'task already exists', id });
@@ -57,7 +71,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
       broadcastImportProgress(id, 'started', 0, total);
       // 快速返回任务 id：重活在响应发出后再启动（setImmediate），前端凭 id + WS 进度感知导入状态
       setImmediate(() => { void runTaskImport(id, name, body ?? {}); });
-      log.info({ taskId: id, name, entries: total, baseTaskId: body?.baseTaskId ?? body?.base_task_id ?? null, skipTermAnalysis: body?.skipTermAnalysis === true }, 'task import accepted');
+      log.info({ taskId: id, name, targetLang, entries: total, baseTaskId: baseTaskId ?? null, skipTermAnalysis: body?.skipTermAnalysis === true }, 'task import accepted');
       return { id, name, importing: true };
     });
 
@@ -91,12 +105,23 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
         const v = fields.get(key);
         return typeof v === 'string' && v ? v : undefined;
       };
+      const rawTargetLang = fieldVal('targetLang');
+      const explicitTargetLang = rawTargetLang ? normalizeTargetLang(rawTargetLang) : null;
+      if (rawTargetLang && !explicitTargetLang) {
+        return reply.code(400).send({ ok: false, error: 'unsupported-target-lang', message: unsupportedTargetLangMessage(rawTargetLang) });
+      }
+      const baseTaskIdField = fieldVal('baseTaskId') ?? fieldVal('base_task_id');
+      const baseTaskTargetLang = baseTaskIdField ? normalizeTargetLang(getTaskTargetLang(storage.db, baseTaskIdField)) : null;
+      if (explicitTargetLang && baseTaskTargetLang && explicitTargetLang !== baseTaskTargetLang) {
+        return reply.code(400).send({ ok: false, error: 'base-task-lang-mismatch', message: `基于任务创建时目标语言必须与基任务一致（基任务为 ${baseTaskTargetLang}）` });
+      }
+      const targetLang: TargetLangCode = explicitTargetLang ?? baseTaskTargetLang ?? getDefaultTargetLang(storage.db);
       const zipBase = sanitizeName(String(zipFilename ?? '').replace(/\.zip$/i, ''));
       const defaultName = buildDefaultTaskName(zipBase);
       const name = sanitizeName(fieldVal('name') ?? fieldVal('taskName') ?? defaultName) || defaultName;
       const id = sanitizeName(fieldVal('id') ?? defaultName) || defaultName;
       try {
-        insertImportingTask(storage.db, { id, profile: fieldVal('profile') ?? 'default', name, now: Date.now() });
+        insertImportingTask(storage.db, { id, profile: fieldVal('profile') ?? 'default', name, now: Date.now(), targetLang });
       } catch (e) {
         if (errMsg(e).includes('UNIQUE') || errMsg(e).includes('constraint')) {
           return reply.code(409).send({ ok: false, error: 'task already exists', id });
@@ -138,10 +163,9 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
       const entries = result.files.flatMap((f) => f.entries);
       broadcastImportProgress(id, 'started', 0, entries.length);
       const skipTermAnalysis = fieldVal('skipTermAnalysis') === 'true';
-      const baseTaskIdField = fieldVal('baseTaskId') ?? fieldVal('base_task_id');
       const forceReanalyzeTermsField = fieldVal('forceReanalyzeTerms') === 'true';
       setImmediate(() => { void runTaskImport(id, name, { entries, format: 'zip', skipTermAnalysis, ...(baseTaskIdField ? { baseTaskId: baseTaskIdField } : {}), ...(forceReanalyzeTermsField ? { forceReanalyzeTerms: true } : {}) }); });
-      log.info({ taskId: id, name, entries: entries.length, files: manifestFiles.length }, 'zip task import accepted');
+      log.info({ taskId: id, name, targetLang, entries: entries.length, files: manifestFiles.length }, 'zip task import accepted');
       return { id, name, importing: true, report: { files: result.report, totalEntries: result.totalEntries } };
     });
 
@@ -179,9 +203,13 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
       }
     });
 
-    app.post('/tasks/:id/run', { schema: { body: { type: 'object', properties: { targetLang: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.post('/tasks/:id/run', { schema: { body: { type: 'object', properties: { targetLang: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const body = req.body as { targetLang?: unknown } | null;
-      const targetLang = typeof body?.targetLang === 'string' && body.targetLang ? body.targetLang : 'zh-CN';
-      return runTranslationService.runTask(String(req.params?.id ?? ''), targetLang);
+      const raw = typeof body?.targetLang === 'string' ? body.targetLang.trim() : '';
+      const requestedTargetLang = raw ? normalizeTargetLang(raw) : undefined;
+      if (raw && !requestedTargetLang) {
+        return reply.code(400).send({ ok: false, error: 'unsupported-target-lang', message: unsupportedTargetLangMessage(raw) });
+      }
+      return runTranslationService.runTask(String(req.params?.id ?? ''), requestedTargetLang ?? undefined);
     });
 };

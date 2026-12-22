@@ -10,6 +10,7 @@ export interface TaskRow {
   status: string;
   created_at: number;
   updated_at: number;
+  target_lang?: string | null;
   name?: string | null;
   display_name?: string | null;
   delete_after?: number | null;
@@ -17,7 +18,7 @@ export interface TaskRow {
   run_finished_at?: number | null;
 }
 
-export const TASK_COLUMNS = 'id, profile, status, created_at, updated_at, name, display_name, delete_after, run_started_at, run_finished_at';
+export const TASK_COLUMNS = 'id, profile, status, created_at, updated_at, target_lang, name, display_name, delete_after, run_started_at, run_finished_at';
 
 export function getTask(db: DatabaseSync, id: string): TaskRow | undefined {
   return cachedGet<TaskRow>(db, `SELECT ${TASK_COLUMNS} FROM tasks WHERE id=?`, id);
@@ -30,6 +31,11 @@ export function listTasks(db: DatabaseSync): TaskRow[] {
 export function getTaskStatus(db: DatabaseSync, id: string): string | undefined {
   const r = cachedGet<{ status?: unknown }>(db, 'SELECT status FROM tasks WHERE id=?', id);
   return r?.status != null ? String(r.status) : undefined;
+}
+
+export function getTaskTargetLang(db: DatabaseSync, id: string): string | undefined {
+  const r = cachedGet<{ target_lang?: unknown }>(db, 'SELECT target_lang FROM tasks WHERE id=?', id);
+  return r?.target_lang != null && String(r.target_lang) ? String(r.target_lang) : undefined;
 }
 
 export function getTaskNameRow(db: DatabaseSync, id: string): { name?: unknown; display_name?: unknown } | undefined {
@@ -53,9 +59,13 @@ export function taskExists(db: DatabaseSync, id: string): boolean {
   return cachedPrepare(db, 'SELECT 1 FROM tasks WHERE id=?').get(id) !== undefined;
 }
 
-export function insertImportingTask(db: DatabaseSync, t: { id: string; profile: string; name: string; now: number }): void {
-  cachedPrepare(db, 'INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name) VALUES (?,?,?,?,?,?,?)')
-    .run(t.id, t.profile, 'importing', t.now, t.now, t.name, t.name);
+export function insertImportingTask(db: DatabaseSync, t: { id: string; profile: string; name: string; now: number; targetLang?: string }): void {
+  cachedPrepare(db, 'INSERT INTO tasks (id, profile, status, created_at, updated_at, name, display_name, target_lang) VALUES (?,?,?,?,?,?,?,?)')
+    .run(t.id, t.profile, 'importing', t.now, t.now, t.name, t.name, t.targetLang ?? 'zh-CN');
+}
+
+export function setTaskTargetLang(db: DatabaseSync, id: string, targetLang: string): void {
+  cachedPrepare(db, 'UPDATE tasks SET target_lang=? WHERE id=?').run(targetLang, id);
 }
 
 export function setTaskStatus(db: DatabaseSync, id: string, status: string, now: number): void {

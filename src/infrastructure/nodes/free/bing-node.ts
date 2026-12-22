@@ -15,9 +15,12 @@ interface BingConfig { IG: string; IID: string; key: string; token: string; ts: 
 let cachedConfig: BingConfig | null = null;
 let configPromise: Promise<BingConfig> | null = null;
 
-function mapLang(code: string): string {
+export function mapLang(code: string): string {
   const lower = (code || '').toLowerCase();
-  const map: Record<string, string> = { zh: 'zh-Hans', 'zh-cn': 'zh-Hans', 'zh-tw': 'zh-Hant', auto: 'auto-detect', 'auto-detect': 'auto-detect' };
+  const map: Record<string, string> = {
+    zh: 'zh-Hans', 'zh-cn': 'zh-Hans', 'zh-hans': 'zh-Hans', 'zh-sg': 'zh-Hans', 'zh-tw': 'zh-Hant',
+    'zh-hant': 'zh-Hant', 'zh-hk': 'zh-Hant', 'zh-mo': 'zh-Hant', auto: 'auto-detect', 'auto-detect': 'auto-detect',
+  };
   return map[lower] || code || 'auto-detect';
 }
 

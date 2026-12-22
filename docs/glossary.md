@@ -1,6 +1,6 @@
 # 英文术语表（与代码标识对照）
 
-> 现状基线：2026-12-22（HEAD e621eca）
+> 现状基线：2026-12-22（HEAD e621eca + A1 目标翻译语言 / A2 Web 登录页工作树改动）
 
 > **本表为全局唯一权威版本，全仓只维护这一份。** 各文档正文以中文名称为主、代码标识首次出现时括注，不再自维护术语对照表；需要对照时链接本表。新增代码标识 / 状态值 / 字段名时，先在本表登记一行，再在文档中使用。
 
@@ -26,6 +26,12 @@
 | `includeManual` | 强制处理人工条目 | `retranslate-affected`、术语删除异步标记、按术语设为需重译与 `POST /ledger/batch-retranslate` 的显式选项；默认跳过的台账人工条目指 `origin='manual'` 或 `state_reason='manual_keep'`；需覆盖 `target_source='manual'` 的术语译文仍由 `overwriteManual` 控制 |
 | `skippedManual` | 人工跳过计数 | 默认跳过的人工台账条目/人工术语数量；响应与异步任务进度中返回，显式 `includeManual=true` / `overwriteManual=true` 后不再跳过 |
 | `targetSource` | 术语译文来源筛选 | `GET /glossary` 查询参数 `targetSource=manual` 或 `auto`（别名 `target_source`）：只返回译文非空的人工/自动来源术语，省略或 `all` 不过滤 |
+| `target_lang` / `targetLang` | 目标翻译语言 | 任务级持久化字段（`tasks.target_lang`）与请求/响应字段：任务翻译、产物登记、审校候选与任务级术语翻译使用该语言；创建/导入时按 显式值→基任务语言→全局导入默认（`app_settings.defaultTargetLang`，初始 `zh-CN`）解析并落库，基于任务继承并须与显式值一致；任务创建后独立于全局默认，已有译文后不可改语言 |
+| `defaultTargetLang` | 全局导入默认目标语言 | `app_settings.defaultTargetLang`，经 `GET/POST /settings/target-lang` 读写（白名单校验、初始/损坏回落 `zh-CN`）；只作为之后新建/导入任务未显式指定语言且无基任务时的缺省值，不影响已有任务，也不作为旧任务运行时的回退语言 |
+| `TARGET_LANGS` | 目标语言白名单 | `src/domain/translation/languages.ts` 定义的 19 种目标语言（`{code,label}`），前后端共用；`normalizeTargetLang` 统一校验、裁剪空白、大小写不敏感并归一常见别名，未知值返回 null |
+| `target-lang-locked` | 目标语言锁定 | `POST /tasks/:id/run` 显式语言与任务已保存语言不同且台账已有非空译文时的错误码；提示新建任务并选择目标语言 |
+| `base-task-lang-mismatch` | 基任务语言不一致 | 基于任务创建/导入时显式 `targetLang` 与基任务目标语言不同返回的 400 错误码 |
+| `targetLangForScope` | 术语作用域目标语言 | `glossary-routes.ts` 对任务作用域取任务 `target_lang`、对全局/全部作用域用 `zh-CN` 的统一解析；新增空 fixed 自动补译、单条/一键/批量补译与按术语翻译均经此传递目标语言 |
 | `pendingTranslation` | 待补译标记 | 新增/改为空 `fixed` 术语时服务端自动补译失败，行保留空译文并返回该标记，页面显示“待补译” |
 | `translate-pending` | 批量补译队列 | `POST /glossary/translate-pending` 异步补译范围内空 `fixed` 术语；`GET /glossary/translate-jobs/:jobId` 查询进度，同作用域运行中复用同一任务 |
 | `translate-all` | 一键翻译队列 | `POST /glossary/translate-all` 异步翻译当前作用域全部 `fixed` 术语；返回 `jobId`，复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消 |

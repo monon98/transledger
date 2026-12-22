@@ -14,8 +14,8 @@ import {
   validateEntryConcurrencyDraft,
   visibleNodeRows,
   type NodeViewRow,
-} from '../../../web/src/node-format.js';
-import { extractApiErrorDetail, formatApiError } from '../../../web/src/api-error.js';
+} from '../../../../web/src/format/node-format.js';
+import { extractApiErrorDetail, formatApiError } from '../../../../web/src/api-error.js';
 
 function rawNode(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {

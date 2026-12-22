@@ -15,7 +15,7 @@ import {
   validateEntryConcurrencyDraft,
   visibleNodeRows,
   type NodeViewRow,
-} from '../node-format';
+} from '../format/node-format';
 
 type RowField = 'enabled' | 'priority';
 type StatusTone = 'info' | 'working' | 'ok' | 'error';

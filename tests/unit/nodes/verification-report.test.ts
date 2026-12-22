@@ -1,6 +1,6 @@
 import { describe, it } from 'vitest';
 import { writeFileSync, mkdirSync } from 'node:fs';
-import { verifyNode } from '../../../src/application/node/verifier.js';
+import { verifyNode } from '../../../src/application/nodes/verifier.js';
 
 describe('verification report generation', () => {
   it('writes verification-mock.md', async () => {

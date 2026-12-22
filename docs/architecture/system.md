@@ -1,6 +1,6 @@
 # 系统架构、模块地图与功能追溯（唯一维护）
 
-本文是仓库唯一的现行架构文档，唯一维护架构全貌、模块地图、功能追溯与多任务隔离。基线 HEAD `e621eca`，统计日期 **2026-12-22**。旧 `architecture/02-architecture.md` 等历史设计说明已归档至 [设计历史归档](../audits/design-history-archive.md#design-02)，与代码冲突时以源码与本文为准。原模块地图、追溯矩阵与多任务隔离三份文档已并入本文并删除，不再单独维护。
+本文是仓库唯一的现行架构文档，唯一维护架构全貌、模块地图、功能追溯与多任务隔离。基线 HEAD `e621eca`，统计日期 **2026-12-22**（含 A1/A2/A3 工作树改动）。旧 `architecture/02-architecture.md` 等历史设计说明已归档至 [设计历史归档](../audits/design-history-archive.md#design-02)，与代码冲突时以源码与本文为准。原模块地图、追溯矩阵与多任务隔离三份文档已并入本文并删除，不再单独维护。
 
 ## 进程与入口
 
@@ -31,14 +31,15 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 - 进程内没有事件总线（无 EventBus）：HTTP 装配是 Fastify 实例 + 插件注册（`@fastify/websocket`、`@fastify/multipart`）+ 显式依赖注入；实时进度通过 `createTaskRuntime()` 的内存 `wsClients` 集合广播。
 - 翻译节点创建统一经 `src/infrastructure/nodes/factory.ts`（`createNodeById` / `createNodeRegistry` / `buildNodeAdapterMap`）；路由层不得直接 import 具体节点类（ESLint Rule C）。
 - 旧设计里的 `src/runtime/worker/`、`src/application/checkpoint/`、`src/application/pipeline/`、`src/application/analytics/`、`src/application/node/node-service.ts`、`src/application/audit/audit-service.ts`、`src/infrastructure/nodes/paid/` 均不存在。
+- **目录约定（2026-12-22 A3）**：保留现有按层目录，只做低风险归并。HTTP 路由注册根由 `src/presentation/http/routes.ts` 合入 `src/presentation/http/routes/index.ts`，各资源处理器仍在 `src/presentation/http/routes/*-routes.ts`；节点验证器由 `src/application/node/verifier.ts` 移到 `src/application/nodes/verifier.ts`（与 `tests/unit/nodes/` 对齐）；Web 前端把纯格式化/下载模块放入 `web/src/format/`（5 个文件），页面状态与视图片段放入 `web/src/view/`（5 个文件），页面装配仍在 `web/src/pages/`（10 个文件），入口与共享基础模块留在 `web/src/` 根目录（11 个 `.ts`）；测试镜像分别归并到 `tests/unit/web/{format,view}/` 与 `tests/unit/nodes/`。节点适配器仍按现有 `infrastructure/nodes/{free,local}/` 组织，未在本轮移动；`src/application/audit/duckdb-export.ts`、`src/application/quality/` 等其余路径不变。
 
 ## HTTP 路由与实时进度
 
-全部路由无 `/api` 前缀。**静态计数口径**（2026-12-22）：对 `app.get/post/put/delete/patch` 调用逐行计数，并把 `src/presentation/http/routes/tasks-routes.ts` 中 `for (const action of ['pause','cancel'])` 的 `/tasks/:id/${action}` 循环展开为 2 个，结果为 **90 个路由注册，60 个带 Fastify schema，30 个无 schema**；这是静态普查结果，不是运行时打印。
+全部路由无 `/api` 前缀。**静态计数口径**（2026-12-22，含 A1/A2/A3 工作树改动）：对 `app.get/post/put/delete/patch` 调用逐行计数，并把 `src/presentation/http/routes/tasks-routes.ts` 中 `for (const action of ['pause','cancel'])` 的 `/tasks/:id/${action}` 循环展开为 2 个，结果为 **92 个路由注册，60 个带 Fastify schema，32 个无 schema**；这是静态普查结果，不是运行时打印。
 
 | 文件（`src/presentation/http/`） | 路由注册 | 带 schema | 无 schema 说明 |
 |---|---:|---:|---|
-| `routes/auth.ts` | 2 | 1 | `/auth/ws-ticket` |
+| `routes/auth.ts` | 4 | 1 | `/auth/session`、`/auth/logout`、`/auth/ws-ticket` |
 | `routes/glossary-routes.ts` | 13 | 13 | — |
 | `routes/ledger-routes.ts` | 12 | 9 | `/ledger/validate-all` 的 current / jobId 查询与 cancel |
 | `routes/nodes-routes.ts` | 3 | 0 | `/nodes` 列表与启停/更新 |
@@ -46,11 +47,11 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 | `routes/proxy-routes.ts` | 16 | 12 | `/proxy`、设置、健康检查、挑选 |
 | `routes/task-import-routes.ts` | 4 | 3 | `POST /tasks/import-zip` |
 | `routes/tasks-routes.ts` | 13（12 字面量 + 1 循环展开为 2） | 12 | `POST /tasks/pause-all` |
-| `routes.ts` | 1 | 0 | `GET /ws` |
+| `routes/index.ts` | 1 | 0 | `GET /ws` |
 | `server-app.ts` | 2 | 0 | `/health`、`/readyz` |
 | `static-web.ts` | 4 | 1 | `/`（302→`/ui`）、`/ui`、`/app` 无 schema；`/web/*` 带 schema |
 
-- 30 个无 schema 端点中 24 个在 `routes/` 目录，6 个为 `/ws`、`/health`、`/readyz`、`/`、`/ui`、`/app`；均为无 query/params/body 校验需求或静态/探针/WS 端点。
+- 32 个无 schema 端点中 26 个在 `routes/` 目录，6 个为 `/ws`、`/health`、`/readyz`、`/`、`/ui`、`/app`；均为无 query/params/body 校验需求或静态/探针/WS 端点（其中 `/auth/session`、`/auth/logout` 无请求体校验需求）。
 - `/health` 恒返回 `{ok:true}`；`/readyz` 通过 `storage.ping()` 检查 SQLite，失败返回 503。`buildServer` 另注册 `onRequest`/`onResponse` 日志钩子、`onSend` 安全响应头、`setErrorHandler`，并在启动时执行 `runCleanup`、每 300000ms 再跑一次，以及 `startWsPush` 与资源压力/事件循环停滞监控。
 - **WebSocket `/ws`**：认证开启时先在 `POST /auth/ws-ticket`（需 Bearer 登录令牌）取一次性 ticket（TTL 60s），再用 `/ws?ticket=...` 握手，`src/presentation/http/routes/auth.ts` 的 `preHandler` 只接受 `?ticket=` 并一次性消费；关闭认证（`AUTH_ENABLED=false`）时直接签发。连接建立后服务端先发 `{type:'hello'}`。
 - **推送**：`src/presentation/http/ws-push.ts` 每 3000ms 广播 `{type:'progress', tasks, nodes, ts}`（任务与节点状态快照）；日志不随广播下发，走 `GET /logs`。另有任务导入进度、删除等事件即时广播。前端 `web/src/main.ts` 包含取 ticket、建立 WS 与断线重连的代码，但 HEAD `e621eca` 上 `connectWs` 只有定义与重试自引用、没有首次调用，因此浏览器端实际不会主动连接，任务页由 `tasksFallbackPoller`（每 4s，页面可见且有导入/运行中任务时）轮询兜底（静态核对，未做浏览器实测）。**没有 SSE `/events`，也没有断点续传或事件回放**。
@@ -78,7 +79,7 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 
 ## Web 前端
 
-- `web/src/` 是 TypeScript 源码：2026-12-22 实测共 **30 个 `.ts` 文件、9,160 行（非空 8,592 行）**；其中 `web/src/pages/` 12 个文件：`artifacts.ts`、`audit.ts`、`glossary.ts`、`ledger-shared.ts`、`logs.ts`、`nodes.ts`、`proxy.ts`、`retranslate-state.ts`、`retranslate.ts`、`review-state.ts`、`review.ts`、`tasks.ts`。入口为 `web/src/main.ts`，同层还有 `api.ts`、`api-error.ts`、`auth.ts`、`state.ts`、`ui.ts`、`utils.ts`、`async-lifecycle.ts`、`task-view.ts` 等。
+- `web/src/` 是 TypeScript 源码：2026-12-22 实测共 **31 个实现 `.ts` 文件 + 2 个 `.d.ts`**（`dom-augment.d.ts`、`globals.d.ts`）。根目录 11 个 `.ts`：`main.ts`、`api.ts`、`api-error.ts`、`auth.ts`、`boot.ts`、`login-view.ts`、`state.ts`、`ui.ts`、`utils.ts`、`async-lifecycle.ts`、`target-lang.ts`；`format/` 5 个：`audit-format.ts`、`download-format.ts`、`log-format.ts`、`node-format.ts`、`proxy-format.ts`；`view/` 5 个：`artifact-view.ts`、`glossary-state.ts`、`retranslate-state.ts`、`review-state.ts`、`task-view.ts`；`pages/` 10 个：`artifacts.ts`、`audit.ts`、`glossary.ts`、`ledger-shared.ts`、`logs.ts`、`nodes.ts`、`proxy.ts`、`retranslate.ts`、`review.ts`、`tasks.ts`。
 - `tsconfig.web.json` 开启 `strict: true`，`lib` 含 `DOM`、`DOM.Iterable`，`noEmit: true`；`web/src` 无 `@ts-nocheck`/`@ts-ignore`。
 - 构建：`web/vite.config.ts`（root=`web`、base=`/web/`、publicDir=`styles`、outDir=`../dist-web`），输出到仓库根 `dist-web/`（构建产物，勿手改）。
 - 服务：`src/presentation/http/static-web.ts` 从 `dist-web/` 提供 `/`（302 到 `/ui`）、`/ui`、`/app` 与 `/web/*` 静态资源（带 ETag/304 与路径越界防护）。
@@ -91,8 +92,8 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
   - **Rule C**：daemon/HTTP 文件禁止静态或动态 import `infrastructure/nodes/{free,paid,local}/**` 下的具体节点实现，必须经工厂/注册表。
   - 其他：`src/**/*.ts` 与 `web/src/**/*.ts` 的 `@typescript-eslint/no-explicit-any` 为 error；`linebreak-style: windows` 覆盖 src/tests/web/src/scripts 的 TS、`vitest.config.ts`、`web/vite.config.ts`，以及 `web/index.html`、`web/styles/styles.css`。
 - `pnpm lint` = `eslint .` + `tsc -p tsconfig.json --noEmit` + `tsc -p tsconfig.test.json --noEmit` + `tsc -p tsconfig.web.json --noEmit`。
-- 后端与前端单测/集成测试：Vitest 在 **2026-12-22 全量运行 103 个测试文件 / 1201 条用例通过（21.32s）**；用例分布于 `tests/unit/` 与 `tests/integration/`。
-- 浏览器回归：`pnpm exec playwright test --list` 为 **11 个 spec / 29 条用例**（`tests/e2e/`）；由 `playwright.config.ts` 与 `scripts/run-e2e-server.mjs` 驱动真实守护进程与页面链路。
+- 后端与前端单测/集成测试：Vitest 在 **2026-12-22 全量运行 109 个测试文件 / 1230 条用例通过（约 22s，含 A1 目标语言 / A2 登录页 / A3 目录归纳工作树改动）**；用例分布于 `tests/unit/` 与 `tests/integration/`。
+- 浏览器回归：`pnpm exec playwright test --list` 为 **13 个 spec / 34 条用例**（`tests/e2e/`）；由 `playwright.config.ts` 与 `scripts/run-e2e-server.mjs` 驱动真实守护进程与页面链路。
 
 ## 模块地图
 
@@ -103,7 +104,7 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 | 模块 | 代码路径 | 职责 | 设计文档 |
 |---|---|---|---|
 | HTTP 装配 | `src/presentation/http/server-app.ts` | `buildServer`：Fastify 插件、存储、探针、启动清理、WS 推送、错误处理 | [12-api.md](../design/12-api.md) |
-| 认证与 WS 握手 | `src/presentation/http/routes/auth.ts` | 登录、Bearer 令牌、WS 一次性 ticket、preHandler | [11-web-ui.md](../design/11-web-ui.md) |
+| 认证与 WS 握手 | `src/presentation/http/routes/auth.ts` | 登录、会话探测、退出、Bearer 令牌、WS 一次性 ticket、preHandler | [11-web-ui.md](../design/11-web-ui.md) |
 | 任务路由 | `src/presentation/http/routes/tasks-routes.ts` | 任务列表/进度/版本/导出、暂停/继续/取消（模板循环） | [12-api.md](../design/12-api.md) |
 | 任务导入路由 | `src/presentation/http/routes/task-import-routes.ts` | 文件/zip 导入、术语抽取触发、开始运行 | [35-task-import-completion-flow.md](../implementation/35-task-import-completion-flow.md) |
 | 术语路由 | `src/presentation/http/routes/glossary-routes.ts` | 术语表查询/增删、批量操作、翻译任务、冲突与受影响重译 | [31-glossary-rules.md](../design/31-glossary-rules.md) |
@@ -111,7 +112,7 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 | 节点路由 | `src/presentation/http/routes/nodes-routes.ts` | 节点列表、启停/更新 | [33-node-management.md](../design/33-node-management.md) |
 | 代理路由 | `src/presentation/http/routes/proxy-routes.ts` | 代理池设置、订阅导入/刷新、健康检查、挑选 | [32-proxy-pool.md](../design/32-proxy-pool.md) |
 | 运维路由 | `src/presentation/http/routes/ops-routes.ts` | 审计、产物、设置（并发/日志/产物/代码片段过滤开关）、日志 | [10-logging-audit.md](../design/10-logging-audit.md) |
-| WS 与广播 | `src/presentation/http/routes.ts`、`ws-push.ts` | `/ws` 升级、`hello`、每 3s `progress` 快照 | [11-web-ui.md](../design/11-web-ui.md) |
+| 路由注册与 WS | `src/presentation/http/routes/index.ts`、`ws-push.ts` | 路由总注册、`/ws` 升级、`hello`、每 3s `progress` 快照 | [11-web-ui.md](../design/11-web-ui.md) |
 | 静态 Web | `src/presentation/http/static-web.ts` | 从 `dist-web/` 提供 `/ui`、`/app`、`/web/*` | [11-web-ui.md](../design/11-web-ui.md) |
 | HTTP/CSV 辅助 | `src/presentation/http/http-helpers.ts`、`audit-csv.ts` | 路由共享辅助、审计 CSV 格式化 | — |
 | CLI | `src/presentation/cli/run.ts`、`merge.ts` | 命令行运行与合并导出 | [19-deployment.md](../implementation/19-deployment.md) |
@@ -128,7 +129,7 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 | 调度器 | `src/application/scheduler/scheduler.ts`、`load-tracker.ts`、`types.ts` | 节点优先级/冷却/权重/in-flight；内存 EWMA 节点负载观测 | [33-node-management.md](../design/33-node-management.md) |
 | 术语 | `src/application/term/term-service.ts`、`term-normalizer.ts`、`term-consensus.ts`、`candidate-extractor.ts` | 术语抽取、归一、共识与服务 | [31-glossary-rules.md](../design/31-glossary-rules.md) |
 | 质量门禁 | `src/application/quality/qa-gate.ts`、`validate-all.ts` | 结构与语义检查、全量校验 | [30-filtering-and-gates.md](../design/30-filtering-and-gates.md) |
-| 节点验证 | `src/application/node/verifier.ts` | 节点可用性/翻译验证 | [33-node-management.md](../design/33-node-management.md) |
+| 节点验证 | `src/application/nodes/verifier.ts` | 节点可用性/翻译验证 | [33-node-management.md](../design/33-node-management.md) |
 | 代理池 | `src/application/proxy/proxy-pool.ts` | 全局代理池：订阅解析、健康/延迟、挑选与释放 | [32-proxy-pool.md](../design/32-proxy-pool.md) |
 | 增量匹配/导出 | `src/application/incremental/matcher.ts`、`export.ts` | 增量继承匹配与已翻译条目筛选导出 | [07-incremental-tasks.md](../product/07-incremental-tasks.md) |
 | 队列/场景/格式 | `src/application/queue/queue-service.ts`、`scenario/import-translated.ts`、`format/{txt,zip,export-json}.ts` | 队列服务、已翻译文本导入、TXT/ZIP/JSON 格式化 | [28-txt-format-layer.md](../design/28-txt-format-layer.md)、[29-zip-import-export.md](../design/29-zip-import-export.md) |
@@ -158,11 +159,11 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 | 清理与崩溃恢复 | `src/runtime/daemon/cleanup-jobs.ts` | `runCleanup`：过期删除、孤儿清理、running→pending、产物/审计/日志保留 | [06-storage-scale.md](06-storage-scale.md) |
 | Watchdog | `src/runtime/watchdog/watchdog.ts` | 守护并重启 daemon | [19-deployment.md](../implementation/19-deployment.md) |
 | 配置 | `src/config/env.ts`、`profile-loader.ts`、`config/default.json` | 环境变量校验与 profile 装配 | [19-deployment.md](../implementation/19-deployment.md) |
-| 前端源码 | `web/src/`（30 个 `.ts`：`main.ts`、`api.ts`、`state.ts`、`ui.ts`、`pages/*` 等）、`web/index.html`、`web/vite.config.ts`、`web/styles/` | TS 页面（tasks/nodes/proxy/glossary/review/retranslate/artifacts/audit/logs） | [11-web-ui.md](../design/11-web-ui.md) |
+| 前端源码 | `web/src/`（31 个实现 `.ts`：根目录入口/共享模块 + `format/*` + `view/*` + `pages/*`）、`web/index.html`、`web/vite.config.ts`、`web/styles/` | TS 页面（tasks/nodes/proxy/glossary/review/retranslate/artifacts/audit/logs），格式化/下载与页面状态片段独立分层 | [11-web-ui.md](../design/11-web-ui.md) |
 | 前端产物 | `dist-web/`（构建输出） | daemon 静态服务根 | [11-web-ui.md](../design/11-web-ui.md) |
 | 后端测试 | `tests/unit/`、`tests/integration/`（含 `http/`、`storage/`、`task/`、`translation/` 等） | 单元与集成测试 | [13-test-cases.md](../implementation/13-test-cases.md) |
 | 前端测试 | `tests/unit/web/` | 前端运行时行为、错误归一化与页面视图单测 | [13-test-cases.md](../implementation/13-test-cases.md) |
-| 浏览器回归 | `tests/e2e/`（11 spec）、`playwright.config.ts`、`scripts/run-e2e-server.mjs` | Playwright 真实守护进程与页面链路回归 | [13-test-cases.md](../implementation/13-test-cases.md) |
+| 浏览器回归 | `tests/e2e/`（13 spec）、`playwright.config.ts`、`scripts/run-e2e-server.mjs` | Playwright 真实守护进程与页面链路回归 | [13-test-cases.md](../implementation/13-test-cases.md) |
 
 ## 功能追溯矩阵
 
@@ -171,7 +172,7 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 | F1 | 多翻译节点翻译引擎：排序、优先级、失败换节点、全部失败才冷却 | [33-node-management.md](../design/33-node-management.md) | `src/application/translation/run-translation.ts`、`src/application/scheduler/`、`src/infrastructure/nodes/factory.ts` |
 | F2 | 全局条数批派发：先选代理再按优先级选节点，条数全局公用默认 5 | [33-node-management.md](../design/33-node-management.md) | `src/application/scheduler/`、`src/presentation/http/routes/ops-routes.ts`（`/settings/entry-concurrency`） |
 | F3 | 代理池：配置保存只写快照、开跑时应用；订阅参数与自动刷新开关 | [32-proxy-pool.md](../design/32-proxy-pool.md) | `src/application/proxy/proxy-pool.ts`、`src/infrastructure/proxy/proxy-fetch.ts`、`src/presentation/http/routes/proxy-routes.ts` |
-| F4 | 翻译节点管理：UI 可管理、节点测试、排序 | [33-node-management.md](../design/33-node-management.md) | `src/presentation/http/routes/nodes-routes.ts`、`src/application/node/verifier.ts`、`web/src/pages/nodes.ts` |
+| F4 | 翻译节点管理：UI 可管理、节点测试、排序 | [33-node-management.md](../design/33-node-management.md) | `src/presentation/http/routes/nodes-routes.ts`、`src/application/nodes/verifier.ts`、`web/src/pages/nodes.ts` |
 | F5 | 任务生命周期：创建、暂停/继续/取消、进度、版本、回滚选择、删除 | [12-api.md](../design/12-api.md) | `src/presentation/http/routes/tasks-routes.ts`、`src/application/task/`、`web/src/pages/tasks.ts` |
 | F6 | 大文件导入异步化：分片进度、导入中禁开跑 | [35-task-import-completion-flow.md](../implementation/35-task-import-completion-flow.md) | `src/application/task/task-import-service.ts`、`src/presentation/http/routes/task-import-routes.ts` |
 | F7 | 术语管理：术语表、归一/聚类、术语门禁、纯数字/编号自动标记 | [31-glossary-rules.md](../design/31-glossary-rules.md)、[05-special-text.md](../design/05-special-text.md) | `src/domain/term/`、`src/domain/text/special.ts`、`src/application/term/`、`src/presentation/http/routes/glossary-routes.ts` |
@@ -187,8 +188,8 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 | F17 | 部署与守护进程（PM2/Docker、watchdog） | [19-deployment.md](../implementation/19-deployment.md) | `src/runtime/daemon/server.ts`、`src/runtime/watchdog/watchdog.ts`、`ecosystem.config.cjs`、`Dockerfile` |
 | F18 | 高规模存储策略与离线分析（可选） | [06-storage-scale.md](06-storage-scale.md)、[21-duckdb.md](21-duckdb.md) | `src/infrastructure/storage/`、`src/application/audit/duckdb-export.ts`（仅离线函数，无 HTTP/CLI 接线） |
 | F19 | 下载/导出合并（译文合并导出） | [12-api.md](../design/12-api.md) | `src/presentation/cli/merge.ts`、`src/presentation/http/routes/tasks-routes.ts`（`/tasks/:id/export`）、`src/application/format/` |
-| F20 | 实时进度推送（服务端 WebSocket，非 SSE；HEAD 客户端缺首次 `connectWs()` 调用，任务页以 4s 轮询兜底） | [11-web-ui.md](../design/11-web-ui.md) | `src/presentation/http/routes.ts`（`/ws`）、`src/presentation/http/ws-push.ts`（每 3s `progress`）、`web/src/main.ts`（`connectWs`、`tasksFallbackPoller`） |
-| F21 | 简单认证：默认开启（仅 `AUTH_ENABLED=false` 关闭），默认 admin/admin 仅告警 | [11-web-ui.md](../design/11-web-ui.md) | `src/presentation/http/routes/auth.ts`、`src/config/env.ts`、`web/src/auth.ts` |
+| F20 | 实时进度推送（服务端 WebSocket，非 SSE；HEAD 客户端缺首次 `connectWs()` 调用，任务页以 4s 轮询兜底） | [11-web-ui.md](../design/11-web-ui.md) | `src/presentation/http/routes/index.ts`（`/ws`）、`src/presentation/http/ws-push.ts`（每 3s `progress`）、`web/src/main.ts`（`connectWs`、`tasksFallbackPoller`） |
+| F21 | 简单认证：默认开启（仅 `AUTH_ENABLED=false` 关闭），默认 admin/admin 仅告警；Web 登录页、会话探测、401 回登录页、退出登录，无硬编码凭据 | [11-web-ui.md](../design/11-web-ui.md) | `src/presentation/http/routes/auth.ts`、`src/config/env.ts`、`web/src/auth.ts`、`web/src/login-view.ts`、`web/src/boot.ts` |
 
 ## 多任务隔离与共享资源
 
@@ -198,11 +199,11 @@ runtime/（daemon 引导与组合装配、watchdog）   config/（env、profile-
 - **并发模型**：没有 per-task 独立 worker 进程或线程（`src` 无 `worker_threads`，`child_process` 仅 watchdog 使用）。`run-translation.ts` 在单进程内用 Promise 异步 worker 循环执行批次；每次运行先过自身 AIMD 爬坡 `rampAcquire`，再向共享的 `globalBudget.acquire(taskId, isStopped)` 申请全局名额（FIFO 等待，高压/资源压力期不放行新名额，任务停止可放弃排队），上限取 `min(条目并发设置, 代理启用时的可用端点数)`，随后认领 `queue` 批次并在 `finally` 中 `release()`。`NodeLoadTracker` 只做观测与调度参考；无 per-task 配额，节点 `max_concurrent` 在单次运行的 `Scheduler` 内限制在飞数。
 - **状态持久化与崩溃恢复**：状态以 SQLite 为唯一权威存储（WAL 模式）。`src/runtime/daemon/cleanup-jobs.ts` 的 `runCleanup` 在 `buildServer` 启动时执行并每 5 分钟重复：把仍为 `running` 的任务重置为 `pending`，并把该任务 `queue` 中 `claimed` 的行重置为 `pending`（`resetClaimedQueue`），同时清理过期待删任务、孤儿备份/术语、无主任务文件与过期产物/审计/日志；恢复续跑依赖 `ledger`/`queue` 中已持久化的条目状态，`checkpoint` 表与 WAL 只是其中一部分。另有导入任务在路由注册时被标记失败。
 - **日志**：单一 `logger.ts` 输出流（stdout + 轮转文件 `data/daemon.log`），任务相关日志通过 `taskId` 字段区分，不存在 per-task 日志文件。
-- **实时进度**：服务端 WebSocket `/ws`（`src/presentation/http/routes.ts`）与 `ws-push.ts` 每 3s 广播 `{type:'progress', tasks, nodes, ts}` 已存在；认证开启时握手先 `POST /auth/ws-ticket` 取 ticket 再 `/ws?ticket=`。但 `web/src/main.ts` 的 `connectWs` 在 HEAD 上没有首次调用，当前任务页实际由 `tasksFallbackPoller`（每 4s，页面可见且有导入/运行中任务时）轮询兜底（静态核对，未做浏览器实测）。服务端无事件回放、无断点续传，也没有 SSE `/events`。单任务失败/卡住只影响该任务自身运行状态，不终止其他任务或守护进程。
+- **实时进度**：服务端 WebSocket `/ws`（`src/presentation/http/routes/index.ts`）与 `ws-push.ts` 每 3s 广播 `{type:'progress', tasks, nodes, ts}` 已存在；认证开启时握手先 `POST /auth/ws-ticket` 取 ticket 再 `/ws?ticket=`。但 `web/src/main.ts` 的 `connectWs` 在 HEAD 上没有首次调用，当前任务页实际由 `tasksFallbackPoller`（每 4s，页面可见且有导入/运行中任务时）轮询兜底（静态核对，未做浏览器实测）。服务端无事件回放、无断点续传，也没有 SSE `/events`。单任务失败/卡住只影响该任务自身运行状态，不终止其他任务或守护进程。
 
 ## 注记
 
-- **旧路径换算**：设计稿成文时的 `src/runtime/daemon/*-routes.ts` → `src/presentation/http/routes/*-routes.ts`；`src/runtime/daemon/{static-web,ws-push,http-helpers,routes}.ts` → `src/presentation/http/`；`src/infrastructure/{config/env,profile/profile-loader}.ts` → `src/config/`；`web/app.js`、`web/js/*` → `web/src/*.ts`（产物 `dist-web/`）；旧 `application/node/node-service.ts` → `src/application/node/verifier.ts` + `routes/nodes-routes.ts`；旧 `application/audit/audit-service.ts` → `repositories/audit.ts` + `routes/ops-routes.ts`。
+- **旧路径换算**：设计稿成文时的 `src/runtime/daemon/*-routes.ts` → `src/presentation/http/routes/*-routes.ts`；`src/runtime/daemon/{static-web,ws-push,http-helpers,routes}.ts` → `src/presentation/http/`（其中路由注册根在 A3 后为 `src/presentation/http/routes/index.ts`）；`src/infrastructure/{config/env,profile/profile-loader}.ts` → `src/config/`；`web/app.js`、`web/js/*` → `web/src/*.ts`（产物 `dist-web/`）；旧 `application/node/node-service.ts` → 现行 `src/application/nodes/verifier.ts` + `routes/nodes-routes.ts`；旧 `application/audit/audit-service.ts` → `repositories/audit.ts` + `routes/ops-routes.ts`。A3 前的 `src/application/node/verifier.ts`、`src/presentation/http/routes.ts`、`web/src/{audit-format,proxy-format,log-format,node-format,download-format,artifact-view,glossary-state,task-view,retranslate-state,review-state}.ts`、`web/src/pages/{retranslate-state,review-state}.ts`、`tests/unit/node/*`、`tests/unit/web/{audit-format,log-format,node-format,proxy-format,artifact-view,glossary-state,retranslate-state,review-state,task-view}.test.ts` 均以本文映射后的现行路径为准。
 - **未落代码/未接线项**：`paid-api` 无适配器实现；QA 门禁已实现但自动修复未实现（未过门禁走重译/人工选择流程）；跨任务术语提升未实现；`duckdb-export.ts` 仅离线函数、无 HTTP/CLI 接线；`task-context.ts` 的 per-task 工作目录未接入主流程；无 per-task worker 进程或线程。
 - **历史设计文档**：`design/23`、`24`、`25`、`27`、`28-term-placeholder-probe`、`36` 已归档至 [design-history-archive.md](../audits/design-history-archive.md)（锚点 `design-23` 等）；旧架构审计报告归档至 [architecture-audit-archive.md](../audits/architecture-audit-archive.md)（锚点 `round-4`、`round-5`）。这些历史文本中的旧路径与旧数字不回写修正，一律以本文与源码为准。
-- **测试口径**：Vitest 全量为 2026-12-22 团队运行记录（103 文件 / 1201 用例通过，21.32s）；`playwright test --list` 为本机复核实测（11 spec / 29 用例）。本次整理只改文档，未改代码、未提交 git。
+- **测试口径**：Vitest 全量为 2026-12-22 本机复跑实测（109 文件 / 1230 用例通过，约 22s，含 A1 目标语言 / A2 登录页 / A3 目录归纳工作树改动）；`playwright test --list` 为本机复核实测（13 spec / 34 用例）。

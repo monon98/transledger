@@ -8,7 +8,7 @@ import {
   glossaryScopePayload,
   isGlossaryJobTerminal,
   parseGlossaryListResponse,
-} from '../../../web/src/glossary-state';
+} from '../../../../web/src/view/glossary-state';
 
 describe('glossary scope helpers', () => {
   it('把全局别名归一为空范围，同时保留任务 ID', () => {

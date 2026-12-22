@@ -1,17 +1,19 @@
 # 12 · API 契约（唯一入口）
 
-> 现状基线：2026-12-22（HEAD e621eca）
+> 现状基线：2026-12-22（HEAD e621eca + A1 目标翻译语言 / A2 Web 登录页 / A3 目录归纳工作树改动）
 >
-> 本文件是当前 HTTP/WebSocket API 契约的唯一入口。**所有路由都无 `/api` 前缀**；端点全表按源码 2026-12-22 核对（`src/presentation/http/routes/*.ts`、`routes.ts`、`server-app.ts`、`static-web.ts`）。静态普查运行时共 **90** 条注册（88 条源码字面量 + `pause`/`cancel` 模板循环展开 2 条），其中 **60** 条带 Fastify schema、**30** 条无 schema（脚本按源码静态统计，未做运行时实测）。旧文档的 66/50/68 等数字已过时。
+> 本文件是当前 HTTP/WebSocket API 契约的唯一入口。**所有路由都无 `/api` 前缀**；端点全表按源码 2026-12-22 核对（`src/presentation/http/routes/index.ts`、`routes/*-routes.ts`、`server-app.ts`、`static-web.ts`）。静态普查运行时共 **92** 条注册（90 条源码字面量 + `pause`/`cancel` 模板循环展开 2 条），其中 **60** 条带 Fastify schema、**32** 条无 schema（脚本按源码静态统计，未做运行时实测）。旧文档的 66/50/68 等数字已过时。
 
 ## 通用约定与认证
 
 - **认证默认开启**：`src/config/env.ts` 的 `AUTH_ENABLED` 为 `optional().transform(v => v !== 'false')`；未设置、空串或任何非 `'false'` 值均开启，仅精确的字符串 `AUTH_ENABLED=false` 关闭。
-- 开启时，除白名单外所有 REST 端点要求 `Authorization: Bearer <token>`（`src/presentation/http/routes/auth.ts` preHandler）。白名单仅为：`GET /`（302→`/ui`）、`GET /health`、`GET /readyz`、`GET /ui`、`GET /app`、`GET /web/*`、`POST /auth/login`。`/ws` 特殊处理：只接受一次性 `?ticket=`，不再接受 `?token=` 或 WS 上的 Bearer；`POST /auth/ws-ticket` 本身需要 Bearer。未授权返回 401 `{error:'unauthorized'}`。
+- 开启时，除白名单外所有 REST 端点要求 `Authorization: Bearer <token>`（`src/presentation/http/routes/auth.ts` preHandler）。白名单仅为：`GET /`（302→`/ui`）、`GET /health`、`GET /readyz`、`GET /ui`、`GET /app`、`GET /web/*`、`POST /auth/login`、`GET /auth/session`。`/ws` 特殊处理：只接受一次性 `?ticket=`，不再接受 `?token=` 或 WS 上的 Bearer；`POST /auth/ws-ticket` 本身需要 Bearer。未授权返回 401 `{error:'unauthorized'}`。
 - 登录：`POST /auth/login {username, password}` → `{token, expiresAt}`；默认账号/密码 `admin`/`admin`（`ADMIN_USER`/`ADMIN_PASS` 可覆盖，启动时默认值告警）。token 是 32 字节随机 hex，仅存进程内存，TTL 24 小时，进程重启失效。按 IP 15 分钟窗口内累计 10 次失败锁定 15 分钟并返回 429 `{error:'too many attempts'}`。单管理员，无多用户/角色模型。
+- 会话探测：`GET /auth/session` 无需令牌，返回 `{authEnabled, authenticated}`。`authEnabled=false` 时 `authenticated=true`；认证开启时无有效 Bearer 则 `authenticated=false`。
+- 退出登录：`POST /auth/logout` 无需令牌、始终幂等返回 `{ok:true}`；若携带有效 `Authorization: Bearer <token>` 则从进程内存中删除该令牌。
 - WebSocket 票据：`POST /auth/ws-ticket` → `{ticket, expiresIn: 60}`；ticket 为 32 字节随机 hex、60 秒 TTL、一次性消费。`GET /ws?ticket=<ticket>` 握手成功即连接并收到 `{type:'hello'}`。
 - 业务错误形态并不统一：有的返回非 2xx（400/401/404/409/410/429/500/503）带 `{error, message?}`，有的仍以 HTTP 200 `{ok:false,error,message?}` 返回。客户端必须检查 `ok`/`error`，不能只看 HTTP 状态码。
-- 前端请求层错误契约见本文末尾「前端错误契约」。
+- 前端请求层错误契约（含 401 会话失效处理）见本文末尾「前端错误契约」。
 
 ## 端点总览（按域，2026-12-22 源码核对）
 
@@ -25,6 +27,8 @@
 | GET | `/health` | → `{ok:true}`（`server-app.ts`） |
 | GET | `/readyz` | `storage.ping()` 成功 `{ok:true,db:'reachable'}`，失败 503 `{ok:false,db:'unreachable'}` |
 | POST | `/auth/login` | `{username,password}` → `{token,expiresAt}`；错误 401、过多尝试 429 |
+| GET | `/auth/session` | 公开；→ `{authEnabled, authenticated}`，Web 启动时探测会话 |
+| POST | `/auth/logout` | 公开、幂等 → `{ok:true}`；携带有效 Bearer 时删除该令牌 |
 | POST | `/auth/ws-ticket` | 认证开启时需 Bearer；→ `{ticket,expiresIn:60}` |
 | GET | `/ws` | WebSocket；认证开启时必须 `?ticket=`；见下文 |
 
@@ -33,12 +37,12 @@
 | 方法 | 路径 | 要点 |
 |---|---|---|
 | GET | `/tasks` | 任务列表；`?excludePendingDelete=true\|1`、`?status=<状态>`；每行附聚合进度/状态计数/运行耗时/在途负载 |
-| POST | `/tasks` | 创建任务（entries）；异步开始导入，返回 `{id,name,importing:true}`；重复 id 409 |
-| POST | `/tasks/import-zip` | multipart 导入 zip（一层目录）；返回 `{id,name,importing:true,report:{files,totalEntries}}`；限额见 29 |
+| POST | `/tasks` | 创建任务（entries），可传 `targetLang`；缺省时按 基任务语言→全局导入默认（`GET /settings/target-lang`，初始 `zh-CN`）解析，基于任务时继承并须与显式值一致；异步开始导入，返回 `{id,name,importing:true}`；不支持的语言/与基任务不一致 400，重复 id 409 |
+| POST | `/tasks/import-zip` | multipart 导入 zip（一层目录），可传 `targetLang`（规则同创建，缺省同样按 基任务→全局导入默认）；返回 `{id,name,importing:true,report:{files,totalEntries}}`；限额见 29 |
 | POST | `/tasks/pause-all` | 对运行中任务登记暂停请求 → `{ok:true,affected}` |
 | GET | `/tasks/:id/export` | 译文导出；`?format=zip\|txt\|json`（无参数走默认 JSON/模板分支）；见下文 |
 | GET | `/tasks/:id/progress` | 任务进度（任务页/导入完成轮询数据源） |
-| POST | `/tasks/:id/run` | 启动/恢复翻译（body 可选 `{targetLang}`，默认 `zh-CN`）；受理即应用待应用代理设置快照 |
+| POST | `/tasks/:id/run` | 启动/恢复翻译（body 可选 `{targetLang}`，默认沿用任务保存值，旧任务无保存值或未知值回落 `zh-CN` 且不受全局导入默认影响；已有译文后不可改语言）；受理即应用待应用代理设置快照 |
 | POST | `/tasks/:id/resume` | 旧兼容路径，改为返回 `use-run` 错误，不改变状态 |
 | POST | `/tasks/:id/pause` | 仅 running 且有 worker 的任务；登记停止请求 → `{ok:true,stopping:true}` |
 | POST | `/tasks/:id/cancel` | 同上；在批次边界停止后写 `cancelled` |
@@ -133,6 +137,8 @@
 | POST | `/settings/logs` | `{retentionDays}` 正整数；非法 400，成功 `{ok:true,retentionDays}` |
 | GET | `/settings/code-filter` | → `{enabled}`，默认 `true`（`app_settings.filterCodeSnippets`） |
 | POST | `/settings/code-filter` | 严格 `{enabled:boolean}`（手写校验，无 schema、不做类型转换）；非法一律 400 `{error:'enabled must be boolean'}`；成功 `{ok:true,enabled}` |
+| GET | `/settings/target-lang` | → `{targetLang}`；全局导入默认目标语言，读 `app_settings.defaultTargetLang`，未配置或损坏时 `zh-CN`；只影响之后新建/导入任务未显式指定且无基任务时的缺省 |
+| POST | `/settings/target-lang` | 严格 `{targetLang}`（仅该键、白名单归一化）；非法返回 400 `{ok:false,error}`，成功 `{ok:true,targetLang}` 并持久化；不影响已有任务与运行 |
 | GET | `/settings/log-level` | → `{level, saved, levels}`（当前生效级别、已保存值或 null、可选级别数组） |
 | POST | `/settings/log-level` | `{level}` 或 `{value}`（`silent/error/warn/info/debug/trace`）；非法 400 `{error:'invalid log level'}`；成功 `{ok:true,level}` 并即时生效 |
 | POST | `/logs/refresh` | 仅返回 `{ok:true,refreshedAt}`；不读文件、不清理 |
@@ -142,16 +148,17 @@
 
 - HTTP 非 2xx 由 `web/src/api.ts` 的 `apiResponseError` 归一化为 `ApiError`：保留 HTTP 状态码作为展示前缀，并从响应体提取 `message`/`error`（优先 `message`，截断至 240 字）及可选 `code`、`detail`、`payload`；`downloadWithAuth` 失败同样走该结构化错误，客户端超时抛 `code='timeout'` 的 `ApiError`。
 - 业务失败仍可能以 HTTP 200 + `{ ok: false, error, message?, code? }` 返回。页面写操作统一调用 `assertApiSuccess(payload)`：成功原样返回；失败抛出 `ApiError`，`code` 优先取响应体字符串 `code`，否则在 `ok === false` 时取字符串 `error`，`detail` 取 `extractApiFailureMessage`。页面按操作前缀提示，不得把业务失败当成功。
+- 401 由 `web/src/api.ts` 统一处理：先清空本地 `authToken`，再通过 `notifyUnauthorized` 回调（`web/src/boot.ts` 注册）显示登录页并提示「登录已过期或服务已重启，请重新登录」；请求不再自动 `ensureAuth()` 重试。登录请求自身的 401 由 `web/src/login-view.ts` 展示「用户名或密码错误」。
 - 该处理属于前端兼容层，不代表后端所有业务错误已改为非 2xx 状态码；新增接口或页面仍按实际响应契约处理。
 
 ## 任务域契约
 
 - `GET /tasks`：支持 `?excludePendingDelete=true|1` 排除 `pending_delete`，以及 `?status=<状态>` 精确筛选。每行附聚合进度、状态计数、运行耗时及运行中的在途负载（若有）。
-- `POST /tasks`：body 支持 `profile`、`entries`、`skipTermAnalysis`、`baseTaskId`（别名 `base_task_id`）、`forceReanalyzeTerms`、可选 `fileName`/`sourceFileName`/`filename`/`source_file_name`、`name`/`taskName`、`id`、`format`、`rvpackerTemplate`、`jsonSkeleton`、`jsonKind` 等。任务名默认 = **原文件名去扩展名 + `-YYMMDD.hhmmss`（本地时间）**，如 `foo-261222.013000`（`src/application/task/task-name.ts` 的 `buildDefaultTaskName`；无可用文件名时基名回退 `task`），显式 `name`/`taskName` 优先；`id` 缺省等于默认任务名。`baseTaskId` 触发术语继承 + 补充/翻译复用；`forceReanalyzeTerms=true` 时不继承术语只重新分析。重复 id 返回 409 `{ok:false,error:'task already exists',id}`；成功进入异步导入并返回 `{id,name,importing:true}`。
-- `POST /tasks/import-zip`：multipart（字段 `profile`/`name`/`taskName`/`id`/`skipTermAnalysis`/`baseTaskId`/`base_task_id`/`forceReanalyzeTerms` + `file`，字段与文件顺序无关）；限额、格式判定、报告与留存见 [29-zip-import-export.md](29-zip-import-export.md)。缺文件/读取失败/zip 解析或限额错误 400；无可用条目 400 `{ok:false,error:'no-matching-files',message,report}`；重复 id 409；成功 `{id,name,importing:true,report:{files,totalEntries}}`。
+- `POST /tasks`：body 支持 `profile`、`entries`、`targetLang`、`skipTermAnalysis`、`baseTaskId`（别名 `base_task_id`）、`forceReanalyzeTerms`、可选 `fileName`/`sourceFileName`/`filename`/`source_file_name`、`name`/`taskName`、`id`、`format`、`rvpackerTemplate`、`jsonSkeleton`、`jsonKind` 等。**目标语言**：`targetLang` 可省略/空白（视为未传）；支持 19 种白名单语言（定义见 `src/domain/translation/languages.ts` 的 `TARGET_LANGS`），常见别名 `zh`/`zh-cn`/`zh-hans` 归一为 `zh-CN`、`zh-tw`/`zh-hant`/`zh-hk` 归一为 `zh-TW`，大小写与首尾空白不敏感；显式不支持值返回 400 `{ok:false,error:'unsupported-target-lang',message}`。**缺省解析**：显式传入 → 基任务语言（`baseTaskId` 有效时）→ 全局导入默认（`app_settings.defaultTargetLang`，`GET /settings/target-lang`，初始/损坏回落 `zh-CN`）。基于任务创建时目标语言继承基任务、不受全局默认影响；显式传入且与基任务不同返回 400 `{ok:false,error:'base-task-lang-mismatch',message}`。目标语言随任务落库（`tasks.target_lang`），之后全局默认再变化也不影响该任务；导入、翻译、产物登记与任务列表均返回/使用任务自身语言。任务名默认 = **原文件名去扩展名 + `-YYMMDD.hhmmss`（本地时间）**，如 `foo-261222.013000`（`src/application/task/task-name.ts` 的 `buildDefaultTaskName`；无可用文件名时基名回退 `task`），显式 `name`/`taskName` 优先；`id` 缺省等于默认任务名。`baseTaskId` 触发术语继承 + 补充/翻译复用；`forceReanalyzeTerms=true` 时不继承术语只重新分析。重复 id 返回 409 `{ok:false,error:'task already exists',id}`；成功进入异步导入并返回 `{id,name,importing:true}`。
+- `POST /tasks/import-zip`：multipart（字段 `profile`/`name`/`taskName`/`id`/`targetLang`/`skipTermAnalysis`/`baseTaskId`/`base_task_id`/`forceReanalyzeTerms` + `file`，字段与文件顺序无关）；`targetLang` 的取值、缺省（显式 → 基任务 → 全局导入默认）、继承与报错规则同上（字段为普通表单文本，缺省/空白视为未传）；前端省略 `targetLang` 以便后端在创建时解析全局默认或基任务；限额、格式判定、报告与留存见 [29-zip-import-export.md](29-zip-import-export.md)。缺文件/读取失败/zip 解析或限额错误 400；无可用条目 400 `{ok:false,error:'no-matching-files',message,report}`；重复 id 409；成功 `{id,name,importing:true,report:{files,totalEntries}}`。
 - `GET /tasks/:id/export`：`format=zip|txt|json`。显式 `format=zip` 依赖 `data/tasks/<id>/manifest.json`，缺失/读取失败/非有效 manifest 返回 **404 `{error:'zip manifest not found'}`**，不做兜底重打包；无格式且无有效 zip manifest 时不走 zip 分支，落 rvpacker txt（存在模板时）或 JSON 导出。无格式且无 zipManifest 时默认 JSON 导出分支。详见 29 号 §4。
 - `GET /tasks/:id/progress`：进度查询（任务页与导入轮询使用；`waitForImportCompletion` 约每 1200ms 轮询）。
-- `POST /tasks/:id/run`：启动或恢复翻译；仅 `pending`、`paused`、`failed`、`done` 可启动，且术语分析必须完成、任务不得处于导入中/`pending_delete`/`cancelled` 等。数据库状态与运行中任务集合共同防重入；缺失、导入中、运行中、`pending_delete`、`cancelled` 等返回 `{ok:false,error,message}`（检查后被并发改状态返回 `task-state-changed`）。成功先原子转 `running`，再异步启动 worker，响应 `{ok:true,id}`。请求体可选 `{targetLang}`（默认 `zh-CN`）。**每次受理都会在 `run-translation.ts:273` 调用 `applyProxySettingsSnapshot()`，把待应用代理设置快照应用到运行池**（因此 `POST /proxy/settings`/`max-parallel`/`max-active` 的改动在下次 run 生效）。
+- `POST /tasks/:id/run`：启动或恢复翻译；仅 `pending`、`paused`、`failed`、`done` 可启动，且术语分析必须完成、任务不得处于导入中/`pending_delete`/`cancelled` 等。数据库状态与运行中任务集合共同防重入；缺失、导入中、运行中、`pending_delete`、`cancelled` 等返回 `{ok:false,error,message}`（检查后被并发改状态返回 `task-state-changed`）。成功先原子转 `running`，再异步启动 worker，响应 `{ok:true,id,targetLang}`。**目标语言**：请求体可选 `{targetLang}`；显式值须在白名单内（空白视为未传），不支持值以 HTTP 400 返回 `{ok:false,error:'unsupported-target-lang',message}`。未传时沿用任务保存的 `target_lang`（旧任务无值或未知值回落 `zh-CN`，**不读取全局导入默认**）；若显式语言与任务已保存值不同且任务已有非空译文，拒绝并返回 `{ok:false,error:'target-lang-locked',message}`（提示已有译文，需新建任务）；尚无译文的旧任务首次启动可在白名单内选择并持久化。任务开始后，译文生成、重译、产物登记与审校候选请求统一使用该语言。**每次受理都会在 `run-translation.ts:292` 调用 `applyProxySettingsSnapshot()`，把待应用代理设置快照应用到运行池**（因此 `POST /proxy/settings`/`max-parallel`/`max-active` 的改动在下次 run 生效）。
 - `POST /tasks/:id/pause|cancel`：仅接受数据库中为 `running` 且有后台 worker 的任务；不存在/非运行返回 `{ok:false,error:'not running',message}`，受理返回 `{ok:true,stopping:true}`。这里只登记停止请求，不提前改终态；worker 在当前批次边界停止并回滚未完成认领后，才写入 `paused`/`cancelled` 并广播。
 - `POST /tasks/pause-all`：遍历运行中的任务集合，仅对数据库状态仍为 `running` 的任务登记暂停请求，返回 `{ok:true,affected}`；终态由各 worker 在批次边界写入。
 - `POST /tasks/:id/resume`：旧兼容路径，不再直接改 `running` 或启动 worker；任务存在时返回 `{ok:false,error:'use-run',message:'请使用「开始翻译」恢复任务'}`；恢复统一使用 `POST /tasks/:id/run`。
@@ -181,9 +188,9 @@
 - `DELETE /glossary/:term`：删除术语（无 body 或可选 JSON body；`taskId`/`retranslateAffected` 支持 query 与 body）；同步联动重置与异步标记 `retranslateAffected=1` 均默认跳过人工台账条目与 `no_translation`，`includeManual=true` 才纳入人工条目，返回或广播 `skippedManual`（异步完成广播 `glossary-retranslate-done`）；写审计 `glossary.delete`。
 - `POST /glossary/batch-delete`：body `{maxCount?,max_count?,scope?,taskId?,task_id?}`（additionalProperties false），`maxCount` 必须为有限数且 ≥0，否则 `{ok:false,error:'maxCount 无效'}`。只删除 `kind=candidate`、`COALESCE(count,1) <= maxCount` 且 `source` 非 `'manual'` 的词条；`scope = body.scope ?? body.taskId ?? body.task_id`：未给出或 `'all'` 时跨全部作用域（日志/审计记 `scope:'all'`），`'global'` 或空串只处理全局术语（`task_id` 为 NULL/空），其它非空字符串作为任务 ID 限定该任务。写审计 `glossary.batch-delete`（target `batch-delete`，任务范围的 taskId 为该任务，其余为空串），返回 `{ok:true,deleted,maxCount}`。
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）；默认跳过人工台账条目，body/query `includeManual=true` 才强制纳入，返回 `{ok,affected,skippedManual}` 并写审计 `glossary.translate`。
-- `POST /glossary/:term/translate-single`：单术语翻译。未指定翻译节点时按翻译节点优先级取前 3 个已启用翻译节点共识（`translateTermConsensus`，`glossary-routes.ts` 约 :205），返回带票候选及 `attempted/errors/sampled/unanimous`，供前端区分一致共识与部分节点失败；指定翻译节点时只写 `fixed`，单节点失败默认最多尝试 5 次且仍只调用该节点；显式指定节点落库写 `target_source=manual/target_node_id/reviewed_at`；同作用域+术语在途并发返回 `{ok:false,busy:true}`。写审计 `glossary.translate-single`。
-- `POST /glossary/translate-all`：异步一键翻译当前作用域 `fixed` 术语（多节点共识，只写 fixed；默认跳过 `target_source=manual` 人工译文，请求 `overwriteManual:true` 才覆盖与确认后传 `overwriteManual=true`）；响应、任务进度与结果含 `skippedManual`（人工术语 + 联动重置时跳过的人工台账），返回 `{jobId,total,job}`，同作用域运行中复用任务。写审计 `glossary.translate-all`。
-- `POST /glossary/translate-pending`：异步批量补译空 `fixed` 术语（只处理空 fixed，不覆盖已有译文；同作用域运行中复用任务；任务进度/结果含联动重置跳过的人工台账计数 `skippedManual`）。写审计 `glossary.translate-pending`（补译任务完成时由 `system` 写审计）。
+- `POST /glossary/:term/translate-single`：单术语翻译。未指定翻译节点时按翻译节点优先级取前 3 个已启用翻译节点共识（`translateTermConsensus`，`glossary-routes.ts` 约 :212），返回带票候选及 `attempted/errors/sampled/unanimous`，供前端区分一致共识与部分节点失败；指定翻译节点时只写 `fixed`，单节点失败默认最多尝试 5 次且仍只调用该节点；显式指定节点落库写 `target_source=manual/target_node_id/reviewed_at`；同作用域+术语在途并发返回 `{ok:false,busy:true}`。写审计 `glossary.translate-single`。**目标语言**：任务作用域使用该任务的 `target_lang`，全局/`all` 作用域使用 `zh-CN`；新增空 fixed 的自动翻译同样遵循此规则（`targetLangForScope`）。
+- `POST /glossary/translate-all`：异步一键翻译当前作用域 `fixed` 术语（多节点共识，只写 fixed；默认跳过 `target_source=manual` 人工译文，请求 `overwriteManual:true` 才覆盖与确认后传 `overwriteManual=true`）；请求的目标语言按作用域解析（任务作用域为任务语言，全局/全部为 `zh-CN`）；响应、任务进度与结果含 `skippedManual`（人工术语 + 联动重置时跳过的人工台账），返回 `{jobId,total,job}`，同作用域运行中复用任务。写审计 `glossary.translate-all`。
+- `POST /glossary/translate-pending`：异步批量补译空 `fixed` 术语（只处理空 fixed，不覆盖已有译文；同作用域运行中复用任务；目标语言按每条术语所属作用域解析——任务级术语用所属任务语言、全局术语用 `zh-CN`；任务进度/结果含联动重置跳过的人工台账计数 `skippedManual`）。写审计 `glossary.translate-pending`（补译任务完成时由 `system` 写审计）。
 - `GET /glossary/translate-jobs/:jobId`：查询一键翻译/批量补译任务进度与结果（含 `skippedManual`）；`POST /glossary/translate-jobs/:jobId/cancel`：取消运行中任务。
 - `GET /glossary/conflicts`：术语冲突检测（kind/target 冲突 + 仅大小写不同提醒）。
 - `POST /glossary/:term/retranslate-affected`（query/body `taskId` 限定范围）：同步标记受影响词条。默认跳过 `no_translation` 与人工条目（`origin='manual'`/`state_reason='manual_keep'`）；显式 `includeNoTranslation=1/true` 时含 `no_translation`，`includeManual=1/true` 时含人工条目并一并强制重置；响应含 `skippedManual`（其余计数字段以路由实际返回为准，本文未逐一展开），写审计 `glossary.retranslate-affected`（meta 含 `includeManual/skippedManual`）。
@@ -191,7 +198,7 @@
 ## 代理池契约（补充 `proxy-routes.ts` 现行实现）
 
 - `GET /proxy`（约 :271-284）：实际字段为 `enabled,maxParallel,maxActive,pickStrategy,refreshIntervalMs,autoRefresh,pingIntervalMs,thresholds,endpoints,subscriptions,subscriptionUrls,refreshProgress`。`endpoints` 按健康优先、`priority` 降序、延迟升序排列，未知延迟按 99999 处理，输出不含 `username/password` 仅 `hasCredentials`。`refreshProgress` 初始 `{active:false,total:0,completed:0,currentUrl:null,startedAt:0,finishedAt:null}`，刷新订阅时更新；页面约每 700ms 轮询。
-- **待应用快照语义**：`POST /proxy/settings`（约 :452-459）用 `validateProxySettingsPatch(req.body, effectiveProxySettings())` 校验后写入 `pendingProxySettings` 并持久化，**不立即应用到运行中的代理池**，成功返回 `{ok:true,applied:false,settings}`，`settings` 是当前有效设置；非法返回 `{error}` 且不产生部分更新；未知顶层属性由 schema 返回 400。`POST /proxy/max-parallel`、`POST /proxy/max-active` 同样只写待应用快照并返回 `{ok:true,applied:false,maxParallel}` / `{ok:true,applied:false,maxActive}`。`GET /proxy/settings` 的 `pending` 表示存在快照；`GET /proxy` 仍展示当前有效值直到应用。**快照在下一次 `POST /tasks/:id/run` 时由 `applyProxySettingsSnapshot()` 应用**（`run-translation.ts:273`）。
+- **待应用快照语义**：`POST /proxy/settings`（约 :452-459）用 `validateProxySettingsPatch(req.body, effectiveProxySettings())` 校验后写入 `pendingProxySettings` 并持久化，**不立即应用到运行中的代理池**，成功返回 `{ok:true,applied:false,settings}`，`settings` 是当前有效设置；非法返回 `{error}` 且不产生部分更新；未知顶层属性由 schema 返回 400。`POST /proxy/max-parallel`、`POST /proxy/max-active` 同样只写待应用快照并返回 `{ok:true,applied:false,maxParallel}` / `{ok:true,applied:false,maxActive}`。`GET /proxy/settings` 的 `pending` 表示存在快照；`GET /proxy` 仍展示当前有效值直到应用。**快照在下一次 `POST /tasks/:id/run` 时由 `applyProxySettingsSnapshot()` 应用**（`run-translation.ts:292`）。
 - `POST /proxy/settings` 可部分合并字段：`refreshIntervalMs?, autoRefresh?, pingIntervalMs?, maxProxyRetries?, thresholds?, maxParallel?, maxActive?, pickStrategy?`。范围：`refreshIntervalMs` 60000–86400000；`pingIntervalMs` 10000–2147483647；`maxProxyRetries` ≥0；`maxParallel/maxActive` ≥1；`pickStrategy` 仅 `latency_rr/round_robin/fastest`；阈值仅允许 `pingDegraded/pingUnhealthy/pingRemove/subscriptionFailRemove` 且均为安全整数 ≥1，前三者须满足 降级 ≤ 不健康 ≤ 移除。整数字段须为安全整数；schema 已声明顶层数字/布尔字段，沿用默认 AJV 配置时顶层数字字符串会先被强制转换（如 `"60000"` 转为 60000），转换后仍须通过校验；`thresholds` 子字段未声明 schema 类型，不参与强制转换，须直接传数字。详见 [32-proxy-pool.md](32-proxy-pool.md)。
 - `POST /proxy/enabled`（约 :285-291）：schema `{enabled:boolean}` 必填、additionalProperties false；独立即时切换 `enabled` 并保存，返回 `{enabled}`（不进入待应用快照）。
 - `POST /proxy/max-parallel` / `max-active`：schema number、additionalProperties false；非有限数或 <1 返回 `{error:'invalid maxParallel'}` / 对应错误；见上「待应用快照」。
@@ -229,6 +236,12 @@
 - `GET /settings/code-filter` → `{enabled}`，读 `app_settings.filterCodeSnippets`（`'0'` 为关闭），默认 `true`。
 - `POST /settings/code-filter`：**没有 Fastify body schema**（刻意去掉，避免默认 AJV `coerceTypes` 把 `"false"`/`0`/`null`/`"no"` 强转成 boolean），handler 手写严格校验：body 必须是普通对象、仅含 `enabled` 键、且 `typeof enabled === 'boolean'`；字符串、数字、null、数组、缺字段、额外字段、非对象一律返回 400 `{error:'enabled must be boolean'}` 且不落库。成功返回 `{ok:true,enabled}` 并保存；保存失败返回 500 `{error:'failed to save code filter setting'}`。
 - 生效语义：关闭后仅放行 `skipReason='code'` 的跳过规则（`numeric`/`id`/`command` 仍照常跳过）；对之后的新导入（含增量复用释放 `no_translation/code`）与下一次全量校验生效，已落库存量需重新导入或手动全量校验才会释放。详见 [30-filtering-and-gates.md](30-filtering-and-gates.md) §1。
+
+## 设置：全局导入默认目标语言（现行实现）
+
+- `GET /settings/target-lang` → `{targetLang}`，读 `app_settings.defaultTargetLang`（经 `normalizeTargetLang` 归一）；缺省或值损坏时回落 `zh-CN`。`DEFAULT_TARGET_LANG_KEY` 定义在 `src/infrastructure/storage/repositories/settings.ts`，与 `getDefaultTargetLang`/`setDefaultTargetLang` 一起维护。
+- `POST /settings/target-lang`：无 Fastify body schema，handler 手写严格校验（避免默认 AJV `coerceTypes` 放宽类型）：body 必须为普通对象且仅含 `targetLang` 键、值为字符串；字符串先归一化为 19 种白名单语言（大小写/首尾空白不敏感，常见中文别名归一）。对象/数组/额外键/缺字段返回 400 `{ok:false,error:'targetLang must be a supported language code'}`；合法字符串但不在白名单或非字符串返回 400 `{ok:false,error:'unsupported-target-lang',message}` 且不落库。成功返回 `{ok:true,targetLang}` 并写入 `app_settings`；持久化异常返回 500 `{ok:false,error:'failed to save default target language'}`。Web 在任务页切换下拉框时调用本接口，失败回滚到上次服务端确认值。
+- 生效语义：该设置**只作为之后新建/导入任务未显式指定 `targetLang` 且无 `baseTaskId` 时的缺省值**。解析顺序为 显式 `targetLang` → 基任务语言 → 全局导入默认；任务一旦创建，`tasks.target_lang` 独立持久化，之后修改全局默认不影响该任务、运行、重译或术语翻译。`POST /tasks/:id/run` 对旧任务无保存语言时仍回落 `zh-CN`，不读取本设置。前端的新建示例任务、JSON/TXT/import API、ZIP multipart 均不再携带 `targetLang` 或写入 localStorage，留给后端按以上顺序解析。
 
 ## 账本、审校与审计
 

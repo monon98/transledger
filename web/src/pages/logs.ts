@@ -14,7 +14,7 @@ import {
   type LogEntry,
   type LogLevelKey,
   type LogPrefs,
-} from '../log-format';
+} from '../format/log-format';
 
 const PREFS_KEY = 'translate.logsPrefs.v1';
 const REALTIME_MS = 3000;

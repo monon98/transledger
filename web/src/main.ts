@@ -1,12 +1,13 @@
 import { pageSizeFor } from './state';
 import { esc, formatBytes, importStageZh, formatCheckCounts } from './utils';
 import { state } from './state';
-import { ensureAuth, api } from './api';
+import { api } from './api';
 import { apiResponseError } from './api';
 import { ApiError, assertApiSuccess } from './api-error';
 import { RecurringPoller } from './async-lifecycle';
-import { setToken } from './auth';
+import { authToken, notifyUnauthorized, setToken } from './auth';
 import { showToast, pager } from './ui';
+import { initTargetLangSelect } from './target-lang';
 interface AppContext {
   state: typeof state;
   api: typeof api;
@@ -157,6 +158,7 @@ ctx = {
   scheduleLoadAll,
 };
 
+initTargetLangSelect();
 glossaryPage.initGlossaryHandlers(ctx);
 proxyPage.initProxyHandlers(ctx);
 nodesPage.initNodesHandlers(ctx);
@@ -470,7 +472,7 @@ async function waitForImportCompletion(taskId: unknown, opts: unknown) {
 async function runTaskAfterImport(taskId: unknown) {
   // only call run when import is truly finished
   setImportProgress({ stage: '启动翻译', pct: 99, detail: '导入完成，正在启动翻译…', termStatus: termStatusHtml('done', true, false) });
-  const r = await api('/tasks/' + encodeURIComponent(String(String(taskId))) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLang: 'zh-CN' }) });
+  const r = await api('/tasks/' + encodeURIComponent(String(String(taskId))) + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
   try {
     return assertApiSuccess(r);
   } catch (e) {
@@ -559,12 +561,17 @@ async function startZipImportFlow(file: File) {
   let zipReportHtml = '';
   try {
     setImportProgress({ title: '导入压缩包：' + file.name, stage: '上传压缩包', pct: 10, detail: '正在上传并解析 ' + formatBytes(file.size) + '…', error: '', termStatus: '', done: false, failed: false, showRetry: false });
-    const token = await ensureAuth();
+    const token = authToken;
     const fd = new FormData();
     // 字段先于文件追加：部分 multipart 解析路径只收录文件之前的字段（后端已用 parts() 全量收集，这里保持顺序无关的双保险）
     if (baseVal) fd.append('baseTaskId', baseVal);
     fd.append('file', file);
     const r = await fetch('/tasks/import-zip', { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: fd });
+    if (r.status === 401) {
+      setToken('');
+      notifyUnauthorized();
+      throw await apiResponseError(r);
+    }
     const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok) throw await apiResponseError(r);
     assertApiSuccess(body);
@@ -629,7 +636,7 @@ document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   async function fetchWsTicket() {
     try {
-      const _tok = await ensureAuth();
+      const _tok = authToken;
       const r = await api('/auth/ws-ticket', { method: 'POST', headers: _tok ? { Authorization: 'Bearer ' + _tok } : {} });
       return (r && r.ticket) ? String(r.ticket) : '';
     } catch (_) { return ''; }
@@ -791,11 +798,9 @@ document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
       };
       ws.onclose = () => {
         state.wsConnected = false;
-        // 断线/漏事件时提示刷新，避免静默不同步；自动重连并用最新 token
+        // 断线/漏事件时提示刷新，避免静默不同步；令牌失效由 401 处理（清令牌并回登录页）
         const banner = document.getElementById('wsBanner')!;
         if (banner) banner.style.display = 'block';
-        // 若从未成功握手就断开，token 可能已失效/被服务端清空；清掉以便下次 ensureAuth 重新登录
-        if (!opened) { try { setToken(''); } catch {} }
         if (!opened && !retried) { retried = true; setTimeout(connectWs, 0); return; }
         setTimeout(connectWs, 3000);
       };

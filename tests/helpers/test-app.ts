@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { createStorage } from '../../src/infrastructure/storage/storage.js';
-import { registerRoutes, type RouteContext } from '../../src/presentation/http/routes.js';
+import { registerRoutes, type RouteContext } from '../../src/presentation/http/routes/index.js';
 
 /** 测试登录：用默认管理员账号换取 token，并断言 token 形态（64 位 hex）。 */
 export async function loginToken(app: any): Promise<string> {
