@@ -4,17 +4,15 @@ import { esc, reviewStatusOf, reviewStatusZh, statusBadge, failureTypeZh } from 
 import { showToast, pager } from '../ui';
 import { errorMessage, ledgerEntryPath, loadTaskSelect, postJson, retranslateReasonZh, runTask } from './ledger-shared';
 import {
-  buildValidateDetail,
   formatReviewSummary,
-  formatValidateProgress,
   parseReviewPageResponse,
-  parseValidateJob,
   reviewActionOutcome,
   reviewBatchOutcome,
   reviewRowActions,
   safeReviewPage,
 } from '../view/review-state';
-import type { ReviewValidateJob, ReviewValidateSummary } from '../view/review-state';
+import { createReviewEditDialog } from './review/review-edit-dialog';
+import { createReviewValidateController } from './review/review-validate';
 
 interface ReviewFilters {
   status: string;
@@ -25,40 +23,6 @@ interface ReviewFilters {
   tgtRe: RegExp | null;
   srcNeedle: string;
   tgtNeedle: string;
-}
-
-interface ValidateRecord {
-  text: string;
-  kind: 'ok' | 'error' | 'muted';
-}
-
-interface ValidateWatch {
-  jobId: string;
-  taskId: string;
-  lastJob: ReviewValidateJob | null;
-  error: string | null;
-  cancelRequested: boolean;
-  polling: boolean;
-}
-
-interface EditCandidate {
-  nodeId: string;
-  text: string;
-}
-
-interface EditState {
-  ctx: AppContext;
-  tid: string;
-  idx: string;
-  source: string;
-  originalText: string;
-  currentText: string;
-  mode: 'edit' | 'candidates';
-  candidates: EditCandidate[];
-  missingNodes: string[];
-  dirty: boolean;
-  applying: boolean;
-  returnFocus: HTMLElement | null;
 }
 
 const RUN_DISABLED_STATUSES = ['running', 'importing', 'done', 'cancelled', 'failed', 'pending_delete'];
@@ -75,16 +39,6 @@ let renderedRows: Record<string, unknown>[] = [];
 let lastSummaryText = '';
 let pendingTaskId: unknown = undefined;
 let appliedFilters: ReviewFilters | null = null;
-let dialogInitialized = false;
-let editState: EditState | null = null;
-let candidateAbort: AbortController | null = null;
-let validateWatch: ValidateWatch | null = null;
-let validatePollToken = 0;
-const validateRecords = new Map<string, ValidateRecord>();
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function clearRefreshTimer(): void {
   if (refreshTimer !== null) {
@@ -93,12 +47,19 @@ function clearRefreshTimer(): void {
   }
 }
 
-function cancelCandidateLookup(): void {
-  if (candidateAbort) {
-    candidateAbort.abort();
-    candidateAbort = null;
-  }
-}
+const editDialog = createReviewEditDialog({
+  activeCtx: () => activeCtx,
+  scheduleRefresh: (delay) => scheduleReviewRefresh(delay),
+  clearRefreshTimer,
+  refreshViews: refreshReviewViews,
+  clearAlert: () => setReviewAlert(null),
+});
+
+const validateController = createReviewValidateController({
+  activeCtx: () => activeCtx,
+  selectedTid,
+  scheduleRefresh: (delay) => scheduleReviewRefresh(delay),
+});
 
 function setReviewAlert(message: string | null): void {
   const box = document.getElementById('reviewAlert');
@@ -189,203 +150,12 @@ export function scheduleReviewRefresh(delay = 150): void {
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     if (!activeCtx) return;
-    if (editState?.dirty) {
+    if (editDialog.isDirty()) {
       scheduleReviewRefresh(REFRESH_MS);
       return;
     }
     void loadReview(activeCtx, undefined, { readDom: false, background: true });
   }, delay);
-}
-
-function validateJobLabel(watch: ValidateWatch): string {
-  const job = watch.lastJob;
-  if (watch.cancelRequested) return '正在取消任务 ' + watch.taskId + ' 的全量校验…';
-  const text = job ? formatValidateProgress(job) : '全量校验中…';
-  return '任务 ' + watch.taskId + ' · ' + text;
-}
-
-function renderValidateSummary(tid: string): void {
-  if (!activeCtx) return;
-  const el = document.getElementById('reviewValidateSummary');
-  if (!el) return;
-  let text = '';
-  let kind: ValidateRecord['kind'] = 'muted';
-  if (validateWatch) {
-    if (validateWatch.error) {
-      text = '任务 ' + validateWatch.taskId + ' · ' + validateWatch.error;
-      kind = 'error';
-    } else {
-      text = validateJobLabel(validateWatch);
-      kind = 'muted';
-    }
-  } else if (tid && validateRecords.has(tid)) {
-    const rec = validateRecords.get(tid)!;
-    text = rec.text;
-    kind = rec.kind;
-  }
-  el.style.display = text ? '' : 'none';
-  el.className = 'review-validate-summary' + (kind === 'error' ? ' is-error' : kind === 'ok' ? ' is-ok' : '');
-  el.textContent = text;
-  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
-  const retryRow = document.getElementById('reviewValidateRetryRow');
-  if (retryRow) retryRow.hidden = !validateWatch?.error;
-}
-
-function updateValidateControls(tid: string): void {
-  const validateBtn = document.getElementById('reviewValidateBtn') as HTMLButtonElement | null;
-  const cancelBtn = document.getElementById('reviewValidateCancelBtn') as HTMLButtonElement | null;
-  const running = !!validateWatch;
-  if (validateBtn) validateBtn.disabled = !tid || running || !activeCtx;
-  if (cancelBtn) {
-    cancelBtn.style.display = running ? '' : 'none';
-    cancelBtn.disabled = !running || !!validateWatch?.cancelRequested || !activeCtx;
-  }
-}
-
-function recordValidateResult(taskId: string, text: string, kind: ValidateRecord['kind']): void {
-  if (taskId) validateRecords.set(taskId, { text, kind });
-  if (activeCtx) {
-    renderValidateSummary(selectedTid() || taskId);
-    updateValidateControls(selectedTid());
-  }
-}
-
-function finishValidateWatch(watch: ValidateWatch, job: ReviewValidateJob): void {
-  if (validateWatch !== watch) return;
-  validateWatch = null;
-  const taskId = job.taskId || watch.taskId;
-  if (job.status === 'done') {
-    const text = '任务 ' + taskId + ' · ' + buildValidateDetail((job.summary || {}) as ReviewValidateSummary);
-    recordValidateResult(taskId, text, 'ok');
-    if (activeCtx) {
-      showToast('全量校验完成，结果已更新', 'ok');
-      scheduleReviewRefresh(0);
-    }
-  } else if (job.status === 'cancelled') {
-    recordValidateResult(taskId, '任务 ' + taskId + ' · 全量校验已取消；已校验结果保留，未校验部分不变', 'muted');
-    if (activeCtx) showToast('全量校验已取消', 'ok');
-  } else {
-    recordValidateResult(taskId, '任务 ' + taskId + ' · 全量校验失败：' + (job.error || '未知错误'), 'error');
-    if (activeCtx) showToast('全量校验失败：' + (job.error || '未知错误'), 'error');
-  }
-}
-
-async function pollValidateWatch(watch: ValidateWatch, token: number): Promise<void> {
-  try {
-    while (validateWatch === watch && validatePollToken === token && watch.polling && activeCtx !== null) {
-      let raw: unknown;
-      try {
-        raw = await api('/ledger/validate-all/' + encodeURIComponent(watch.jobId), { timeoutMs: 12000 });
-      } catch (e) {
-        if (validateWatch !== watch) return;
-        if (activeCtx) {
-          watch.error = '校验进度获取失败：' + errorMessage(e);
-          renderValidateSummary(selectedTid());
-          updateValidateControls(selectedTid());
-        }
-        return;
-      }
-      if (validateWatch !== watch) return;
-      const job = parseValidateJob(raw);
-      if (!job) {
-        if (activeCtx) {
-          watch.error = '校验进度响应格式异常，请重试获取进度';
-          renderValidateSummary(selectedTid());
-          updateValidateControls(selectedTid());
-        }
-        return;
-      }
-      watch.lastJob = job;
-      watch.error = null;
-      if (job.status !== 'running') {
-        finishValidateWatch(watch, job);
-        return;
-      }
-      if (activeCtx) {
-        renderValidateSummary(selectedTid());
-        updateValidateControls(selectedTid());
-      }
-      await sleep(1500);
-    }
-  } finally {
-    if (validateWatch === watch && token === validatePollToken) {
-      watch.polling = false;
-      if (activeCtx) updateValidateControls(selectedTid());
-    }
-  }
-}
-
-function resumeValidatePolling(): void {
-  const watch = validateWatch;
-  if (!watch || watch.polling || !activeCtx) return;
-  watch.polling = true;
-  const token = ++validatePollToken;
-  void pollValidateWatch(watch, token);
-}
-
-function bindValidateActions(ctx: AppContext, tid: string): void {
-  updateValidateControls(tid);
-  const validateBtn = document.getElementById('reviewValidateBtn') as HTMLButtonElement | null;
-  if (validateBtn) {
-    validateBtn.onclick = async () => {
-      const taskId = selectedTid();
-      if (!taskId || validateWatch) return;
-      if (!confirm('将对当前任务全部词条执行全量校验（人工调整到最终状态的词条除外；未过检查的词条将设为需重译，复检通过的需重译词条恢复为翻译完成）；同时审校并纠正误保留原文、误判为无需翻译或误跳过的词条？')) return;
-      validateBtn.disabled = true;
-      try {
-        const start = await postJson('/ledger/validate-all', { taskId, async: true });
-        const started = parseValidateJob(start);
-        if (!started) {
-          const detail = start && typeof start === 'object' && start.error ? String(start.error) : '服务端未返回校验任务信息';
-          recordValidateResult(taskId, '任务 ' + taskId + ' · 启动全量校验失败：' + detail, 'error');
-          showToast('启动全量校验失败：' + detail, 'error');
-          return;
-        }
-        if (started.status !== 'running') {
-          const watch: ValidateWatch = { jobId: started.jobId, taskId: started.taskId || taskId, lastJob: started, error: null, cancelRequested: false, polling: false };
-          validateWatch = watch;
-          finishValidateWatch(watch, started);
-          return;
-        }
-        validateWatch = { jobId: started.jobId, taskId: started.taskId || taskId, lastJob: started, error: null, cancelRequested: false, polling: false };
-        if (ctx === activeCtx) {
-          renderValidateSummary(selectedTid());
-          updateValidateControls(selectedTid());
-          resumeValidatePolling();
-        }
-      } catch (e) {
-        const text = '启动全量校验失败：' + errorMessage(e);
-        recordValidateResult(taskId, '任务 ' + taskId + ' · ' + text, 'error');
-        showToast(text, 'error');
-      } finally {
-        if (!activeCtx || ctx === activeCtx) updateValidateControls(selectedTid());
-      }
-    };
-  }
-  const cancelBtn = document.getElementById('reviewValidateCancelBtn') as HTMLButtonElement | null;
-  if (cancelBtn) {
-    cancelBtn.onclick = async () => {
-      const watch = validateWatch;
-      if (!watch || watch.cancelRequested) return;
-      if (!confirm('取消正在运行的全量校验？已校验词条的结果保留，未校验部分不变。')) return;
-      watch.cancelRequested = true;
-      updateValidateControls(selectedTid());
-      renderValidateSummary(selectedTid());
-      try {
-        const r = await postJson('/ledger/validate-all/' + encodeURIComponent(watch.jobId) + '/cancel', {});
-        if (r && (r.error || r.ok === false)) throw new Error(String(r.error || r.message || '服务端拒绝取消'));
-        showToast('已请求取消校验，等待后台停止', 'ok');
-      } catch (e) {
-        watch.cancelRequested = false;
-        watch.error = '取消校验失败：' + errorMessage(e);
-        if (activeCtx) {
-          renderValidateSummary(selectedTid());
-          updateValidateControls(selectedTid());
-        }
-        showToast(watch.error, 'error');
-      }
-    };
-  }
 }
 
 async function refreshReviewViews(ctx: AppContext, tid: string): Promise<void> {
@@ -593,266 +363,17 @@ function setBatchBusy(): void {
   }
 }
 
-function readCurrentTarget(row: Record<string, unknown>): string {
-  return row.target == null ? '' : String(row.target);
-}
-
-function dialogEls() {
-  return {
-    box: document.getElementById('reviewEditDialog') as HTMLElement | null,
-    title: document.getElementById('reviewEditTitle') as HTMLElement | null,
-    textarea: document.getElementById('reviewEditText') as HTMLTextAreaElement | null,
-    candidateBox: document.getElementById('reviewCandidateList') as HTMLElement | null,
-    missing: document.getElementById('reviewCandidateMissing') as HTMLElement | null,
-    error: document.getElementById('reviewEditError') as HTMLElement | null,
-    save: document.getElementById('reviewEditSave') as HTMLButtonElement | null,
-    cancel: document.getElementById('reviewEditCancel') as HTMLButtonElement | null,
-  };
-}
-
-function setEditError(message: string | null): void {
-  const el = dialogEls().error;
-  if (!el) return;
-  el.hidden = !message;
-  el.textContent = message || '';
-}
-
-function closeEditDialog(force = false): void {
-  const st = editState;
-  if (st?.applying && !force) return;
-  const box = dialogEls().box;
-  if (box) box.hidden = true;
-  editState = null;
-  setEditError(null);
-  if (!force && activeCtx) {
-    clearRefreshTimer();
-    scheduleReviewRefresh(0);
-  }
-  if (st?.returnFocus?.isConnected) st.returnFocus.focus();
-}
-
-function renderEditDialog(): void {
-  const st = editState;
-  const els = dialogEls();
-  if (!st || !els.box) return;
-  els.box.hidden = false;
-  if (els.title) els.title.textContent = st.mode === 'edit' ? `修改译文 · 词条 #${st.idx}` : `选择翻译候选 · 词条 #${st.idx}`;
-  if (els.textarea) {
-    els.textarea.hidden = st.mode !== 'edit';
-    els.textarea.disabled = st.applying;
-    if (st.mode === 'edit' && els.textarea.value !== st.currentText) els.textarea.value = st.currentText;
-    els.textarea.setAttribute('aria-label', '译文内容');
-  }
-  if (els.candidateBox) {
-    els.candidateBox.hidden = st.mode !== 'candidates';
-    if (st.mode === 'candidates') {
-      els.candidateBox.innerHTML = '';
-      st.candidates.forEach((c, i) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'candidate-item';
-        btn.disabled = st.applying;
-        btn.dataset.candidate = String(i);
-        btn.innerHTML = `<span class="candidate-node">${esc(c.nodeId)}</span><span class="candidate-text">${esc(c.text)}</span>`;
-        els.candidateBox!.appendChild(btn);
-      });
-    }
-  }
-  if (els.missing) {
-    els.missing.hidden = !st.missingNodes.length;
-    els.missing.textContent = st.missingNodes.length ? '以下翻译节点未返回有效候选（未修改词条）：' + st.missingNodes.join('、') : '';
-  }
-  if (els.save) {
-    els.save.hidden = st.mode !== 'edit';
-    els.save.disabled = st.applying || !st.currentText.trim();
-    els.save.textContent = st.applying ? '保存中…' : '保存译文';
-  }
-  if (els.cancel) {
-    els.cancel.disabled = st.applying;
-    els.cancel.textContent = st.mode === 'edit' ? '取消' : '不采用，关闭';
-  }
-  if (st.mode === 'edit' && document.activeElement !== els.textarea) els.textarea?.focus();
-  if (st.mode === 'candidates' && !st.applying) (els.candidateBox?.querySelector('button') as HTMLButtonElement | null)?.focus();
-}
-
-function openEditDialog(ctx: AppContext, row: Record<string, unknown>, tid: string, idx: string): void {
-  cancelCandidateLookup();
-  const originalText = readCurrentTarget(row);
-  const st: EditState = {
-    ctx,
-    tid,
-    idx,
-    source: String(row.source || ''),
-    originalText,
-    currentText: originalText,
-    mode: 'edit',
-    candidates: [],
-    missingNodes: [],
-    dirty: false,
-    applying: false,
-    returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-  };
-  editState = st;
-  setEditError(null);
-  renderEditDialog();
-}
-
-function openCandidatesDialog(ctx: AppContext, row: Record<string, unknown>, tid: string, idx: string, candidates: EditCandidate[], missing: string[], returnFocus: HTMLElement | null): void {
-  editState = {
-    ctx, tid, idx, source: String(row.source || ''), originalText: readCurrentTarget(row), currentText: readCurrentTarget(row), mode: 'candidates', candidates, missingNodes: missing,
-    dirty: false, applying: false, returnFocus,
-  };
-  setEditError(null);
-  renderEditDialog();
-}
-
-async function applyEdit(ctx: AppContext, st: EditState, text: string, nodeId?: string): Promise<void> {
-  if (st.applying) return;
-  st.applying = true;
-  setEditError(null);
-  renderEditDialog();
-  try {
-    const payload: Record<string, unknown> = { text };
-    if (nodeId) payload.nodeId = nodeId;
-    const raw = await postJson(ledgerEntryPath(st.tid, st.idx, 'apply-translation'), payload);
-    const out = reviewActionOutcome('apply', raw);
-    if (!out.ok) {
-      st.applying = false;
-      if (activeCtx === ctx && editState === st) {
-        setEditError(out.message);
-        renderEditDialog();
-      }
-      return;
-    }
-    st.applying = false;
-    if (editState === st) closeEditDialog(true);
-    if (activeCtx !== ctx) return;
-    showToast(out.message, 'ok');
-    await refreshReviewViews(ctx, st.tid);
-  } catch (e) {
-    st.applying = false;
-    if (activeCtx === ctx && editState === st) {
-      setEditError('保存译文失败：' + errorMessage(e));
-      renderEditDialog();
-    }
-  }
-}
-
-function bindEditDialog(): void {
-  if (dialogInitialized) return;
-  dialogInitialized = true;
-  const els = dialogEls();
-  els.textarea?.addEventListener('input', () => {
-    if (!editState) return;
-    editState.currentText = els.textarea!.value;
-    editState.dirty = editState.currentText !== editState.originalText;
-    setEditError(null);
-    if (els.save) els.save.disabled = editState.applying || !editState.currentText.trim();
-    if (!editState.dirty && refreshTimer === null) scheduleReviewRefresh(REFRESH_MS);
-  });
-  els.save?.addEventListener('click', () => {
-    const st = editState;
-    if (!st || st.mode !== 'edit' || st.applying) return;
-    const text = st.currentText.trim();
-    if (!text) {
-      setEditError('译文不能为空');
-      return;
-    }
-    if (text === st.originalText) {
-      setEditError('译文未变化，未提交保存');
-      return;
-    }
-    void applyEdit(st.ctx, st, text);
-  });
-  els.cancel?.addEventListener('click', () => closeEditDialog());
-  els.box?.addEventListener('click', (event) => {
-    const st = editState;
-    if (!st) return;
-    const target = event.target;
-    if (target === els.box) {
-      if (!st.applying) closeEditDialog();
-      return;
-    }
-    if (!(target instanceof Element)) return;
-    const btn = target.closest('button[data-candidate]') as HTMLButtonElement | null;
-    if (!btn || !els.candidateBox?.contains(btn) || st.applying) return;
-    const candidate = st.candidates[Number(btn.dataset.candidate)];
-    if (!candidate) return;
-    if (!confirm('采用翻译节点 ' + candidate.nodeId + ' 的候选译文并覆盖当前译文？')) return;
-    void applyEdit(st.ctx, st, candidate.text, candidate.nodeId);
-  });
-  els.box?.addEventListener('keydown', (event) => {
-    const st = editState;
-    if (!st) return;
-    if (event.key === 'Escape' && !st.applying) {
-      event.preventDefault();
-      closeEditDialog();
-    }
-    if (event.key === 'Tab' && els.box) {
-      const focusables = Array.from(els.box.querySelectorAll('button:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden])')) as HTMLElement[];
-      if (!focusables.length) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    }
-  });
-}
-
 async function handleRowAction(ctx: AppContext, button: HTMLButtonElement, action: string, tid: string | undefined, idx: string | undefined): Promise<void> {
   const taskId = String(tid || selectedTid());
   const idxText = String(idx ?? '');
   if (!taskId || idxText === '') return;
   const row = renderedRows.find((r) => String(r.task_id ?? renderedTid) === taskId && String(r.idx) === idxText) || { idx: idxText, source: '' };
   if (action === 'manual-target') {
-    openEditDialog(ctx, row, taskId, idxText);
+    editDialog.openEdit(ctx, row, taskId, idxText);
     return;
   }
   if (action === 'manual-translate') {
-    const returnFocus = button;
-    const originalText = button.textContent || '翻译';
-    button.disabled = true;
-    button.textContent = '翻译中…';
-    setReviewAlert(null);
-    cancelCandidateLookup();
-    const ctrl = new AbortController();
-    candidateAbort = ctrl;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      ctrl.abort();
-    }, 26000);
-    try {
-      const raw = await api(ledgerEntryPath(taskId, idxText, 'translate-candidates'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: ctrl.signal,
-      });
-      if (ctx !== activeCtx) return;
-      const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
-      if (!obj || obj.error || obj.ok === false) throw new Error(String(obj?.error || obj?.message || '服务端未返回候选'));
-      const candidates: EditCandidate[] = [];
-      if (Array.isArray(obj.candidates)) {
-        for (const item of obj.candidates) {
-          if (!item || typeof item !== 'object') continue;
-          const c = item as Record<string, unknown>;
-          if (c.text && String(c.text).trim()) candidates.push({ nodeId: String(c.nodeId ?? ''), text: String(c.text) });
-        }
-      }
-      const missing = Array.isArray(obj.missingNodes) ? obj.missingNodes.map(String) : [];
-      if (!candidates.length) {
-        showToast('没有可用的翻译候选：' + (missing.length ? '以下节点未返回有效译文：' + missing.join('、') : '请确认翻译节点可用'), 'error');
-        return;
-      }
-      openCandidatesDialog(ctx, row, taskId, idxText, candidates, missing, returnFocus);
-    } catch (e) {
-      if (ctx === activeCtx && candidateAbort === ctrl) showToast(timedOut ? '翻译失败：请求超时，请重试' : '翻译失败：' + errorMessage(e), 'error');
-    } finally {
-      clearTimeout(timer);
-      if (candidateAbort === ctrl) candidateAbort = null;
-      if (button.isConnected) {
-        button.disabled = false;
-        button.textContent = originalText;
-      }
-    }
+    await editDialog.openCandidates(ctx, row, taskId, idxText, button);
     return;
   }
   if (action === 'keep-original') {
@@ -944,7 +465,7 @@ export async function loadReview(ctx: AppContext, taskId?: unknown, opts: { read
     clearReviewPager();
     setReviewSummary('暂无可用任务');
     bindBatchActions(ctx, [], '');
-    bindValidateActions(ctx, '');
+    validateController.bind(ctx, '');
     await bindTaskControls(ctx, '', undefined);
     return;
   }
@@ -1021,8 +542,8 @@ export async function loadReview(ctx: AppContext, taskId?: unknown, opts: { read
     void loadReview(ctx, undefined, { readDom: false, background: false, keepOptions: true });
   }, pageSizeFor('review'), 'review');
   bindBatchActions(ctx, rows, tid);
-  bindValidateActions(ctx, tid);
-  renderValidateSummary(tid);
+  validateController.bind(ctx, tid);
+  validateController.render(tid);
   await bindTaskControls(ctx, tid, curTaskStatus);
   if (opts.background && activeCtx === ctx) scheduleReviewRefresh(REFRESH_MS);
 }
@@ -1034,7 +555,7 @@ function searchReview(ctx: AppContext): void {
 
 export function enterReview(ctx: AppContext): void {
   activeCtx = ctx;
-  bindEditDialog();
+  editDialog.bind();
   const loadBtn = document.getElementById('reviewLoadBtn');
   if (loadBtn) loadBtn.onclick = () => searchReview(ctx);
   for (const id of ['reviewSourceKeyword', 'reviewTargetKeyword']) {
@@ -1054,18 +575,13 @@ export function enterReview(ctx: AppContext): void {
   };
   const validateRetry = document.getElementById('reviewValidateRetry');
   if (validateRetry) validateRetry.onclick = () => {
-    if (validateWatch) {
-      validateWatch.error = null;
-      resumeValidatePolling();
-      renderValidateSummary(selectedTid());
-      updateValidateControls(selectedTid());
-    }
+    validateController.retry();
   };
   const requested = pendingTaskId;
   pendingTaskId = undefined;
   void loadReview(ctx, requested, { readDom: true, background: true, keepOptions: false });
-  resumeValidatePolling();
-  renderValidateSummary(selectedTid());
+  validateController.resumePolling();
+  validateController.render(selectedTid());
 }
 
 export function leaveReview(): void {
@@ -1074,9 +590,7 @@ export function leaveReview(): void {
   requestSeq++;
   currentAbort?.abort();
   currentAbort = null;
-  cancelCandidateLookup();
+  editDialog.leave();
   clearRefreshTimer();
-  validatePollToken++;
-  if (validateWatch) validateWatch.polling = false;
-  closeEditDialog(true);
+  validateController.leave();
 }

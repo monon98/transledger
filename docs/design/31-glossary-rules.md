@@ -10,7 +10,7 @@
 > 2026-12-16 更新（第二批）：术语翻译多翻译节点共识投票（单条/一键/空 fixed 自动补译/批量补译，最多 3 个翻译节点、多数票胜出，票数对称即并列时选首选翻译节点）、空 fixed 批量补译队列（`POST /glossary/translate-pending` + 轮询 `GET /glossary/translate-jobs/:jobId`）、待补译筛选（`GET /glossary?pending=1`）、术语冲突检测（`GET /glossary/conflicts`：同词 kind/target 冲突 + 仅大小写不同提醒）。
 > 2026-12-17 更新：`POST /glossary/translate-all` 改为一键翻译异步任务（`term-all-*`），复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消及 `glossary-translate-job` 广播；只处理当前作用域 `fixed`，`keep` 与其他作用域不动；术语页「一键翻译」显示进度与当前词并支持取消。
 > 2026-12-17 更新（搜索过滤）：`GET /glossary?q=` 支持按术语或译文关键词过滤（英文大小写不敏感，`%`/`_` 按字面量），可与 `scope`/`kind`/`pending`/分页组合；术语页新增搜索框（输入防抖、回车/按钮立即检索、清除恢复全部）。
-> 2026-12-22 更新（目标语言）：术语自动补译、单条翻译、一键翻译、批量补译的目标语言由作用域决定——任务级术语使用所属任务的 `target_lang`，全局/全部（空作用域）使用 `zh-CN`。`glossary-routes.ts` 的 `targetLangForScope` 统一解析并向 `translateOnNode`/`translateTermConsensus` 透传，不再写死中文；`translate-pending` 按每条术语所属作用域逐条解析。
+> 2026-12-22 更新（目标语言）：术语自动补译、单条翻译、一键翻译、批量补译的目标语言由作用域决定——任务级术语使用所属任务的 `target_lang`，全局/全部（空作用域）使用 `zh-CN`。`glossary-change-helpers.ts` 的 `targetLangForScope` 统一解析并向 `glossary-term-translator.ts` 的 `translateOnNode`/`translateTermConsensus` 透传，不再写死中文；`translate-pending` 按每条术语所属作用域逐条解析。
 
 ## 0. 概览：术语全链路
 
@@ -44,7 +44,7 @@ flowchart TD
 | 继承补充 | 基任务术语怎么带到新任务？ | `task-import-service.ts` 术语阶段 | §3 |
 | 匹配口径 | 什么算“命中术语”？ | `src/domain/term/term-matcher.ts` | §4 |
 | 门禁保留 | 术语何时拦译文、何时保原文？ | `term-service.ts` `checkTermGate`（判据权威在 30 号） | §4 |
-| 术语翻译 | 译文从哪来、写回哪些行？ | `glossary-routes.ts`、`config/default.json` | §5 |
+| 术语翻译 | 译文从哪来、写回哪些行？ | `glossary-term-translator.ts`、`glossary-translate-routes.ts`、`config/default.json` | §5 |
 
 ## 1. 详细：术语数据模型与类型语义
 
@@ -179,7 +179,7 @@ SQLite `glossary` 表，主键 `(term, task_id)`；`task_id=''`（含 NULL 兼�
 
 ### 术语变更联动
 
-`resetEntriesForGlossaryChange(term, matchKinds, taskScope, opts)`（`glossary-routes.ts`）+ `markLedgerRetranslate`（`repositories/ledger.ts`）：
+`resetEntriesForGlossaryChange(term, matchKinds, taskScope, opts)`（`glossary-change-helpers.ts`）+ `markLedgerRetranslate`（`repositories/ledger.ts`）：
 
 - **扫描范围**：`findLedgerEntriesBySourceContains` 按源文 `instr(source, term)` 大小写敏感预筛，再用统一匹配器 `containsTerm`（含 ASCII 词边界）确认；全局变更扫所有任务，任务级变更只扫该任务。全局变更时，仍保有同名任务级术语行的任务默认跳过（由任务级行治理；`skipTasksWithTaskLevel:false` 除外）。
 - **状态门槛**：只重置已结算的 `translated` / `retranslated` / `kept_original` / `failed`（`RESETTABLE_LEDGER_STATES`）。运行中仍在飞的条目台账状态是 `untranslated` / `needs_retranslate`，不在重置范围；`no_translation` 也不参与自动联动。人工条目（`origin='manual'` 或 `state_reason='manual_keep'`）跳过并计入 `skippedManual`。

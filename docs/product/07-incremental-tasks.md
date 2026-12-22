@@ -73,7 +73,7 @@
   - 孤儿清理：删除任务已不存在的 `entry_backups` 行；删除任务级孤儿术语行（保留 `task_id=''` 全局行）；清理 `data/tasks/` 中无对应任务记录的 `.json`（`data/output` 由产物保留期统一管理，不在此按孤儿删除）。
   - 延迟删除：`pending_delete` 且 `delete_after <= now` 的任务，删除 `tasks/queue/ledger/checkpoint/entry_versions/entry_backups/glossary` 记录与 `data/tasks/:id*.json`、`data/work/:id`、`data/tasks/:id`；已登记的最终产物保留至产物保留期，不随任务立即删除。
   - 产物保留期清理（默认 7 天，`artifactRetentionDays`）；审计日志保留期清理（默认 30 天，`logRetentionDays`）；轮转日志清理（超过保留期删除、超过 1 小时未压缩文件 gzip）。
-- 删除任务（`DELETE /tasks/:id`，`tasks-routes.ts:497-592`）：
+- 删除任务（`DELETE /tasks/:id`，`tasks-routes.ts:280 起`）：
   - 正在导入 → 先置取消标记，删除台账/队列/断点/版本/备份/术语并立即删除任务与文件，返回 `{ deleted: true, immediate: true, cancelledImport: true }`。
   - `pending` 且无已翻译词条 → 立即删除，不导出、不延迟。
   - 运行中 → 拒绝（先暂停并等待当前批次停止）；已 `pending_delete` → 拒绝重复删除。
@@ -84,7 +84,7 @@
 ## 任务命名与产物命名（现状）
 
 - 任务名默认：`<原文件名（去后缀）>-YYMMDD.hhmmss`（本地时间，见 `src/application/task/task-name.ts` 的 `buildDefaultTaskName`，无文件名时基名为 `task`）；显式传入 `name`/`taskName` 优先。任务 id 默认同默认名（可显式传 `id`）。旧文档的 `report.txt-20261207T083000` ISO 风格示例已过时。
-- 产物文件名现行按任务 id：导出产物为 `${id}.zip`、`${id}.txt`（rvpacker）、`${id}.json`（`tasks-routes.ts` 约 :144-281）；产物记录登记在 `artifacts` 表，默认保留 7 天。旧文档的 `{原始文件名}.{语言后缀}` 命名未在现行导出代码中采用。
+- 产物文件名现行按任务 id：导出产物为 `${id}.zip`、`${id}.txt`（rvpacker）、`${id}.json`（`tasks-export-routes.ts`）；产物记录登记在 `artifacts` 表，默认保留 7 天。旧文档的 `{原始文件名}.{语言后缀}` 命名未在现行导出代码中采用。
 
 ## 重译管理（现状）
 

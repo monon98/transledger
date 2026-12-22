@@ -7,12 +7,12 @@
 ## 已实现机制（源码核对）
 
 - **SQLite WAL 基线**：`src/infrastructure/storage/db.ts` `openDb` 使用 `new DatabaseSync(path)`，随后设置 `PRAGMA journal_mode = WAL`、`PRAGMA busy_timeout = 5000`、`PRAGMA foreign_keys = ON`、`PRAGMA synchronous = NORMAL`、`PRAGMA cache_size = -65536`（约 64MB 页缓存）、`PRAGMA temp_store = MEMORY`。`synchronous` 未见 `FULL`/额外 fsync 调优。
-- **批量翻译 maxChars ~80%**：`src/application/translation/run-translation.ts:348-349` `TARGET_RATIO = 0.8`；`claimBatch`（约 :1029）以 `Math.floor(maxChars * TARGET_RATIO)` 为目标，预读 `LIMIT 200` pending 行后合并至阈值；`src/application/scheduler/scheduler.ts:204-215` `assembleBatch(node, items)` 也用 `Math.floor(node.maxChars * this.config.maxCharsTargetRatio)`，`DEFAULT_SCHEDULER_CONFIG.maxCharsTargetRatio = 0.8`（`scheduler/types.ts`）。单测 `tests/unit/scheduler/scheduler.test.ts`（`assembleBatch reaches ~80% maxChars`）。
+- **批量翻译 maxChars ~80%**：`src/application/translation/run-translation.ts:237` `TARGET_RATIO = 0.8`；`claimBatch`（约 :876）以 `Math.floor(maxChars * TARGET_RATIO)` 为目标，预读 `LIMIT 200` pending 行后合并至阈值；`src/application/scheduler/scheduler.ts:204-215` `assembleBatch(node, items)` 也用 `Math.floor(node.maxChars * this.config.maxCharsTargetRatio)`，`DEFAULT_SCHEDULER_CONFIG.maxCharsTargetRatio = 0.8`（`scheduler/types.ts`）。单测 `tests/unit/scheduler/scheduler.test.ts`（`assembleBatch reaches ~80% maxChars`）。
 - **QBS 初始值**：`src/application/scheduler/types.ts` `SchedulerConfig.qbs: number // 1`，`DEFAULT_SCHEDULER_CONFIG.qbs = 1`。这是调度器配置初值，不是实测吞吐。
 - **并发调节**：运行时按 AIMD 调整并发并受 `src/application/translation/global-budget.ts` 全局预算约束（见 `run-translation.ts`）；节点侧并发上限来自 `nodes.max_concurrent`。未做性能基准。
-- **WAL checkpoint**：`run-translation.ts:1152` 在 `await Promise.all(workers)` 之后调用 `checkpointWal(storage.db)` → `PRAGMA wal_checkpoint(PASSIVE)`；`storage.ts` `close()` 先 `wal_checkpoint(TRUNCATE)`、再 `PRAGMA optimize`、再 `db.close()`。**没有**每 1000 条周期 checkpoint 的实现。
+- **WAL checkpoint**：`run-translation.ts:1040` 在 `await Promise.all(workers)` 之后调用 `checkpointWal(storage.db)` → `PRAGMA wal_checkpoint(PASSIVE)`；`storage.ts` `close()` 先 `wal_checkpoint(TRUNCATE)`、再 `PRAGMA optimize`、再 `db.close()`。**没有**每 1000 条周期 checkpoint 的实现。
 - **批量事务**：结算事务用 `BEGIN IMMEDIATE`（`run-translation.ts`），`validate-all.ts` 100 行分块事务，`queue.ts` `enqueueMany` 单事务，导入 `runInTransaction`；避免逐行 autocommit（实现事实，未测加速比）。
-- **缓存**：无通用 LRU。仅日志读取缓存 `logsCache` 上限 32、FIFO（`ops-routes.ts:576-623`）；`validate-all.ts:117` 的 `classifyCache` 超过 10000 条整体清空；术语快照 5s TTL（`run-translation.ts:324-347`）；`siblingReuseCache` 为无上限 `Map`（详见 [06-storage-scale.md](06-storage-scale.md)）。
+- **缓存**：无通用 LRU。仅日志读取缓存 `logsCache` 上限 32、FIFO（`ops-log-routes.ts`，由 `ops-routes.ts` 拆出）；`validate-all.ts:117` 的 `classifyCache` 超过 10000 条整体清空；术语快照 5s TTL（`run-translation.ts:214 起`）；`siblingReuseCache` 为无上限 `Map`（详见 [06-storage-scale.md](06-storage-scale.md)）。
 
 ## 压测场景与目标（历史设计目标，未验证）
 

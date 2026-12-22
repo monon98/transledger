@@ -1,11 +1,11 @@
 # 29 · zip 导入与往返导出
 
-> 现状基线：2026-12-22（HEAD e621eca）
+> 现状基线：2026-12-22（HEAD `c6f8040` + A4 文件拆分工作树改动）
 
 实现：`src/application/format/zip.ts`（解析/渲染/打包）、
 `src/presentation/http/routes/task-import-routes.ts`（`POST /tasks/import-zip`）、
-`src/presentation/http/routes/tasks-routes.ts`（`GET /tasks/:id/export?format=zip`）、
-`web/src/main.ts`（`startZipImportFlow` 导入面板与 `waitForImportCompletion` 轮询兜底）。
+`src/presentation/http/routes/tasks/tasks-export-routes.ts`（`GET /tasks/:id/export?format=zip`，A4 自 `tasks-routes.ts` 拆出并归入 `routes/tasks/`）、
+`web/src/import-flow.ts`（`startZipImportFlow` 导入面板与 `waitForImportCompletion` 轮询兜底）。
 
 ## 1 限额
 
@@ -39,7 +39,7 @@ zip 导入与普通导入共用 `runTaskImport`（`src/application/task/task-imp
 
 ## 4 导出（往返，`GET /tasks/:id/export?format=zip`）
 
-路由在 `tasks-routes.ts:101-157`，按 `data/tasks/<id>/manifest.json` 判定并调用 `renderZipFiles`：
+路由在 `tasks-export-routes.ts`（`registerTaskExportRoutes`，A4 前位于 `tasks-routes.ts:101-157`），按 `data/tasks/<id>/manifest.json` 判定并调用 `renderZipFiles`：
 
 - **manifest 门禁**：显式 `format=zip` 时，若 `manifest.json` 缺失、读取失败或 `isZipManifest` 校验不通过，返回 **404 `{ error: 'zip manifest not found' }`**；**不**从条目文件临时兜底重打包。无 `format` 参数且任务无有效 zip manifest 时，不进入 zip 分支，落现有导出分支（JSON 模板/普通 JSON，或在存在 rvpacker 模板时走 rvpacker txt 导出）。`renderZipFiles(manifest, files, targets)`（`zip.ts:507-555`）只接受 `ZipManifest`，不存在「无 manifest 历史任务按条目文件渲染兜底」的现行实现（该旧说法已删除）。
 - 解析过的文件按原路径导出（含公共顶层文件夹层级，如 `pack/a.txt` 仍在 `pack/` 下）。

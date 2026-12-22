@@ -3,7 +3,7 @@
 现状基线：2026-12-22（HEAD e621eca）
 
 本文只定义 **txt 文本格式层**（初版基线 Round 6 a9b9c4a）；zip 导入/打包/清单往返导出归 [29-zip-import-export.md](29-zip-import-export.md)，JSON 结构导出与模板回填在 29 及 `tasks-routes.ts`，二者不在本文重复。实现：`src/application/format/txt.ts`（原 `rvpacker-txt.ts` 改名）、
-`web/src/main.ts` 导入解析、`src/presentation/http/routes/tasks-routes.ts` 导出分发、
+`web/src/import-flow.ts` 导入解析、`src/presentation/http/routes/tasks/tasks-export-routes.ts` 导出分发（A4 自 `main.ts` / `tasks-routes.ts` 拆出并归入 `routes/tasks/`）、
 `src/application/task/task-name.ts` 任务默认命名。
 
 ## 1 结构与分隔符
@@ -45,7 +45,7 @@ JSON 结构不走本层（导出为 `{原文: 译文}` 映射，键=source、值
 
 无可用 txt 模板时 `renderTxtFromEntries` 按 idx 升序从台账渲染 `原文<#>译文`（仅含 `source` 非空且状态不是 `untranslated`/`failed` 的行，无译文写空槽，换行 `\n`）。导出查询 `?format=txt` 为新值，旧值 `?format=rvpacker-txt` 仍可读；落盘模板 `format` 新写 `'txt'`，历史 `'rvpacker-txt'` 模板仍可经 `isTxtTemplate` 校验（要求 `format` 为 `'txt'`/`'rvpacker-txt'`、`separator` 非空字符串、`eol` 为 `'\r\n'` 或 `'\n'`、行只能是 raw 或带 `idx/prefix/segments/hasSeparator` 的 entry）并渲染：`renderTxt` 对 raw 行原样输出，对 entry 行一律 `${prefix}${segments[0] ?? ''}${separator}${清洗后译文或空}`（历史 `hasSeparator:false` 词条行同样补分隔符与当前译文）。
 
-**导出分发（`tasks-routes.ts` `GET /tasks/:id/export`）**：
+**导出分发（`tasks-export-routes.ts` `GET /tasks/:id/export`）**：
 
 - `format` 为空时按原始产物结构分发：`data/tasks/<id>.rvpacker.json` 存在（可读）→ 视为 `txt`；否则若存在合法 zip 清单（`data/tasks/<id>/manifest.json` 且 `isZipManifest`）→ `zip`；否则走 JSON/默认骨架分支。显式 `?format=zip` 走 zip；`?format=txt` 或 `rvpacker-txt` 走本层文本分支；其余走到 JSON 分支（有 JSON 骨架时渲染）。
 - 文本分支：优先读 `data/tasks/<id>.rvpacker.json` 并用 `renderTxt` 渲染（需通过 `isTxtTemplate`）；读取/校验失败则用 `renderTxtFromEntries` 回退。产物写 `data/output/<id>.txt`，登记 artifact `artifact-<id>-rvpacker`（内容指纹 `exportFp` 未变时 `serveCachedArtifact` 直接回缓存流，保留期 `artifactRetentionDays` 默认 7 天）；响应头 `Content-Type: text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="<id>.txt"`。
@@ -56,4 +56,4 @@ JSON 结构不走本层（导出为 `{原文: 译文}` 映射，键=source、值
 `原文件名（不含后缀）-YYMMDD.hhmmss`（本地时间）；无文件名时基名为 `task`。
 实现 `src/application/task/task-name.ts`：`stripFileExtension` 先 trim，取最后一个 `.` 之前部分；点在首字符（如 `.hidden`）或无点时原样；`buildDefaultTaskName` 对空基名回落 `task`。`formatTaskStamp` 用本地时间生成恒 13 字符的 `YYMMDD.hhmmss`（月日时分秒各两位补零，年份取后两位）。`buildDefaultTaskName(fileName, date=new Date())` 返回 `<base>-<stamp>`；显式传入的 `name`/`taskName` 优先，不走本规则（见 `buildDefaultTaskName` 文件头注释与 `task-import-routes.ts` 调用）。
 
-守护进程侧 `buildDefaultTaskName` 由 `task-import-routes.ts` 在无显式 `name`/`taskName` 时使用（文件导入取 `sourceFileName`，zip 导入取 `zipBase`）；前端 `web/src/main.ts` 的 `buildDefaultTaskNameWeb` 按同一规则构造显式任务名（导入与重试两处调用），并通过同一 `hasTxtEntryLine` 规则识别 `<#>`/`|||`。测试锚点：`tests/unit/task/task-name.test.ts`。
+守护进程侧 `buildDefaultTaskName` 由 `task-import-routes.ts` 在无显式 `name`/`taskName` 时使用（文件导入取 `sourceFileName`，zip 导入取 `zipBase`）；前端 `web/src/import-flow.ts` 的 `buildDefaultTaskNameWeb` 按同一规则构造显式任务名（导入与重试两处调用），并通过同一 `hasTxtEntryLine` 规则识别 `<#>`/`|||`。测试锚点：`tests/unit/task/task-name.test.ts`。

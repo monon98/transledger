@@ -54,7 +54,7 @@
 | 账本 `ledger` | SQLite 表 + 索引；翻译运行以事务写结算状态；历史/备份在 `entry_versions`/`entry_backups` | 旧文“追加式”仅可作设计意图；代码中存在更新结算与迁移，不是严格只追加 |
 | 队列 `queue` | SQLite 表；主键 `(task_id, idx)`；`enqueueMany` 单事务；`claimNext` 按 `priority DESC, idx` 取 1 行并置 `claimed`；运行期 `claimBatch` 预读 `LIMIT 200` pending 行，按批置 `claimed` | 未见 keyset/游标分页；旧文“分页/游标 claim”仍未实现 |
 | 大文本/源文件 | 条目文本存 SQLite（`ledger.source/target`、队列相关表）；ZIP 任务输入源文件按需落盘（`data/tasks`/`data/work`） | 内容寻址（hash→文件）和 FS 分片**未实现**（`src` 中未见） |
-| 术语 | SQLite `glossary` 表，含全局/任务级作用域、`normalized_key`/`cluster_id`；运行时快照 5s TTL（`run-translation.ts:324-347`） | 旧文“JSON 导出”未见专门导出实现；离线导出仅面向上游传入的 ledger 行（见 [21-duckdb.md](21-duckdb.md)） |
+| 术语 | SQLite `glossary` 表，含全局/任务级作用域、`normalized_key`/`cluster_id`；运行时快照 5s TTL（`run-translation.ts:214 起`） | 旧文“JSON 导出”未见专门导出实现；离线导出仅面向上游传入的 ledger 行（见 [21-duckdb.md](21-duckdb.md)） |
 | 日志 | pino JSON → stdout + 同步轮转文件（默认单文件 10MB）；旧文件由 `cleanup-jobs.ts` 异步 gzip（>1h）并删除（>30 天，`logRetentionDays` 可配置） | 无 SQLite 日志表；无异步文件写入 |
 | 分析/导出 | 仅离线函数 `exportLedgerForDuckDb` 生成 JSONL+SQL；无 HTTP/CLI 接线、无自动触发 | DuckDB 执行/Parquet 未实现、未验证；详见 [21-duckdb.md](21-duckdb.md) |
 
@@ -68,15 +68,15 @@
 | SQLite 主存储 + JSON 导出 | ⚠️ 部分 | SQLite 主存储为真；JSON 导出仅 `duckdb-export.ts` 离线函数（JSONL+SQL），未接 HTTP/CLI |
 | 权威状态机 | ✅ 已实现 | 条目状态在 `ledger.state`/`state_reason`，任务在 `tasks.status`，队列在 `queue.status`；`audit_log`/`entry_versions`/`entry_backups` 持久化；不依赖 advisory 状态文件 |
 | 任务队列按任务 id | ✅ 已实现 | `queue` 主键 `(task_id, idx)`；领取均带 `task_id` 条件 |
-| WAL checkpoint | ✅ 部分/已实现 | `run-translation.ts:1152` 在 `await Promise.all(workers)` 后调用 `checkpointWal(storage.db)` → `PRAGMA wal_checkpoint(PASSIVE)`；`storage.ts` `close()` 先 `PRAGMA wal_checkpoint(TRUNCATE)` 再 `PRAGMA optimize` 再 `db.close()`。**没有**每 1000 条周期 checkpoint 的代码 |
+| WAL checkpoint | ✅ 部分/已实现 | `run-translation.ts:1040` 在 `await Promise.all(workers)` 后调用 `checkpointWal(storage.db)` → `PRAGMA wal_checkpoint(PASSIVE)`；`storage.ts` `close()` 先 `PRAGMA wal_checkpoint(TRUNCATE)` 再 `PRAGMA optimize` 再 `db.close()`。**没有**每 1000 条周期 checkpoint 的代码 |
 | 崩溃恢复 | ✅ 已实现 | `src/runtime/daemon/cleanup-jobs.ts` `runCleanup`：对 `listRunningTaskIds` 的任务 `setTaskStatus(..., 'pending')` + `resetClaimedQueue(db, taskId)`（claimed 回 pending），并记录 `crash recovery: task ... reset from running to pending` |
-| 有界缓存（LRU） | ⚠️ 仅特定缓存，无通用 LRU | 仅有 `ops-routes.ts:576-623` 日志读取缓存 `logsCache`：上限 32、按插入序 FIFO 淘汰（命中不刷新，并非 LRU）。另有 `validate-all.ts:117` `classifyCache`（>10000 时整表 `clear()`）、`run-translation.ts:324-347` 术语快照 5s TTL（内容不变复用）。未见通用 LRU 实现；`siblingReuseCache` 为无上限 `Map`（见 [20-performance.md](20-performance.md)） |
+| 有界缓存（LRU） | ⚠️ 仅特定缓存，无通用 LRU | 仅有 `ops-log-routes.ts` 日志读取缓存 `logsCache`：上限 32、按插入序 FIFO 淘汰（命中不刷新，并非 LRU）。另有 `validate-all.ts:117` `classifyCache`（>10000 时整表 `clear()`）、`run-translation.ts:214 起` 术语快照 5s TTL（内容不变复用）。未见通用 LRU 实现；`siblingReuseCache` 为无上限 `Map`（见 [20-performance.md](20-performance.md)） |
 | 异步进程（async spawn） | ✅ 已实现（watchdog） | `src/runtime/watchdog/watchdog.ts` 使用异步 `spawn(process.execPath, ['dist/runtime/daemon/server.js'], { stdio: 'inherit', env })`；`src` 中未见 `spawnSync` |
 | Watchdog argv 数组 | ✅ 已实现 | 同上，脚本路径作为数组第二元素传入，不按空白拆分；`MAX_RESTARTS=10`、2s 间隔、退出码 0 结束 |
 | 分页/游标 claim | ⚠️ 未实现 | 单行 `claimNext`（`LIMIT 1`）与 `claimBatch` 窗口 `LIMIT 200`，无 keyset 分页 |
 | 内存预算/LRU 热点 | ⚠️ 未见/规划 | 未见通用 LRU 或统一内存预算机制（`TRANSLATE_MEM_*` 环境变量另见 `env.ts`，与缓存容量控制不是同一实现） |
 | 内容寻址（hash→文件） | ⚠️ 未实现 | 未见 hash→文件存储；条目文本在 SQLite |
-| 流式 JSON 解析 | ⚠️ 未实现 | 导入用 `readFileAsync` 后 `JSON.parse`（manifest/template）或 ZIP buffer 解析；CLI `src/presentation/cli/run.ts:36` 用 `readFileSync(...).split(/\r?\n/)`。只有日志读取使用 `fs.createReadStream` + `readline`（`ops-routes.ts:586-688`，含 `.gz` gunzip 与 4MB tail 窗口），这不等于条目 JSON 流式解析 |
+| 流式 JSON 解析 | ⚠️ 未实现 | 导入用 `readFileAsync` 后 `JSON.parse`（manifest/template）或 ZIP buffer 解析；CLI `src/presentation/cli/run.ts:36` 用 `readFileSync(...).split(/\r?\n/)`。只有日志读取使用 `fs.createReadStream` + `readline`（`ops-log-routes.ts`，含 `.gz` gunzip 与 4MB tail 窗口），这不等于条目 JSON 流式解析 |
 | 冷存储归档 | ⚠️ 未实现 | `src` 中未见冷存储/归档实现 |
 | 多文件单任务 | ✅ 已实现 | `POST /tasks/import-zip`（`task-import-routes.ts:64`）→ `processZipBuffer`（`src/application/format/zip.ts`），manifest `format: 'zip'` 带 `files` 列表 |
 

@@ -25,12 +25,12 @@
 
 ## 成人内容
 
-- 检测器：`content-shield` ^0.8.0（`package.json`）。`src/application/translation/run-translation.ts:1-5` 在模块顶层创建：
+- 检测器：`content-shield` ^0.8.0（`package.json`）。`src/application/translation/run/run-entry-signals.ts:1-8` 在模块顶层创建（A4 起由 `run-translation.ts` 拆出，后归入 `translation/run/`）：
 
   `new ContentShieldDetector({ languages: ['en', 'zh', 'ja'], languageData: { en: EN, zh: ZH, ja: JA }, fuzzyMatching: false, categories: ['sexual'] })`
 
-- `isAdultText`（`run-translation.ts:76-82`）调用 `adultDetector.analyze(text)`，`matches` 非空即视为命中；`batchAdultFlags` 使用 `batchAnalyze`。检测异常按未命中（`false`）处理，不阻断翻译。
-- 检测结果与 `EntryKind` 瞬时路由标签（`entryKindForText`）都只在内存中用于调度，**不落库**，也不写审计记录（`run-translation.ts` 注释约 :70-75；全仓无成人内容审计字段）。
+- `isAdultText`（`run-entry-signals.ts:29-35`）调用 `adultDetector.analyze(text)`，`matches` 非空即视为命中；`batchAdultFlags`（:36-42）使用 `batchAnalyze`。检测异常按未命中（`false`）处理，不阻断翻译。`run-translation.ts` 从该模块导入并重新导出 `isAdultText`，原有测试导入路径不变。
+- 检测结果与 `EntryKind` 瞬时路由标签（`entryKindForText`，`run-entry-signals.ts:22-27`）都只在内存中用于调度，**不落库**，也不写审计记录（`run-entry-signals.ts` 注释；全仓无成人内容审计字段）。
 - 调度：`src/application/scheduler/scheduler.ts` 约 :118-127，若条目带 `adult` 标记，则先过滤出具备 `adult` 能力的候选节点；没有 adult-capable 候选时**回退到全部候选池**，不报错跳过。代码中不存在 `blocked_adult` 任务/条目状态，`src` 全仓检索零命中；旧文档所述「无可用节点时标记 `blocked_adult` 并跳过」不是现状。
 - 旧文档所述「可配置关键词列表 / 未集成现成关键词库 / 人工维护关键词表」已过时：现行为集成 content-shield，使用内置多语言数据，`fuzzyMatching: false`，仅 `sexual` 类别；没有独立的成人关键词配置项。
 - `code` 类条目优先本地翻译节点，无本地节点时回退全池防饿死（`scheduler.ts` 约 :114-121）；这是瞬时标签路由，不是持久化分类。
@@ -39,6 +39,6 @@
 
 - 文本规范化只做 NFC + 去零宽/控制字符 + 裁剪；移除 `\t`/`\n`/`\r` 会改变多行排版，依赖原始换行的格式应在模板/渲染层还原，不能依赖 `normalizeText` 保留。
 - 成人内容识别为 content-shield 的 `sexual` 类别近似分类，不模糊匹配；无命中记录、无人工复核队列。
-- **短词条（<30 字符）多次翻译确认未实现**：现行没有针对短文本的多轮翻译/结果比对流程。仅术语单条翻译存在「未显式指定翻译节点时按优先级取前 3 个已启用节点共识」的 `translateTermConsensus`（`glossary-routes.ts` 约 :205，详见 [12-api.md](12-api.md) 术语节），不要把它泛化为普通短词条规则。
+- **短词条（<30 字符）多次翻译确认未实现**：现行没有针对短文本的多轮翻译/结果比对流程。仅术语单条翻译存在「未显式指定翻译节点时按优先级取前 3 个已启用节点共识」的 `translateTermConsensus`（`glossary-term-translator.ts:101`，详见 [12-api.md](12-api.md) 术语节），不要把它泛化为普通短词条规则。
 - 旧文档提到的独立占位符遮罩/校验纯函数（`src/domain/translation/mask.ts`、`validate.ts`）已在 Round 3 目录重构中删除；现行占位符/标签门禁见 30 号与 `send-text.ts`。
 - UTF-8 批量拼接切分多字节字符的防御属于传输/解码层，不在 `normalizeText` 内；相关约束以实际解码路径和门禁实现为准（本文未展开验证）。

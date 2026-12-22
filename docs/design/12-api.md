@@ -32,7 +32,7 @@
 | POST | `/auth/ws-ticket` | 认证开启时需 Bearer；→ `{ticket,expiresIn:60}` |
 | GET | `/ws` | WebSocket；认证开启时必须 `?ticket=`；见下文 |
 
-### 任务（`task-import-routes.ts`、`tasks-routes.ts`）
+### 任务（`task-import-routes.ts`、`tasks-routes.ts`、`tasks-export-routes.ts`）
 
 | 方法 | 路径 | 要点 |
 |---|---|---|
@@ -80,7 +80,7 @@
 | POST | `/glossary/:term/translate-single` | 单术语翻译；未指定节点时取前 3 个启用节点共识，指定节点则直写 manual；在途并发 `{ok:false,busy:true}` |
 | POST | `/glossary/:term/retranslate-affected` | 同步标记受影响词条；默认跳过 `no_translation` 与人工台账，`taskId` 限定范围；支持 `includeNoTranslation/includeManual` |
 
-### 账本 / 审校（`ledger-routes.ts`）
+### 账本 / 审校（`ledger-routes.ts` 入口 + `routes/ledger/` 子模块）
 
 | 方法 | 路径 | 要点 |
 |---|---|---|
@@ -97,7 +97,7 @@
 | POST | `/ledger/:taskId/:idx/translate-candidates` | 并行请求启用节点生成候选 → `{ok:true,source,candidates:[{nodeId,text}],missingNodes}`；不改账本 |
 | POST | `/ledger/:taskId/:idx/apply-translation` | 人工采纳 `{text,nodeId?}` → `{ok:true,changed,backupSaved}`；等于原文落 `kept_original/manual_keep`，否则 `translated/origin=manual` |
 
-### 代理池（`proxy-routes.ts`，16 条）
+### 代理池（`proxy-routes.ts` 入口 + `routes/proxy/` 子模块，16 条）
 
 | 方法 | 路径 | 要点 |
 |---|---|---|
@@ -118,7 +118,7 @@
 | POST | `/proxy/set-active` | `{id,active}`；活动池满（max 10）→ `{error:'active pool full (max 10)'}`；成功 `{ok:true}` |
 | POST | `/proxy/pick` | 按当前策略选取代理 → `{endpoint}`（可为 null） |
 
-### 审计 / 日志 / 产物 / 设置（`ops-routes.ts`，19 条）
+### 审计 / 日志 / 产物 / 设置（`ops-routes.ts` 入口 + `ops-artifact-routes.ts` / `ops-settings-routes.ts` / `ops-log-routes.ts`）
 
 | 方法 | 路径 | 要点 |
 |---|---|---|
@@ -158,7 +158,7 @@
 - `POST /tasks/import-zip`：multipart（字段 `profile`/`name`/`taskName`/`id`/`targetLang`/`skipTermAnalysis`/`baseTaskId`/`base_task_id`/`forceReanalyzeTerms` + `file`，字段与文件顺序无关）；`targetLang` 的取值、缺省（显式 → 基任务 → 全局导入默认）、继承与报错规则同上（字段为普通表单文本，缺省/空白视为未传）；前端省略 `targetLang` 以便后端在创建时解析全局默认或基任务；限额、格式判定、报告与留存见 [29-zip-import-export.md](29-zip-import-export.md)。缺文件/读取失败/zip 解析或限额错误 400；无可用条目 400 `{ok:false,error:'no-matching-files',message,report}`；重复 id 409；成功 `{id,name,importing:true,report:{files,totalEntries}}`。
 - `GET /tasks/:id/export`：`format=zip|txt|json`。显式 `format=zip` 依赖 `data/tasks/<id>/manifest.json`，缺失/读取失败/非有效 manifest 返回 **404 `{error:'zip manifest not found'}`**，不做兜底重打包；无格式且无有效 zip manifest 时不走 zip 分支，落 rvpacker txt（存在模板时）或 JSON 导出。无格式且无 zipManifest 时默认 JSON 导出分支。详见 29 号 §4。
 - `GET /tasks/:id/progress`：进度查询（任务页与导入轮询使用；`waitForImportCompletion` 约每 1200ms 轮询）。
-- `POST /tasks/:id/run`：启动或恢复翻译；仅 `pending`、`paused`、`failed`、`done` 可启动，且术语分析必须完成、任务不得处于导入中/`pending_delete`/`cancelled` 等。数据库状态与运行中任务集合共同防重入；缺失、导入中、运行中、`pending_delete`、`cancelled` 等返回 `{ok:false,error,message}`（检查后被并发改状态返回 `task-state-changed`）。成功先原子转 `running`，再异步启动 worker，响应 `{ok:true,id,targetLang}`。**目标语言**：请求体可选 `{targetLang}`；显式值须在白名单内（空白视为未传），不支持值以 HTTP 400 返回 `{ok:false,error:'unsupported-target-lang',message}`。未传时沿用任务保存的 `target_lang`（旧任务无值或未知值回落 `zh-CN`，**不读取全局导入默认**）；若显式语言与任务已保存值不同且任务已有非空译文，拒绝并返回 `{ok:false,error:'target-lang-locked',message}`（提示已有译文，需新建任务）；尚无译文的旧任务首次启动可在白名单内选择并持久化。任务开始后，译文生成、重译、产物登记与审校候选请求统一使用该语言。**每次受理都会在 `run-translation.ts:292` 调用 `applyProxySettingsSnapshot()`，把待应用代理设置快照应用到运行池**（因此 `POST /proxy/settings`/`max-parallel`/`max-active` 的改动在下次 run 生效）。
+- `POST /tasks/:id/run`：启动或恢复翻译；仅 `pending`、`paused`、`failed`、`done` 可启动，且术语分析必须完成、任务不得处于导入中/`pending_delete`/`cancelled` 等。数据库状态与运行中任务集合共同防重入；缺失、导入中、运行中、`pending_delete`、`cancelled` 等返回 `{ok:false,error,message}`（检查后被并发改状态返回 `task-state-changed`）。成功先原子转 `running`，再异步启动 worker，响应 `{ok:true,id,targetLang}`。**目标语言**：请求体可选 `{targetLang}`；显式值须在白名单内（空白视为未传），不支持值以 HTTP 400 返回 `{ok:false,error:'unsupported-target-lang',message}`。未传时沿用任务保存的 `target_lang`（旧任务无值或未知值回落 `zh-CN`，**不读取全局导入默认**）；若显式语言与任务已保存值不同且任务已有非空译文，拒绝并返回 `{ok:false,error:'target-lang-locked',message}`（提示已有译文，需新建任务）；尚无译文的旧任务首次启动可在白名单内选择并持久化。任务开始后，译文生成、重译、产物登记与审校候选请求统一使用该语言。**每次受理都会在 `run-translation.ts:161` 调用 `applyProxySettingsSnapshot()`，把待应用代理设置快照应用到运行池**（因此 `POST /proxy/settings`/`max-parallel`/`max-active` 的改动在下次 run 生效）。
 - `POST /tasks/:id/pause|cancel`：仅接受数据库中为 `running` 且有后台 worker 的任务；不存在/非运行返回 `{ok:false,error:'not running',message}`，受理返回 `{ok:true,stopping:true}`。这里只登记停止请求，不提前改终态；worker 在当前批次边界停止并回滚未完成认领后，才写入 `paused`/`cancelled` 并广播。
 - `POST /tasks/pause-all`：遍历运行中的任务集合，仅对数据库状态仍为 `running` 的任务登记暂停请求，返回 `{ok:true,affected}`；终态由各 worker 在批次边界写入。
 - `POST /tasks/:id/resume`：旧兼容路径，不再直接改 `running` 或启动 worker；任务存在时返回 `{ok:false,error:'use-run',message:'请使用「开始翻译」恢复任务'}`；恢复统一使用 `POST /tasks/:id/run`。
@@ -188,23 +188,23 @@
 - `DELETE /glossary/:term`：删除术语（无 body 或可选 JSON body；`taskId`/`retranslateAffected` 支持 query 与 body）；同步联动重置与异步标记 `retranslateAffected=1` 均默认跳过人工台账条目与 `no_translation`，`includeManual=true` 才纳入人工条目，返回或广播 `skippedManual`（异步完成广播 `glossary-retranslate-done`）；写审计 `glossary.delete`。
 - `POST /glossary/batch-delete`：body `{maxCount?,max_count?,scope?,taskId?,task_id?}`（additionalProperties false），`maxCount` 必须为有限数且 ≥0，否则 `{ok:false,error:'maxCount 无效'}`。只删除 `kind=candidate`、`COALESCE(count,1) <= maxCount` 且 `source` 非 `'manual'` 的词条；`scope = body.scope ?? body.taskId ?? body.task_id`：未给出或 `'all'` 时跨全部作用域（日志/审计记 `scope:'all'`），`'global'` 或空串只处理全局术语（`task_id` 为 NULL/空），其它非空字符串作为任务 ID 限定该任务。写审计 `glossary.batch-delete`（target `batch-delete`，任务范围的 taskId 为该任务，其余为空串），返回 `{ok:true,deleted,maxCount}`。
 - `POST /glossary/:term/translate`：按术语标记源文命中词条需重译（不翻译术语本身）；默认跳过人工台账条目，body/query `includeManual=true` 才强制纳入，返回 `{ok,affected,skippedManual}` 并写审计 `glossary.translate`。
-- `POST /glossary/:term/translate-single`：单术语翻译。未指定翻译节点时按翻译节点优先级取前 3 个已启用翻译节点共识（`translateTermConsensus`，`glossary-routes.ts` 约 :212），返回带票候选及 `attempted/errors/sampled/unanimous`，供前端区分一致共识与部分节点失败；指定翻译节点时只写 `fixed`，单节点失败默认最多尝试 5 次且仍只调用该节点；显式指定节点落库写 `target_source=manual/target_node_id/reviewed_at`；同作用域+术语在途并发返回 `{ok:false,busy:true}`。写审计 `glossary.translate-single`。**目标语言**：任务作用域使用该任务的 `target_lang`，全局/`all` 作用域使用 `zh-CN`；新增空 fixed 的自动翻译同样遵循此规则（`targetLangForScope`）。
+- `POST /glossary/:term/translate-single`：单术语翻译。未指定翻译节点时按翻译节点优先级取前 3 个已启用翻译节点共识（`translateTermConsensus`，`glossary-term-translator.ts:101`），返回带票候选及 `attempted/errors/sampled/unanimous`，供前端区分一致共识与部分节点失败；指定翻译节点时只写 `fixed`，单节点失败默认最多尝试 5 次且仍只调用该节点；显式指定节点落库写 `target_source=manual/target_node_id/reviewed_at`；同作用域+术语在途并发返回 `{ok:false,busy:true}`。写审计 `glossary.translate-single`。**目标语言**：任务作用域使用该任务的 `target_lang`，全局/`all` 作用域使用 `zh-CN`；新增空 fixed 的自动翻译同样遵循此规则（`targetLangForScope`，`glossary-change-helpers.ts:41`）。
 - `POST /glossary/translate-all`：异步一键翻译当前作用域 `fixed` 术语（多节点共识，只写 fixed；默认跳过 `target_source=manual` 人工译文，请求 `overwriteManual:true` 才覆盖与确认后传 `overwriteManual=true`）；请求的目标语言按作用域解析（任务作用域为任务语言，全局/全部为 `zh-CN`）；响应、任务进度与结果含 `skippedManual`（人工术语 + 联动重置时跳过的人工台账），返回 `{jobId,total,job}`，同作用域运行中复用任务。写审计 `glossary.translate-all`。
 - `POST /glossary/translate-pending`：异步批量补译空 `fixed` 术语（只处理空 fixed，不覆盖已有译文；同作用域运行中复用任务；目标语言按每条术语所属作用域解析——任务级术语用所属任务语言、全局术语用 `zh-CN`；任务进度/结果含联动重置跳过的人工台账计数 `skippedManual`）。写审计 `glossary.translate-pending`（补译任务完成时由 `system` 写审计）。
 - `GET /glossary/translate-jobs/:jobId`：查询一键翻译/批量补译任务进度与结果（含 `skippedManual`）；`POST /glossary/translate-jobs/:jobId/cancel`：取消运行中任务。
 - `GET /glossary/conflicts`：术语冲突检测（kind/target 冲突 + 仅大小写不同提醒）。
 - `POST /glossary/:term/retranslate-affected`（query/body `taskId` 限定范围）：同步标记受影响词条。默认跳过 `no_translation` 与人工条目（`origin='manual'`/`state_reason='manual_keep'`）；显式 `includeNoTranslation=1/true` 时含 `no_translation`，`includeManual=1/true` 时含人工条目并一并强制重置；响应含 `skippedManual`（其余计数字段以路由实际返回为准，本文未逐一展开），写审计 `glossary.retranslate-affected`（meta 含 `includeManual/skippedManual`）。
 
-## 代理池契约（补充 `proxy-routes.ts` 现行实现）
+## 代理池契约（补充 `proxy-routes.ts` 入口 + `routes/proxy/` 现行实现）
 
-- `GET /proxy`（约 :271-284）：实际字段为 `enabled,maxParallel,maxActive,pickStrategy,refreshIntervalMs,autoRefresh,pingIntervalMs,thresholds,endpoints,subscriptions,subscriptionUrls,refreshProgress`。`endpoints` 按健康优先、`priority` 降序、延迟升序排列，未知延迟按 99999 处理，输出不含 `username/password` 仅 `hasCredentials`。`refreshProgress` 初始 `{active:false,total:0,completed:0,currentUrl:null,startedAt:0,finishedAt:null}`，刷新订阅时更新；页面约每 700ms 轮询。
-- **待应用快照语义**：`POST /proxy/settings`（约 :452-459）用 `validateProxySettingsPatch(req.body, effectiveProxySettings())` 校验后写入 `pendingProxySettings` 并持久化，**不立即应用到运行中的代理池**，成功返回 `{ok:true,applied:false,settings}`，`settings` 是当前有效设置；非法返回 `{error}` 且不产生部分更新；未知顶层属性由 schema 返回 400。`POST /proxy/max-parallel`、`POST /proxy/max-active` 同样只写待应用快照并返回 `{ok:true,applied:false,maxParallel}` / `{ok:true,applied:false,maxActive}`。`GET /proxy/settings` 的 `pending` 表示存在快照；`GET /proxy` 仍展示当前有效值直到应用。**快照在下一次 `POST /tasks/:id/run` 时由 `applyProxySettingsSnapshot()` 应用**（`run-translation.ts:292`）。
+- `GET /proxy`（`routes/proxy/proxy-core-routes.ts:27-40`）：实际字段为 `enabled,maxParallel,maxActive,pickStrategy,refreshIntervalMs,autoRefresh,pingIntervalMs,thresholds,endpoints,subscriptions,subscriptionUrls,refreshProgress`。`endpoints` 按健康优先、`priority` 降序、延迟升序排列，未知延迟按 99999 处理，输出不含 `username/password` 仅 `hasCredentials`。`refreshProgress` 初始 `{active:false,total:0,completed:0,currentUrl:null,startedAt:0,finishedAt:null}`，刷新订阅时更新；页面约每 700ms 轮询。
+- **待应用快照语义**：`POST /proxy/settings`（`routes/proxy/proxy-core-routes.ts:83-90`）用 `validateProxySettingsPatch(req.body, effectiveProxySettings())` 校验后写入 `pendingProxySettings` 并持久化，**不立即应用到运行中的代理池**，成功返回 `{ok:true,applied:false,settings}`，`settings` 是当前有效设置；非法返回 `{error}` 且不产生部分更新；未知顶层属性由 schema 返回 400。`POST /proxy/max-parallel`、`POST /proxy/max-active` 同样只写待应用快照并返回 `{ok:true,applied:false,maxParallel}` / `{ok:true,applied:false,maxActive}`。`GET /proxy/settings` 的 `pending` 表示存在快照；`GET /proxy` 仍展示当前有效值直到应用。**快照在下一次 `POST /tasks/:id/run` 时由 `applyProxySettingsSnapshot()` 应用**（`run-translation.ts:162`）。
 - `POST /proxy/settings` 可部分合并字段：`refreshIntervalMs?, autoRefresh?, pingIntervalMs?, maxProxyRetries?, thresholds?, maxParallel?, maxActive?, pickStrategy?`。范围：`refreshIntervalMs` 60000–86400000；`pingIntervalMs` 10000–2147483647；`maxProxyRetries` ≥0；`maxParallel/maxActive` ≥1；`pickStrategy` 仅 `latency_rr/round_robin/fastest`；阈值仅允许 `pingDegraded/pingUnhealthy/pingRemove/subscriptionFailRemove` 且均为安全整数 ≥1，前三者须满足 降级 ≤ 不健康 ≤ 移除。整数字段须为安全整数；schema 已声明顶层数字/布尔字段，沿用默认 AJV 配置时顶层数字字符串会先被强制转换（如 `"60000"` 转为 60000），转换后仍须通过校验；`thresholds` 子字段未声明 schema 类型，不参与强制转换，须直接传数字。详见 [32-proxy-pool.md](32-proxy-pool.md)。
-- `POST /proxy/enabled`（约 :285-291）：schema `{enabled:boolean}` 必填、additionalProperties false；独立即时切换 `enabled` 并保存，返回 `{enabled}`（不进入待应用快照）。
+- `POST /proxy/enabled`（`routes/proxy/proxy-core-routes.ts:42-48`）：schema `{enabled:boolean}` 必填、additionalProperties false；独立即时切换 `enabled` 并保存，返回 `{enabled}`（不进入待应用快照）。
 - `POST /proxy/max-parallel` / `max-active`：schema number、additionalProperties false；非有限数或 <1 返回 `{error:'invalid maxParallel'}` / 对应错误；见上「待应用快照」。
-- `POST /proxy/add-endpoint`（约 :312-321）：schema 必填 `host`（string）、`port`（number）、`protocol`（string），可选 `username`/`password`（string），additionalProperties false。`host` 只接受主机名/IPv4/方括号 IPv6（去空白、转小写），`port` 为 1–65535 的整数，`protocol` 仅 `http/socks5`；凭据可选，密码不能脱离用户名。成功保存并返回 `{ok:true,endpoint,total}`，`endpoint` 只含 `hasCredentials` 不回传凭据明文；业务校验失败（含同协议+主机+端口已存在、覆盖原端点被拒绝）返回 `{error}`；缺必填/类型不符/未知字段由 Fastify schema 返回 400。详见 [32-proxy-pool.md](32-proxy-pool.md) §2.0。
+- `POST /proxy/add-endpoint`（`routes/proxy/proxy-core-routes.ts:72-81`）：schema 必填 `host`（string）、`port`（number）、`protocol`（string），可选 `username`/`password`（string），additionalProperties false。`host` 只接受主机名/IPv4/方括号 IPv6（去空白、转小写），`port` 为 1–65535 的整数，`protocol` 仅 `http/socks5`；凭据可选，密码不能脱离用户名。成功保存并返回 `{ok:true,endpoint,total}`，`endpoint` 只含 `hasCredentials` 不回传凭据明文；业务校验失败（含同协议+主机+端口已存在、覆盖原端点被拒绝）返回 `{error}`；缺必填/类型不符/未知字段由 Fastify schema 返回 400。详见 [32-proxy-pool.md](32-proxy-pool.md) §2.0。
 - `POST /proxy/import` `{yaml, subscriptionUrl?}`；`POST /proxy/import-url` `{url}` → `{imported,updated,total,subscription}`；`POST /proxy/remove-subscription` `{url}`（可选 `removeEndpoints`）→ `{removedSubscription,affectedEndpoints,subscriptions}`（默认不删端点）；`POST /proxy/refresh` `{url?}` → `{imported,updated,removedSubscriptions,failures:[{url,error,failCount,removed}],total}`，刷新全部进行中再次请求返回 `{error,busy:true,refreshProgress}`；`POST /proxy/refresh-subscription` `{url}` → 成功 `{url,imported,removed:false,removedSubscriptions:[],failures:[],total}`，失败必返 `error/lastError/failCount`，达阈值自动移除时 `removed:true` 且 `error` 明示原因、不再返回成功。
-- `POST /proxy/health`（约 :475-485）：`await proxyPool.healthCheck()`（ping 降级/补齐/兜底），自动移除端点写 `system` 审计 `endpoint_removed_ping_failed`，保存并返回 `{endpoints}`。
+- `POST /proxy/health`（`routes/proxy/proxy-core-routes.ts:108-117`）：`await proxyPool.healthCheck()`（ping 降级/补齐/兜底），自动移除端点写 `system` 审计 `endpoint_removed_ping_failed`，保存并返回 `{endpoints}`。
 - `POST /proxy/delete-endpoint`：缺 `id` 返回 `{error:'id required'}`，成功 `{total}`；`POST /proxy/set-active`：缺 id 报错，活动池已满（上限 10）返回 `{error:'active pool full (max 10)'}`，成功 `{ok:true}`；`POST /proxy/pick` 返回 `{endpoint}`（可能 null）。
 - **出口 IP 限流与选路策略（现行）**：`src/application/proxy/proxy-fetch.ts:153-169` 实现按出口的令牌桶 `acquireIpToken(key)`：`PROXY_IP_RATE_PER_SEC` 默认 **10** 令牌/秒（≤0 关闭限流），`PROXY_IP_BURST` 默认 **20**（下限 1）；桶按时间补充至上限，不足时 50–100ms 轮询等待令牌。调用点约 :187 显式传入 proxy 时以 `proxy.host:proxy.port` 为键，:206 从池取得的端点以 `endpoint.id` 为键。`src/application/proxy/proxy-pool.ts:274` 默认 `pickStrategy = 'latency_rr'`；`:699-711` 的 `pick()` 仅考虑启用且健康端点，优先已激活健康端点（为空回退全部健康端点，再为空返回 undefined），先取未达 `maxParallel` 软门控的候选，全达上限回退全集；`fastest` 取延迟最低者，`round_robin` 按原序轮转，`latency_rr` 按延迟升序后轮转。旧文档「无 per-IP 令牌桶/轮换策略配置/代理启用默认」相关断言已过时：现已有 IP 桶与三种选路策略；仍没有独立凭据管理/轮换端点。
 - 翻译失败类型不新增路由，通过 `ledger.error` 前缀（如 `node_error: timeout`）暴露。
@@ -262,7 +262,7 @@
 - `GET /ws`：唯一的实时信道（WebSocket）；**不存在 SSE `/events`，也没有事件回放/补发**。
 - 连接前认证：认证开启时先 `POST /auth/ws-ticket`（Bearer）→ `{ticket,expiresIn:60}`，再连 `ws(s)://<host>/ws?ticket=<ticket>`；ticket 一次消费，缺/错/过期返回 401 `{error:'unauthorized'}`。认证关闭时直接连 `/ws`。连接建立后服务器立即发 `{type:'hello'}`。
 - 服务器定时广播：`src/presentation/http/ws-push.ts` 约 :10-20 每 3000ms 向所有连接广播 `{type:'progress',tasks,nodes,ts:number}`。任务相关事件（如 `task-import-progress`、`task-imported`、`task-created`、`task-done`、`task-failed`）由路由/运行时另行广播；不推送日志流。
-- 前端现状（静态核对，未浏览器实测）：`web/src/main.ts:627-807` 已有 `fetchWsTicket()`、`connectWs()`（ticket 握手、onopen/onclose 维护 `state.wsConnected` 与断线横幅、首次失败清票立即重试一次、其后 3000ms 重连）以及对应消息处理；但 `web/src/main.ts` **没有首次调用 `connectWs()`**，当前页面不会实际建立 WS，`state.wsConnected` 持续为 false。任务页由约 4000ms 的 `tasksFallbackPoller` 轮询兜底（仅存在活跃任务且页面可见时），导入由 `waitForImportCompletion` 轮询兜底，其余页面按进入/手动刷新加载。详见 [11-web-ui.md](11-web-ui.md)「实时推送」。
+- 前端现状（静态核对，未浏览器实测）：`web/src/main.ts:231-405` 已有 `fetchWsTicket()`、`connectWs()`（ticket 握手、onopen/onclose 维护 `state.wsConnected` 与断线横幅、首次失败清票立即重试一次、其后 3000ms 重连）以及对应消息处理；但 `web/src/main.ts` **没有首次调用 `connectWs()`**，当前页面不会实际建立 WS，`state.wsConnected` 持续为 false。任务页由约 4000ms 的 `tasksFallbackPoller` 轮询兜底（仅存在活跃任务且页面可见时），导入由 `web/src/import-flow.ts` 的 `waitForImportCompletion` 轮询兜底，其余页面按进入/手动刷新加载。详见 [11-web-ui.md](11-web-ui.md)「实时推送」。
 
 ## 未实现 / 规划（旧文档提及但无路由）
 

@@ -6,7 +6,7 @@
 
 1. **结构化运行日志（pino）**：`src/infrastructure/logging/logger.ts`。全进程单一日志流：`FanoutStream` 把同一份 JSON 行同时写到 `process.stdout` 与一个 `RotatingFileStream`（`logger.ts:92-97`），文件路径为 `LOG_PATH`（默认 `data/daemon.log`），不是「每任务一个日志文件」。级别由 `env.LOG_LEVEL` 决定（未设置时 production 为 `info`，其余为 `debug`）。
 2. **审计日志（`audit_log` 表）**：应用层追加的操作记录，可按条件查询、导出 CSV；**不是**密码学不可篡改（无签名/哈希链）。
-3. **翻译轨迹（`ledger` 表）**：每条翻译的来源、翻译节点、尝试次数、耗时与结果。现行运行时用 `origin` 字段表示译文来源，取值 `free`/`reused`/`imported`/`manual`（`src/infrastructure/storage/repositories/ledger.ts` 约 :17、:32-39；写入见 `run-translation.ts:875`、`task-import-service.ts:319`、`:321`）；翻译节点 id 在 `node_id`。`channel`（及 `plain`/`glossary`/`fixed`）是旧库遗留列/旧语义，现行 `ledger` schema 已无该列（`migrations.ts` 仅在旧数据回填迁移中读取旧 `channel`），不得再当作现行运行时字段。
+3. **翻译轨迹（`ledger` 表）**：每条翻译的来源、翻译节点、尝试次数、耗时与结果。现行运行时用 `origin` 字段表示译文来源，取值 `free`/`reused`/`imported`/`manual`（`src/infrastructure/storage/repositories/ledger.ts` 约 :17、:32-39；写入见 `run-translation.ts:700`、`task-import-service.ts:319`、`:321`）；翻译节点 id 在 `node_id`。`channel`（及 `plain`/`glossary`/`fixed`）是旧库遗留列/旧语义，现行 `ledger` schema 已无该列（`migrations.ts` 仅在旧数据回填迁移中读取旧 `channel`），不得再当作现行运行时字段。
 
 ## 日志写入与轮转（现行）
 
@@ -43,7 +43,7 @@
 - 页面把 Pino JSON 行解析为本地时间（含毫秒）、级别、消息与字段；额外字段可展开查看嵌套对象/数组，长原文可复制。非 JSON、截断或解析失败的行保留原始文本。
 - 查询偏好（每页条数、关键词、级别、全部日期）持久化到 `localStorage('translate.logsPrefs.v1')`；旧 `logSearch`/`logLevel` 键在无新偏好或新偏好损坏时作为回退。加载失败保留上次成功结果，显示错误和「重试」；过期请求不覆盖新结果。
 - 手动刷新调用 `GET /logs`；`POST /logs/refresh` 只返回 `{ ok: true, refreshedAt }`，不读文件、不执行清理。
-- `GET /logs`（`ops-routes.ts`）：无 `limit`/`offset`/`date`/`q`/`level`/`tail` 任一参数时保持旧契约，返回最近最多 100 条原始行数组；带任一参数时返回 `{ date, lines, total, offset, limit }`。`limit` 默认 100、夹紧 1–1000；`offset` 默认 0；`q` 对整行原文做不区分大小写的字面搜索；`level` 为最低严重级别（也接受 pino 数字/trace/fatal，`all` 等同不过滤）；`tail=1`（或 `true`）只读主日志文件并返回末尾最多 `limit` 条匹配记录（忽略 `offset`）。按日期或关键词查询（非 tail）时纳入匹配的轮转文件（含 `.gz` 流式解压）；结果按文件 mtime/size 指纹缓存，最多 32 个参数组合。tail 从末尾 4MB 窗口开始扩展，超过 64MB 窗口时 `total` 是窗口内下界。读取异常时有分页参数返回空页结构（`total:0`），旧模式返回空数组。
+- `GET /logs`（`ops-log-routes.ts`）：无 `limit`/`offset`/`date`/`q`/`level`/`tail` 任一参数时保持旧契约，返回最近最多 100 条原始行数组；带任一参数时返回 `{ date, lines, total, offset, limit }`。`limit` 默认 100、夹紧 1–1000；`offset` 默认 0；`q` 对整行原文做不区分大小写的字面搜索；`level` 为最低严重级别（也接受 pino 数字/trace/fatal，`all` 等同不过滤）；`tail=1`（或 `true`）只读主日志文件并返回末尾最多 `limit` 条匹配记录（忽略 `offset`）。按日期或关键词查询（非 tail）时纳入匹配的轮转文件（含 `.gz` 流式解压）；结果按文件 mtime/size 指纹缓存，最多 32 个参数组合。tail 从末尾 4MB 窗口开始扩展，超过 64MB 窗口时 `total` 是窗口内下界。读取异常时有分页参数返回空页结构（`total:0`），旧模式返回空数组。
 - 日志保留期与写入级别设置位于运行日志页；客户端把保留期调低时需确认（更早的运行日志与审计记录将到期清理）。
 - 实时推送（`/ws`）只推任务、翻译节点与进度状态，不推送日志流；日志更新由运行日志页按上述拉取方式获取。
 - 审计页（`web/src/pages/audit.ts`，位于「审计日志」）：按本地日期分组的六列表格，操作者/动作/结果/备注中文化、未知值原样展示，长目标可点击回填关键词、任务 ID 可点击回填任务筛选；行内展开备注详情或原始文本回退。筛选支持关键词、任务 ID、操作者、动作、结果、起止日期，可重置；每页 20/50/100；筛选与每页条数存 `localStorage('auditFilters')`（页码不持久化，刷新回第一页）。支持导出当前筛选 CSV，加载中/失败保留旧数据并提供重试；仅在本页加载与刷新，可选 15 秒自动刷新，切走或标签页隐藏即停止，返回后恢复；过期请求不覆盖新结果。

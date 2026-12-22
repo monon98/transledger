@@ -1,11 +1,11 @@
 # 32 · 代理池
 
-现状基线：2026-12-22（HEAD e621eca）
+现状基线：2026-12-23（HEAD c6f8040 + 代理/账本路由续拆工作树）
 
 > 本文是代理池域的**单一权威入口**：上半部分（§0 概览）一页看懂全链路；下半部分（§1–§6 详细）按代码事实逐层展开。
 > 旧文档中与代理池有关的段落已被本文取代，判据与默认值以本文与代码为准（多处旧默认值已过期，见 §3、§5）。
 > 维护约定（2026-12-13）：代理池主题全局只维护本文一份；后续新增订阅/健康/调度集成规则只补本文对应层，不再回写旧文档。
-> 代码锚点：池 `src/application/proxy/proxy-pool.ts`、路由 `src/presentation/http/routes/proxy-routes.ts`、持久化 `src/infrastructure/storage/repositories/proxy.ts` + `migrations.ts`、调度集成 `src/application/translation/run-translation.ts`、UI `web/src/pages/proxy.ts`。
+> 代码锚点：池 `src/application/proxy/proxy-pool.ts`、纯函数订阅解析 `src/application/proxy/proxy-subscription-parser.ts`、路由入口 `src/presentation/http/routes/proxy-routes.ts` + 实现 `routes/proxy/proxy-state.ts`、`proxy-runtime.ts`、`proxy-core-routes.ts`、`proxy-subscription-routes.ts`、持久化 `src/infrastructure/storage/repositories/proxy.ts` + `migrations.ts`、调度集成 `src/application/translation/run-translation.ts`、UI `web/src/pages/proxy.ts`。
 
 ## 0. 概览：一页看懂代理池
 
@@ -29,10 +29,10 @@ flowchart TD
 | 层 | 回答的问题 | 代码 | 详细节 |
 | --- | --- | --- | --- |
 | 数据模型 | 端点/订阅/设置存什么？ | `migrations.ts`、`repositories/proxy.ts`、`proxy-pool.ts` 类型 | §1 |
-| 订阅管理 | 怎么导入、刷新、删除、自动移除？ | `createProxyPool` 订阅函数、`proxy-routes.ts` 订阅端点 | §2 |
+| 订阅管理 | 怎么导入、刷新、删除、自动移除？ | `createProxyPool` 订阅函数、`routes/proxy/proxy-subscription-routes.ts` 订阅端点 | §2 |
 | 健康检查 | 怎么 ping、降级、移除、补齐备选？ | `healthCheck` / `finalPing`（`proxy-pool.ts`） | §3 |
 | 调度集成 | 代理怎么供翻译运行？ | `run-translation.ts` 认领与失败循环 | §4 |
-| 配置项 | 默认值与何时生效？ | `proxy-routes.ts` settings 校验 + 待应用快照、池默认值 | §5 |
+| 配置项 | 默认值与何时生效？ | `routes/proxy/proxy-core-routes.ts` settings 校验 + `proxy-state.ts` 待应用快照、池默认值 | §5 |
 | UI | 代理页怎么展示与编辑？ | `web/src/pages/proxy.ts`、`web/src/utils.ts` `epStatus` | §6 |
 
 ## 1. 详细：数据模型
@@ -68,7 +68,7 @@ flowchart TD
 
 ### 1.3 `proxy_settings`（键值设置）
 
-`key TEXT PK, value TEXT`（均为字符串，数字由代码 `Number()` 还原）。启动时逐键恢复到池，写盘键共 12 个：`enabled`、`max_parallel`、`max_active`、`refresh_interval_ms`、`auto_refresh`、`ping_interval_ms`、`max_proxy_retries`、`ping_degraded_threshold`、`ping_unhealthy_threshold`、`ping_remove_threshold`、`subscription_fail_remove_threshold`、`pick_strategy`（`proxy-routes.ts` `saveProxy`，`:161-175`）。
+`key TEXT PK, value TEXT`（均为字符串，数字由代码 `Number()` 还原）。启动时逐键恢复到池，写盘键共 12 个：`enabled`、`max_parallel`、`max_active`、`refresh_interval_ms`、`auto_refresh`、`ping_interval_ms`、`max_proxy_retries`、`ping_degraded_threshold`、`ping_unhealthy_threshold`、`ping_remove_threshold`、`subscription_fail_remove_threshold`、`pick_strategy`（`routes/proxy/proxy-state.ts` `save`，`:100-124`）。
 
 ### 1.4 持久化方式
 
@@ -107,7 +107,7 @@ flowchart TD
 
 ### 2.4 定时自动刷新
 
-两个独立定时器（`proxy-routes.ts`，`setTimeout` 自重臂）：
+两个独立定时器（`routes/proxy/proxy-runtime.ts` 的 `runPingLoop` `:20-37` / `runRefreshLoop` `:40-59`，由 `start` `:113-116` 各以 `setTimeout` 启动并自重臂）：
 
 - 订阅刷新：`enabled && autoRefresh` 才执行 `refreshAll`；间隔 `refreshIntervalMs`（池当前值，被待应用快照延迟到下次 run，见 §5）。`autoRefresh` 与刷新间隔归入代理页顶部的统一设置区，随编辑态启用/禁用并一起原子保存；代理启用开关 `proxyToggle` 是唯一独立即时保存的控件。
 - Ping：`enabled` 才执行 `healthCheck`；间隔 `pingIntervalMs`（同上待应用语义）。两路均完成后 `saveProxy()` 落盘。
@@ -150,7 +150,7 @@ flowchart TD
 
 ## 5. 详细：配置项
 
-来源分三层：`config/default.json` 只有总开关 `proxyEnabled:false`（经 `env.PROXY_ENABLED` 注入建池）；阈值不在 `config/default.json`，而是池内设置字段/常量（`thresholds.pingDegraded/...`，`createProxyPool` 默认值 + 启动恢复回退同值），`proxy_settings` 持久化覆盖于其上。下表代码核对于 `proxy-pool.ts` 默认对象（`:277-286`）、`proxy-routes.ts` 恢复回退与 `POST /proxy/settings` 校验范围（`domain/proxy/proxy-settings.ts` `validateProxySettingsPatch`）。
+来源分三层：`config/default.json` 只有总开关 `proxyEnabled:false`（经 `env.PROXY_ENABLED` 注入建池）；阈值不在 `config/default.json`，而是池内设置字段/常量（`thresholds.pingDegraded/...`，`createProxyPool` 默认值 + 启动恢复回退同值），`proxy_settings` 持久化覆盖于其上。下表代码核对于 `proxy-pool.ts` 默认对象（`:277-286`）、`routes/proxy/proxy-state.ts` 恢复回退（`:127-152`）与 `routes/proxy/proxy-core-routes.ts` `POST /proxy/settings` 校验范围（`:83-90`，`domain/proxy/proxy-settings.ts` `validateProxySettingsPatch`）。
 
 | 设置键 | `proxy_settings` 键 | 默认值 | 校验/生效 |
 | --- | --- | --- | --- |

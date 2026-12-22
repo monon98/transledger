@@ -31,7 +31,7 @@
 | `TARGET_LANGS` | 目标语言白名单 | `src/domain/translation/languages.ts` 定义的 19 种目标语言（`{code,label}`），前后端共用；`normalizeTargetLang` 统一校验、裁剪空白、大小写不敏感并归一常见别名，未知值返回 null |
 | `target-lang-locked` | 目标语言锁定 | `POST /tasks/:id/run` 显式语言与任务已保存语言不同且台账已有非空译文时的错误码；提示新建任务并选择目标语言 |
 | `base-task-lang-mismatch` | 基任务语言不一致 | 基于任务创建/导入时显式 `targetLang` 与基任务目标语言不同返回的 400 错误码 |
-| `targetLangForScope` | 术语作用域目标语言 | `glossary-routes.ts` 对任务作用域取任务 `target_lang`、对全局/全部作用域用 `zh-CN` 的统一解析；新增空 fixed 自动补译、单条/一键/批量补译与按术语翻译均经此传递目标语言 |
+| `targetLangForScope` | 术语作用域目标语言 | `glossary-change-helpers.ts` 对任务作用域取任务 `target_lang`、对全局/全部作用域用 `zh-CN` 的统一解析；新增空 fixed 自动补译、单条/一键/批量补译与按术语翻译均经此传递目标语言 |
 | `pendingTranslation` | 待补译标记 | 新增/改为空 `fixed` 术语时服务端自动补译失败，行保留空译文并返回该标记，页面显示“待补译” |
 | `translate-pending` | 批量补译队列 | `POST /glossary/translate-pending` 异步补译范围内空 `fixed` 术语；`GET /glossary/translate-jobs/:jobId` 查询进度，同作用域运行中复用同一任务 |
 | `translate-all` | 一键翻译队列 | `POST /glossary/translate-all` 异步翻译当前作用域全部 `fixed` 术语；返回 `jobId`，复用 `GET /glossary/translate-jobs/:jobId` 查询进度与取消 |

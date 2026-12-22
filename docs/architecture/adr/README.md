@@ -63,7 +63,7 @@
   ledger 取显式 8 翻译节点子集；每次请求新建实例。
 - 后果：ESLint Rule C 在该两文件的违规清零；新增翻译节点只需在 factory/注册表登记一处。
 
-**现状注记（2026-12-22，HEAD e621eca）**：**仍有效**。`src/infrastructure/nodes/factory.ts` 仍导出 `createNodeById`、`listNodeIds`、`createNodeRegistry`、`buildNodeAdapterMap`；`src/presentation/http/routes/glossary-routes.ts:21/80` 与 `src/presentation/http/routes/ledger-routes.ts:14/358` 仍经 factory 取适配器；ledger 显式 8 节点子集为 `['google-free','google-internal','mymemory','bing','alibaba','lara','lingvanex','bilibili']`。翻译运行路径 `run-translation.ts` 仍有直接 `import` 节点类并 `nodeRegistry.add(new MyMemoryNode())` 的代码（factory 收口范围是路由层，未覆盖全部运行路径）。
+**现状注记（2026-12-23，HEAD c6f8040 + A1–A4 及代理/账本路由续拆工作树）**：**仍有效**。`src/infrastructure/nodes/factory.ts` 仍导出 `createNodeById`、`listNodeIds`、`createNodeRegistry`、`buildNodeAdapterMap`；`src/presentation/http/routes/glossary/glossary-term-translator.ts:9/39` 经 factory 取适配器；`src/presentation/http/routes/ledger-routes.ts:8/22` 仍以 factory 的 `buildNodeAdapterMap` 作为默认注入传给 `registerLedgerRoutes`（单条操作子路由在 `routes/ledger/ledger-entry-routes.ts:16/26` 接收注入的适配器工厂）；ledger 显式 8 节点子集为 `['google-free','google-internal','mymemory','bing','alibaba','lara','lingvanex','bilibili']`。翻译运行路径 `run-translation.ts` 仍有直接 `import` 节点类并 `nodeRegistry.add(new MyMemoryNode())` 的代码（factory 收口范围是路由层，未覆盖全部运行路径）。
 
 ## ADR-0006 · HTTP 层归位 presentation/http，daemon 仅保留引导
 
@@ -77,7 +77,7 @@
 - 后果：入口层与进程层解耦；后续路由改动不触及启动路径。证据：
   [audits/architecture-audit-archive.md](../../audits/architecture-audit-archive.md) §8 与 t12 交付记录。
 
-**现状注记（2026-12-22，HEAD e621eca + A3 工作树）**：**仍有效**。当前 `src/presentation/http/` 顶层有 `server-app.ts`、`static-web.ts`、`ws-push.ts`、`http-helpers.ts`、`audit-csv.ts`，路由注册根已合入 `routes/index.ts`（原顶层 `routes.ts`）；`routes/` 下另有 `auth.ts`、`glossary-routes.ts`、`ledger-routes.ts`、`nodes-routes.ts`、`ops-routes.ts`、`proxy-routes.ts`、`task-import-routes.ts`、`tasks-routes.ts`；`src/config/` 有 `env.ts` 与 `profile-loader`。`src/runtime/daemon/server.ts` 仅 import 并 re-export `buildServer`（`../../presentation/http/server-app.js`）；产物入口仍为 `dist/runtime/daemon/server.js`。
+**现状注记（2026-12-23，HEAD c6f8040 + A1–A4 及代理/账本路由续拆工作树）**：**仍有效**。当前 `src/presentation/http/` 顶层有 `server-app.ts`、`static-web.ts`、`ws-push.ts`、`http-helpers.ts`、`audit-csv.ts`，路由注册根已合入 `routes/index.ts`（原顶层 `routes.ts`）；`routes/` 下另有 `auth.ts`、`glossary-routes.ts`、`ledger-routes.ts`、`nodes-routes.ts`、`ops-routes.ts`、`proxy-routes.ts`、`task-import-routes.ts`、`tasks-routes.ts`，并新增 `routes/proxy/` 与 `routes/ledger/` 子目录分别承载代理/账本路由实现（入口仍装配并注册）；`src/config/` 有 `env.ts` 与 `profile-loader`。`src/runtime/daemon/server.ts` 仅 import 并 re-export `buildServer`（`../../presentation/http/server-app.js`）；产物入口仍为 `dist/runtime/daemon/server.js`。
 
 ## 已确认事项（合并自 15-decisions.md）
 

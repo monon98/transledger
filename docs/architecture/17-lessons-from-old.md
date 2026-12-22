@@ -29,7 +29,7 @@
    - 现状：已采用 SQLite WAL + `synchronous = NORMAL` + `busy_timeout = 5000` + 批量事务（`run-translation.ts` 结算 `BEGIN IMMEDIATE`、`validate-all.ts` 100 行分块、`enqueueMany` 单事务、导入 `runInTransaction`；见 `src/infrastructure/storage/db.ts`）。未见每小批显式 fsync 的代码；旧的“checkpoint 每 1000 条”没有实现。
 
 3. **避免同步读取大 JSONL 全文件**：流式 + 索引（SQLite）。
-   - 现状：**条目 JSON 的流式解析未实现**。导入路径用 `readFileAsync` 后 `JSON.parse`（manifest/template）或 ZIP buffer 解析（`task-import-service.ts`、`task-import-routes.ts`），CLI `src/presentation/cli/run.ts:36` 用 `readFileSync(...).split(/\r?\n/)`。索引已实现（见 [06-storage-scale.md](06-storage-scale.md)）。仅日志查询使用流式 `createReadStream + readline`（`ops-routes.ts:586-688`），不是同一件事。
+    - 现状：**条目 JSON 的流式解析未实现**。导入路径用 `readFileAsync` 后 `JSON.parse`（manifest/template）或 ZIP buffer 解析（`task-import-service.ts`、`task-import-routes.ts`），CLI `src/presentation/cli/run.ts:36` 用 `readFileSync(...).split(/\r?\n/)`。索引已实现（见 [06-storage-scale.md](06-storage-scale.md)）。仅日志查询使用流式 `createReadStream + readline`（`ops-log-routes.ts`），不是同一件事。
 
 4. **避免 `spawnSync` 阻塞编排器**：异步 spawn + 超时。
    - 现状：现行 watchdog 守护为异步 `spawn(execPath, [script], { stdio: 'inherit', env })`；`src` 中未见 `spawnSync`。watchdog 本身是否有超时封装未逐项验证（历史建议以经验保留）。
@@ -43,7 +43,7 @@
 ### 缓存与状态
 
 7. **避免无界缓存**：必须考虑数据变更与内存上限。
-   - 现状：部分改善，但**没有通用 LRU**。已实现：`ops-routes.ts:576-623` 的 `logsCache` 上限 32、插入序 FIFO（命中不刷新）；`quality/validate-all.ts:117` 的 `classifyCache` 超过 10000 条时整体 `clear()`；`run-translation.ts:324-347` 的术语快照 5s TTL（内容不变才复用）。仍无界/无上限：`run-translation.ts` 中的 `siblingReuseCache`（`Map`）等。详见 [06-storage-scale.md](06-storage-scale.md)、[20-performance.md](20-performance.md)。
+    - 现状：部分改善，但**没有通用 LRU**。已实现：`ops-log-routes.ts` 的 `logsCache` 上限 32、插入序 FIFO（命中不刷新）；`quality/validate-all.ts:117` 的 `classifyCache` 超过 10000 条时整体 `clear()`；`run-translation.ts:214 起` 的术语快照 5s TTL（内容不变才复用）。仍无界/无上限：`run-translation.ts` 中的 `siblingReuseCache`（`Map`）等。详见 [06-storage-scale.md](06-storage-scale.md)、[20-performance.md](20-performance.md)。
 
 8. **避免 advisory-only 状态文件**：状态机必须权威且可恢复。
    - 现状：条目/任务/队列状态已持久化在 SQLite 表（`ledger.state/state_reason`、`tasks.status`、`queue.status`、`checkpoint`、`audit_log`）；`cleanup-jobs.ts` 做崩溃恢复（`running → pending`、`claimed → pending`）。未再见依赖旧 `pipeline_state` 文件的代码路径（本次未全仓搜索该文件名，旧版文件是否残留未验证）。
@@ -68,13 +68,13 @@
 ### 翻译节点与调度
 
 14. **避免把已禁用翻译节点混入 scheduler 顺序**；仅启用节点参与路由。
-    - 现状：已实现——`run-translation.ts:318-322` 先 `dbNodes.filter(n => !!n.enabled)`，再按 profile 的 `localEnabled/paidEnabled/batchEnabled` 过滤本地/付费/批能力节点；停用节点不参与节点选择。
+     - 现状：已实现——`run-translation.ts:207-210` 先 `dbNodes.filter(n => !!n.enabled)`，再按 profile 的 `localEnabled/paidEnabled/batchEnabled` 过滤本地/付费/批能力节点；停用节点不参与节点选择。
 
 15. **避免顺序执行 `/translate/batch`**：必须真正批量。
     - 现状：已实现批量合并：`run-translation.ts` `claimBatch` 预读 pending 窗口并按节点 `maxChars × TARGET_RATIO`（`0.8`）累积批量，逐条置 `claimed`，通过 `send-text.ts` 的 `joinBatch` 发送；`scheduler.assembleBatch` 也按 `maxCharsTargetRatio=0.8` 组装（`scheduler.ts:204-215`，测试 `tests/unit/scheduler/scheduler.test.ts`）。
 
 16. **避免 MyMemory 配额耗尽后仍反复调用**：12h 禁用 + 记录。
-   - 现状：不是节点静态禁用，而是调度器冷却：`run-translation.ts:652/868` 对 `failureType === 'quota_exhausted'` 调用 `sched.recordFailure(nodeId, ..., 12 * 60 * 60 * 1000)`（12h）；`rate_limited` 走 proxy+node 配对冷却 60000ms（`recordPairFailure`）。调度器默认 `cooldownMs: 30000`，`failures >= 3` 时升级为 `max(cooldownMs, 5min)`（`src/application/scheduler/scheduler.ts:218-224`、`types.ts`）。冷却状态保存在调度器内存 Map（`cooldowns`/`pairCooldowns`），重启即丢失（未见持久化实现）。
+    - 现状：不是节点静态禁用，而是调度器冷却：`run-translation.ts`（失败收集与结算段）对 `failureType === 'quota_exhausted'` 调用 `sched.recordFailure(nodeId, ..., 12 * 60 * 60 * 1000)`（12h）；`rate_limited` 走 proxy+node 配对冷却 60000ms（`recordPairFailure`）。调度器默认 `cooldownMs: 30000`，`failures >= 3` 时升级为 `max(cooldownMs, 5min)`（`src/application/scheduler/scheduler.ts:218-224`、`types.ts`）。冷却状态保存在调度器内存 Map（`cooldowns`/`pairCooldowns`），重启即丢失（未见持久化实现）。
 
 17. **避免 Google lock 串行化 batch 与 scheduler**：按 per-IP 限流而非全局锁。
     - 现状：未见该全局锁；现行以节点并发上限（`nodes.max_concurrent`）、AIMD/`globalBudget` 调度、代理 per-IP 令牌桶（`proxy-fetch.ts:153-169`，见 B.1）控制。历史教训保留。
@@ -120,7 +120,7 @@
 ## C. 旧版未实现但新版已实现的能力（现状更正）
 
 - **多文件单任务**：旧版未实现，**现行已实现 ZIP 导入**——`POST /tasks/import-zip`（`src/presentation/http/routes/task-import-routes.ts:64`）调用 `processZipBuffer`（`src/application/format/zip.ts`），manifest `format: 'zip'` 带 `files` 列表，支持一个任务多文件。
-- **跨任务全局术语**：旧版未实现，**现行已实现**——`glossary` 以 `task_id=''` 表示全局（部分查询兼容 `NULL`/空串），任务级行以 `task_id=<任务id>` 区分；运行时快照 `run-translation.ts:324-347` 执行 `SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC`（5s TTL），按 term 精确去重、任务级覆盖全局；任务导入时由 `task-import-service.ts:114-141` 从全局派生并保留 `target_source`/`target_node_id`/`reviewed_at` 溯源；`cleanup-jobs.ts` 清理任务级孤儿行时保留全局行。设计细节见 [31-glossary-rules.md](../design/31-glossary-rules.md)（§4.4 作用域与运行期快照缓存）。术语归一化/聚类同样已实现（见 B.20）。
+- **跨任务全局术语**：旧版未实现，**现行已实现**——`glossary` 以 `task_id=''` 表示全局（部分查询兼容 `NULL`/空串），任务级行以 `task_id=<任务id>` 区分；运行时快照 `run-translation.ts:214 起` 执行 `SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC`（5s TTL），按 term 精确去重、任务级覆盖全局；任务导入时由 `task-import-service.ts:114-141` 从全局派生并保留 `target_source`/`target_node_id`/`reviewed_at` 溯源；`cleanup-jobs.ts` 清理任务级孤儿行时保留全局行。设计细节见 [31-glossary-rules.md](../design/31-glossary-rules.md)（§4.4 作用域与运行期快照缓存）。术语归一化/聚类同样已实现（见 B.20）。
 
 ## D. 旧“更新建议”的核对结果（历史建议 → 现状）
 

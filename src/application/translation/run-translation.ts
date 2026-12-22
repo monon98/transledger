@@ -1,8 +1,7 @@
-import { ContentShieldDetector } from 'content-shield';
-import { EN } from 'content-shield/languages/en';
-import { ZH } from 'content-shield/languages/zh';
-import { JA } from 'content-shield/languages/ja';
-const adultDetector = new ContentShieldDetector({ languages: ['en', 'zh', 'ja'], languageData: { en: EN, zh: ZH, ja: JA }, fuzzyMatching: false, categories: ['sexual'] });
+import { batchAdultFlags, batchFirst, entryKindForText, isAdultText } from './run/run-entry-signals.js';
+import { clearNodeTiming, nodeTimingSnapshot, recordBatchSeparatorResult, recordNodePlaceholderValidation, recordNodeTiming } from './run/run-node-timing.js';
+import { finalizeTranslationRun } from './run/run-finalize.js';
+export { isAdultText } from './run/run-entry-signals.js';
 import type { TranslationNode } from '../../domain/translation/node-port.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { ProxyPool } from '../proxy/proxy-pool.js';
@@ -37,7 +36,7 @@ import {
 } from '../../domain/translation/api-schemas.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
 import { recordEntryVersionAttempt, deleteEntryVersionsByIdx, countEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
-import { iterateLedgerExportRowsSorted } from '../../infrastructure/storage/repositories/ledger.js';
+
 import { checkpointWal } from '../../infrastructure/storage/db.js';
 import { deleteQueueEntry, releaseQueueEntry } from '../../infrastructure/storage/queue.js';
 import { structureChecks, semanticChecks, type SemanticCheckIndex, type SemanticCheckOptions } from '../../application/quality/qa-gate.js';
@@ -45,8 +44,8 @@ import { buildGlossarySnapshot, sameGlossaryTerms, type GlossarySnapshot } from 
 import { hasHashEscape as entryHasHashEscape, toSendText, restoreHashEscape, joinBatch, splitBatchResult, protectTags, restoreTags, applyTermPlaceholders, validateTermPlaceholders, termPlaceholdersFixedIntact, restoreTermPlaceholders, type TermPlaceholder, type TermPlaceholderValidation } from './send-text.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { classifyEntryText } from '../../domain/text/rules.js';
-import { renderJsonSkeletonText } from '../../application/format/zip.js';
-import { writeSourceSortedExportJson } from '../../application/format/export-json.js';
+
+
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
 import { getTaskStatus, setTaskStatusFrom, getTask, setTaskTargetLang } from '../../infrastructure/storage/repositories/tasks.js';
 import { DEFAULT_TARGET_LANG, normalizeTargetLang, unsupportedTargetLangMessage } from '../../domain/translation/languages.js';
@@ -54,135 +53,6 @@ import { DEFAULT_TARGET_LANG, normalizeTargetLang, unsupportedTargetLangMessage 
 type DbNodeRow = { id: unknown; type?: unknown; enabled?: unknown; priority?: unknown; max_chars?: unknown; batch?: unknown; adult?: unknown; failure_count?: unknown; max_concurrent?: unknown };
 type QueueRow = { idx: number; source_hash: string; preferred_node?: string | null; avoid_node?: string | null };
 type GlossaryGateRow = { term?: unknown; kind?: unknown; target?: unknown }
-
-/**
- * Batch guard helper: safely access first element of a batch array.
- * Replaces non-null assertions on the batch head with explicit checks.
- * Throws a structured error if the batch is unexpectedly empty.
- */
-function batchFirst<T>(batch: T[]): T {
-  const first = batch[0];
-  if (first === undefined) {
-    throw new Error('Internal error: batchFirst called on empty batch');
-  }
-  return first;
-}
-/** EntryKind 瞬时路由标签：认领时按原文现算、不落库；code 类优先本地翻译节点，其余普通。 */
-function entryKindForText(text: string): 'plain' | 'code' | 'keep' {
-  try { const c = classifyEntryText(text); if (c.skipReason === 'code' || c.skipReason === 'id' || c.skipReason === 'command') return 'code'; } catch (e) { logSwallowed('run-translation.ts', e); }
-  if (/\b[A-Za-z_][\w]*(_\w+)+\b/.test(text)) return 'code';
-  return 'plain';
-}
-/** 成人内容瞬时标记：content-shield sexual 类别检测（关模糊匹配，en/zh/ja）、不落库；命中后优先具备 adult 能力的翻译节点（无则回退全池）。 */
-export async function isAdultText(text: string): Promise<boolean> {
-  if (!text) return false;
-  try {
-    const r = await adultDetector.analyze(text);
-    return (r.matches ?? []).length > 0;
-  } catch { return false; }
-}
-async function batchAdultFlags(texts: string[]): Promise<boolean[]> {
-  if (!texts.length) return [];
-  try {
-    const rs = await adultDetector.batchAnalyze(texts);
-    return rs.map((r) => (r.matches ?? []).length > 0);
-  } catch { return texts.map(() => false); }
-}
-
-// 翻译节点耗时与占位符观测（load-aware 先行）：按任务×翻译节点累计调用数/成功/失败/总耗时，
-// 并累计占位符校验通过与失败及涉及的占位符字符串，运行结束落 info 日志供后续调度权重与占位符形态对比。
-type BatchSeparatorStats = {
-  attempts: number;
-  matched: number;
-  mismatched: number;
-  tooFew: number;
-  tooMany: number;
-  emptySegments: number;
-  emptyResponses: number;
-  failedResponses: number;
-};
-type NodeTimingEntry = {
-  calls: number;
-  ok: number;
-  fail: number;
-  totalMs: number;
-  placeholderChecks: number;
-  placeholderPass: number;
-  placeholderFail: number;
-  placeholderReasons: Record<string, number>;
-  placeholderStrings: Set<string>;
-  separatorStats: BatchSeparatorStats;
-};
-const nodeTiming = new Map<string, Map<string, NodeTimingEntry>>();
-function nodeTimingFor(taskId: string, nodeId: string): NodeTimingEntry {
-  let per = nodeTiming.get(taskId);
-  if (!per) { per = new Map(); nodeTiming.set(taskId, per); }
-  let cur = per.get(nodeId);
-  if (!cur) {
-    cur = {
-      calls: 0, ok: 0, fail: 0, totalMs: 0,
-      placeholderChecks: 0, placeholderPass: 0, placeholderFail: 0, placeholderReasons: {}, placeholderStrings: new Set(),
-      separatorStats: { attempts: 0, matched: 0, mismatched: 0, tooFew: 0, tooMany: 0, emptySegments: 0, emptyResponses: 0, failedResponses: 0 },
-    };
-    per.set(nodeId, cur);
-  }
-  return cur;
-}
-function recordNodeTiming(taskId: string, nodeId: string, ms: number, ok: boolean): void {
-  const cur = nodeTimingFor(taskId, nodeId);
-  cur.calls += 1; if (ok) cur.ok += 1; else cur.fail += 1; cur.totalMs += ms;
-}
-function recordNodePlaceholderValidation(taskId: string, nodeId: string, placeholders: readonly TermPlaceholder[], validation: TermPlaceholderValidation): void {
-  const cur = nodeTimingFor(taskId, nodeId);
-  cur.placeholderChecks += 1;
-  if (validation.ok) cur.placeholderPass += 1; else cur.placeholderFail += 1;
-  for (const reason of validation.reasons) cur.placeholderReasons[reason] = (cur.placeholderReasons[reason] ?? 0) + 1;
-  for (const p of placeholders) cur.placeholderStrings.add(p.token);
-}
-// 批量分隔符回包质量：r.ok=false / 空响应单独计数，只有成功且非空的回包才参与段数匹配统计。
-function recordBatchSeparatorResult(taskId: string, nodeId: string, expectedParts: number, parts: readonly string[], ok: boolean, hasText: boolean): void {
-  const cur = nodeTimingFor(taskId, nodeId);
-  const stats = cur.separatorStats;
-  stats.attempts += 1;
-  if (!ok) { stats.failedResponses += 1; return; }
-  if (!hasText) { stats.emptyResponses += 1; return; }
-  if (parts.length === expectedParts) stats.matched += 1;
-  else {
-    stats.mismatched += 1;
-    if (parts.length < expectedParts) stats.tooFew += 1;
-    else stats.tooMany += 1;
-  }
-  stats.emptySegments += parts.filter((p) => p.trim().length === 0).length;
-}
-function nodeTimingSnapshot(taskId: string): {
-  nodeId: string;
-  calls: number;
-  ok: number;
-  fail: number;
-  avgMs: number;
-  totalMs: number;
-  placeholderStats: { checks: number; passed: number; failed: number; reasons: Record<string, number>; strings: string[] };
-  separatorStats: BatchSeparatorStats;
-}[] {
-  const per = nodeTiming.get(taskId);
-  if (!per) return [];
-  return [...per.entries()].map(([nodeId, v]) => ({
-    nodeId,
-    calls: v.calls,
-    ok: v.ok,
-    fail: v.fail,
-    avgMs: v.calls ? Math.round(v.totalMs / v.calls) : 0,
-    totalMs: v.totalMs,
-    placeholderStats: {
-      checks: v.placeholderChecks,
-      passed: v.placeholderPass,
-      failed: v.placeholderFail,
-      reasons: { ...v.placeholderReasons },
-      strings: [...v.placeholderStrings].sort(),
-    },
-    separatorStats: { ...v.separatorStats },
-  })).sort((a, b) => b.calls - a.calls);
-}
 
 export interface RunTranslationServiceDeps {
   storage: Storage;
@@ -1176,68 +1046,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
           broadcast({ type: stopFlagC === 'paused' ? 'task-paused' : 'task-cancelled', id });
           log.info({ taskId: id, stop: stopFlagC }, 'task run stopped before completion; remaining entries stay pending for resume');
         } else {
-        // 完成后生成最终输出文件
-        try {
-          const fsPromises = await import('node:fs/promises');
-          await fsPromises.mkdir('data/output', { recursive: true });
-          let skeletonText: string | null = null;
-          try {
-            const man = JSON.parse(await fsPromises.readFile(`data/tasks/${id}/manifest.json`, 'utf-8')) as { format?: unknown; files?: Array<{ kind?: unknown; skeletonFile?: unknown }> };
-            const rec = man.format === 'json' && Array.isArray(man.files) ? man.files[0] : undefined;
-            if (rec && (rec.kind === 'json-array' || rec.kind === 'json-map') && typeof rec.skeletonFile === 'string') {
-              const rows = LedgerRowSchema.partial().array().parse(storage.db.prepare('SELECT idx, source, target, state FROM ledger WHERE task_id=? ORDER BY idx').all(id));
-              const skel = await fsPromises.readFile(`data/tasks/${id}/${rec.skeletonFile.split(/[\\/]/).pop()}`, 'utf-8');
-              const tmap = new Map<number, string>();
-              for (const r of rows) { if (r.target && r.state !== 'untranslated' && r.state !== 'failed') tmap.set(Number(r.idx ?? 0), String(r.target)); }
-              skeletonText = renderJsonSkeletonText(rec.kind, skel, tmap);
-            }
-          } catch (e) { logSwallowed('run-translation.ts', e); }
-          if (skeletonText !== null) {
-            // 骨架保形：整串分片写盘并让出事件循环（按字节切片避免代理对切断乱码）
-            const fh = await fsPromises.open(`data/output/${id}.json`, 'w');
-            try {
-              const buf = Buffer.from(skeletonText, 'utf-8');
-              const CHUNK = 1024 * 1024;
-              for (let off = 0; off < buf.length; off += CHUNK) {
-                await fh.write(buf.subarray(off, off + CHUNK));
-                if (off + CHUNK < buf.length) await new Promise<void>((resolve) => setImmediate(resolve));
-              }
-            } finally { await fh.close(); }
-          } else {
-            // 映射导出流式写盘：SQL 按 source 字典序迭代，避免全量行/映射/整串三重内存尖峰
-            await writeSourceSortedExportJson(`data/output/${id}.json`, iterateLedgerExportRowsSorted(storage.db, id), (r) => {
-              if (!r.source || !r.target || r.state === 'untranslated' || r.state === 'failed') return null;
-              return String(r.target);
-            });
-          }
-          try {
-            const stat = await fsPromises.stat(`data/output/${id}.json`);
-            const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
-            const now = Date.now();
-            const taskRow = TaskRowSchema.partial().nullable().parse(storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) ?? null);
-            storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-              .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', 'zh', stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
-          } catch (e) { logSwallowed('run-translation.ts', e); }
-        } catch (e) { logSwallowed('run-translation.ts', e); }
-        // 完成后清理进程临时文件
-        try {
-          const { cleanupTaskFiles } = await import('../../application/task/cleanup.js');
-          await cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
-        } catch (e) { logSwallowed('run-translation.ts', e); }
-        const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='failed'").get(id) as { c?: unknown } | undefined)?.c));
-        if (failedCnt > 0) {
-          setTaskStatusFrom(storage.db, id, 'failed', Date.now(), ['running']);
-          const __snap = nodeTimingSnapshot(id);
-          log.warn({ taskId: id, failed: failedCnt, durationMs: Date.now() - runStartedAt, claimMs: claimMsTotal, nodeStats: __snap }, 'task run finished with failed entries');
-          broadcast({ type: 'task-failed', id, error: `${failedCnt} entries failed` });
-        } else {
-          setTaskStatusFrom(storage.db, id, 'done', Date.now(), ['running']);
-          const __snap = nodeTimingSnapshot(id);
-          const __durMs = Date.now() - runStartedAt;
-          const __translateMs = __snap.reduce((s, n) => s + n.totalMs, 0);
-          log.info({ taskId: id, durationMs: __durMs, claimMs: claimMsTotal, translateMs: __translateMs, otherMs: Math.max(0, __durMs - claimMsTotal - __translateMs), nodeStats: __snap }, 'task run done');
-          broadcast({ type: 'task-done', id });
-        }
+          await finalizeTranslationRun({ storage, id, targetLang, runStartedAt, claimMsTotal, broadcast, rowCount, log, getRetentionDays });
         }
       } catch (e) {
         const stopFlagE = taskStopFlags.get(id);
@@ -1256,7 +1065,7 @@ export const createRunTranslationService = (deps: RunTranslationServiceDeps) => 
         try { storage.db.prepare('UPDATE tasks SET run_finished_at=? WHERE id=?').run(Date.now(), id); } catch (e) { logSwallowed('run-translation.ts', e); }
         taskStopFlags.delete(id);
         runningTasks.delete(id);
-        nodeTiming.delete(id);
+        clearNodeTiming(id);
       }
     })();
     return { ok: true, id, targetLang };
