@@ -17,8 +17,13 @@ export interface LoginResult {
 export let authToken = '';
 try { authToken = localStorage.getItem('authToken') || ''; } catch (_) {}
 
+// 401 后锁存到重新写入新令牌：后台 WS 重连、轮询和 API 调用据此静默停止。
+let authLost = false;
+export function isAuthLost(): boolean { return authLost; }
+
 export function setToken(t: string) {
   authToken = t || '';
+  if (authToken) authLost = false;
   try {
     if (authToken) localStorage.setItem('authToken', authToken);
     else localStorage.removeItem('authToken');
@@ -38,6 +43,7 @@ export function onUnauthorized(handler: (() => void) | null) {
 }
 
 export function notifyUnauthorized() {
+  authLost = true;
   if (unauthorizedHandler) unauthorizedHandler();
 }
 

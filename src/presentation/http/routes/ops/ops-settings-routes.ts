@@ -30,11 +30,11 @@ export function registerOpsSettingsRoutes({ app, storage, setSetting, getRetenti
     try {
       repoSetSetting(storage.db, 'entryConcurrency', String(v));
     } catch (e) {
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-settings-routes.ts', e);
       reply.code(500);
       return { error: 'failed to save entry concurrency' };
     }
-    try { logger.info({ scope: 'settings', entryConcurrency: v }, 'entry-concurrency updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { logger.info({ scope: 'settings', entryConcurrency: v }, 'entry-concurrency updated'); } catch (e) { logSwallowed('ops-settings-routes.ts', e); }
     return { ok: true, value: v };
   });
   app.get('/settings/logs', async () => ({ retentionDays: getRetentionDays(storage, 'logRetentionDays', 30) }));
@@ -56,10 +56,10 @@ export function registerOpsSettingsRoutes({ app, storage, setSetting, getRetenti
     }
     try {
       const saved = setDefaultTargetLang(storage.db, targetLang);
-      try { logger.info({ scope: 'settings', defaultTargetLang: saved }, 'default target language updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
+      try { logger.info({ scope: 'settings', defaultTargetLang: saved }, 'default target language updated'); } catch (e) { logSwallowed('ops-settings-routes.ts', e); }
       return { ok: true, targetLang: saved };
     } catch (e) {
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-settings-routes.ts', e);
       reply.code(500);
       return { ok: false, error: 'failed to save default target language' };
     }
@@ -79,11 +79,11 @@ export function registerOpsSettingsRoutes({ app, storage, setSetting, getRetenti
     try {
       setCodeSnippetFilterEnabled(storage.db, body.enabled);
     } catch (e) {
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-settings-routes.ts', e);
       reply.code(500);
       return { error: 'failed to save code filter setting' };
     }
-    try { logger.info({ scope: 'settings', codeSnippetFilter: body.enabled }, 'code snippet filter updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { logger.info({ scope: 'settings', codeSnippetFilter: body.enabled }, 'code snippet filter updated'); } catch (e) { logSwallowed('ops-settings-routes.ts', e); }
     return { ok: true, enabled: isCodeSnippetFilterEnabled(storage.db) };
   });
   app.post('/settings/logs', { schema: { body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
@@ -94,7 +94,7 @@ export function registerOpsSettingsRoutes({ app, storage, setSetting, getRetenti
       return { error: 'retentionDays must be a positive integer' };
     }
     try { setSetting('logRetentionDays', String(n)); } catch (e) {
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-settings-routes.ts', e);
       reply.code(500);
       return { error: 'failed to save log retention' };
     }
@@ -110,9 +110,9 @@ export function registerOpsSettingsRoutes({ app, storage, setSetting, getRetenti
       reply.code(400);
       return { error: 'invalid log level' };
     }
-    try { repoSetSetting(storage.db, 'logLevel', raw); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { repoSetSetting(storage.db, 'logLevel', raw); } catch (e) { logSwallowed('ops-settings-routes.ts', e); }
     setLogLevel(raw);
-    try { logger.warn({ scope: 'settings', logLevel: raw }, 'log level updated'); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { logger.warn({ scope: 'settings', logLevel: raw }, 'log level updated'); } catch (e) { logSwallowed('ops-settings-routes.ts', e); }
     return { ok: true, level: raw };
   });
 }

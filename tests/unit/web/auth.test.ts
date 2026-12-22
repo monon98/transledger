@@ -122,4 +122,29 @@ describe('Web 登录会话（auth.ts）', () => {
     expect(store.has('authToken')).toBe(false);
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
+
+  it('会话失效后 api() 本地短路不再请求，写入新 token 后恢复', async () => {
+    store.set('authToken', 'expired-token');
+    fetchMock.mockResolvedValueOnce(jsonResponse(401, { error: 'unauthorized' }));
+    const auth = await loadAuth();
+    const { api } = await import('../../../web/src/api.js');
+    const onUnauthorized = vi.fn();
+    auth.onUnauthorized(onUnauthorized);
+
+    await expect(api('/tasks')).rejects.toMatchObject({ name: 'ApiError', status: 401 });
+    expect(auth.isAuthLost()).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await expect(api('/tasks')).rejects.toMatchObject({
+      name: 'ApiError', status: 401, code: 'unauthorized', message: '登录已失效，请重新登录',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    auth.setToken('fresh-token');
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { ok: true }));
+    await expect(api('/tasks')).resolves.toEqual({ ok: true });
+    expect(auth.isAuthLost()).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
 });

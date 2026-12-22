@@ -51,7 +51,7 @@ export function createGlossaryTermTranslator({ storage, buildAdapters: buildAdap
     let matched: Array<{ id: unknown; enabled?: unknown; circuit?: unknown; cooldown_until?: unknown }> = [];
     try {
       matched = listNodes(storage.db).filter((r) => Number(r.enabled) === 1 && adapterMap.has(String(r.id)));
-    } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    } catch (e) { logSwallowed('glossary-term-translator.ts', e); }
     if (matched.length) {
       const now = Date.now();
       const available = matched.filter((r) => {
@@ -61,7 +61,7 @@ export function createGlossaryTermTranslator({ storage, buildAdapters: buildAdap
       return available.map((r) => String(r.id));
     }
     let enabledIds: string[] = [];
-    try { enabledIds = listEnabledNodeIds(storage.db).filter((id) => adapterMap.has(id)); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    try { enabledIds = listEnabledNodeIds(storage.db).filter((id) => adapterMap.has(id)); } catch (e) { logSwallowed('glossary-term-translator.ts', e); }
     return enabledIds.length ? enabledIds : [...adapterMap.keys()];
   };
 

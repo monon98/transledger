@@ -91,7 +91,7 @@ export function registerAuth(app: FastifyInstance): void {
   }, 60 * 1000);
   app.addHook('preHandler', async (req, reply) => {
     if (!authEnabled) return;
-    if (req.url === '/' || req.url === '/health' || req.url === '/readyz' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login' || req.url === '/auth/session') return;
+    if (req.url === '/' || req.url === '/health' || req.url === '/readyz' || req.url === '/ui' || req.url === '/app' || req.url.startsWith('/web/') || req.url === '/auth/login' || req.url === '/auth/session' || req.url === '/auth/logout') return;
     // WS upgrade path: ONLY accept ?ticket= (legacy ?token= and Bearer header removed)
     if (req.url.startsWith('/ws')) {
       const qTicket = (req.query as { ticket?: unknown } | undefined)?.ticket;

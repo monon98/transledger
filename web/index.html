@@ -648,23 +648,47 @@ JSON 示例（数组：纯字符串按未翻译原文导入，或 {source, targe
 </div>
 
 <div id="loginScreen" class="login-screen" hidden>
-  <div class="login-card">
-    <span class="login-brand">译账台<small>TRANSLEDGER</small></span>
-    <h1 class="login-title">登录控制台</h1>
-    <p class="login-subtitle">请输入管理员账号和密码。</p>
-    <p id="loginNotice" class="login-notice" role="status" hidden></p>
-    <form id="loginForm" novalidate>
-      <label class="login-field">
-        <span>用户名</span>
-        <input id="loginUsername" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false"/>
-      </label>
-      <label class="login-field">
-        <span>密码</span>
-        <input id="loginPassword" name="password" type="password" autocomplete="current-password"/>
-      </label>
-      <p id="loginError" class="login-error" role="alert" hidden></p>
-      <button id="loginSubmit" type="submit" class="btn-primary login-submit">登录</button>
-    </form>
+  <div class="login-shell">
+    <aside class="login-showcase">
+      <div class="login-brand">
+        <span class="login-mark" aria-hidden="true">译</span>
+        <span class="login-brand-name">译账台<small>TRANSLEDGER</small></span>
+      </div>
+      <div class="login-showcase-body">
+        <p class="login-kicker">TRANSLATION OPERATIONS</p>
+        <p class="login-showcase-title">翻译任务，<br>尽在掌握。</p>
+        <p class="login-showcase-lead">翻译任务、术语与节点，一处统一管理。</p>
+        <ul class="login-features" aria-label="控制台能力">
+          <li>任务与术语</li>
+          <li>审校与重译</li>
+          <li>节点与代理</li>
+        </ul>
+      </div>
+      <p class="login-showcase-foot">仅限管理员访问</p>
+    </aside>
+    <section class="login-card" aria-labelledby="loginTitle">
+      <p class="login-eyebrow">管理员入口</p>
+      <h1 id="loginTitle" class="login-title">登录控制台</h1>
+      <p class="login-subtitle">使用管理员账号登录，继续管理工作台。</p>
+      <p id="loginNotice" class="login-notice" role="status" hidden></p>
+      <form id="loginForm" class="login-form" novalidate>
+        <div class="login-field">
+          <label class="login-label" for="loginUsername">用户名</label>
+          <input id="loginUsername" class="login-input" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" aria-describedby="loginError" required/>
+        </div>
+        <div class="login-field">
+          <label class="login-label" for="loginPassword">密码</label>
+          <div class="login-password-wrap">
+            <input id="loginPassword" class="login-input" name="password" type="password" autocomplete="current-password" aria-describedby="loginCapsLock loginError" required/>
+            <button id="loginTogglePassword" class="login-toggle" type="button" aria-controls="loginPassword" aria-label="显示密码">显示</button>
+          </div>
+          <p id="loginCapsLock" class="login-caps" role="status" hidden>大写锁定已开启</p>
+        </div>
+        <p id="loginError" class="login-error" role="alert" hidden></p>
+        <button id="loginSubmit" type="submit" class="btn-primary login-submit">登录</button>
+      </form>
+      <p class="login-footnote">仅限授权管理员使用 · 应用不保存密码</p>
+    </section>
   </div>
 </div>
 

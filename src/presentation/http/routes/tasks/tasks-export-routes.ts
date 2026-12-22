@@ -54,7 +54,7 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
       // 未指定 format 时按原始产物结构分发：有导入模板（txt 源）→ txt；否则 JSON
       let effectiveFormat = exportFormat;
       if (!effectiveFormat) {
-        try { const fsPromises0 = await import('node:fs/promises'); await fsPromises0.access(`data/tasks/${id}.rvpacker.json`); effectiveFormat = 'txt'; } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        try { const fsPromises0 = await import('node:fs/promises'); await fsPromises0.access(`data/tasks/${id}.rvpacker.json`); effectiveFormat = 'txt'; } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
       }
       // zip 导出：清单存在（或显式 ?format=zip）时按清单逐文件渲染重打包
       let zipManifest: ZipManifest | null = null;
@@ -63,14 +63,14 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
         const rawM = await fsM.readFile(`data/tasks/${id}/manifest.json`, 'utf-8');
         const parsedM: unknown = JSON.parse(rawM);
         if (isZipManifest(parsedM)) zipManifest = parsedM;
-      } catch (e) { logSwallowed('tasks-routes.ts', e); }
+      } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
       if (effectiveFormat === 'zip' || (!effectiveFormat && zipManifest)) {
         if (!zipManifest) return reply.code(404).send({ error: 'zip manifest not found' });
         const zipFileName = `${id}.zip`;
         const zipPath = `data/output/${id}.zip`;
         if (serveCachedArtifact(zipFileName, zipPath)) {
           reply.header('Content-Disposition', `attachment; filename="${id}.zip"`);
-          try { reply.header('Content-Length', String(statSync(zipPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
+          try { reply.header('Content-Length', String(statSync(zipPath).size)); } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
           return reply.type('application/zip').send(createReadStream(zipPath));
         }
         const targets = new Map<number, string>();
@@ -103,8 +103,8 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
             upsertArtifact(storage.db, { id: `artifact-${id}-zip`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.zip`, filePath: `data/output/${id}.zip`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.zip`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null });
-          } catch (e) { logSwallowed('tasks-routes.ts', e); }
-        } catch (e) { logSwallowed('tasks-routes.ts', e); }
+          } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
         reply.header('Content-Disposition', `attachment; filename="${id}.zip"`);
         return reply.type('application/zip').send(buf);
       }
@@ -113,7 +113,7 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
         const txtPath = `data/output/${id}.txt`;
         if (serveCachedArtifact(txtFileName, txtPath)) {
           reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
-          try { reply.header('Content-Length', String(statSync(txtPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
+          try { reply.header('Content-Length', String(statSync(txtPath).size)); } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
           return reply.type('text/plain; charset=utf-8').send(createReadStream(txtPath));
         }
         const targets = new Map<number, string>();
@@ -127,7 +127,7 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
           const raw = await fsPromises.readFile(`data/tasks/${id}.rvpacker.json`, 'utf-8');
           const parsed: unknown = JSON.parse(raw);
           if (isTxtTemplate(parsed)) text = renderTxt(parsed, targets);
-        } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
         if (text === null) {
           text = renderTxtFromEntries(rows.filter((r) => r.source && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ idx: Number(r.idx ?? 0), source: String(r.source ?? ''), target: targets.get(Number(r.idx ?? 0)) ?? '' })));
         }
@@ -141,8 +141,8 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
             upsertArtifact(storage.db, { id: `artifact-${id}-rvpacker`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.txt`, filePath: `data/output/${id}.txt`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.txt`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
-          } catch (e) { logSwallowed('tasks-routes.ts', e); }
-        } catch (e) { logSwallowed('tasks-routes.ts', e); }
+          } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
         reply.header('Content-Disposition', `attachment; filename="${id}.txt"`);
         return reply.type('text/plain; charset=utf-8').send(text);
       }
@@ -153,7 +153,7 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
         if (serveCachedArtifact(shapedFileName, shapedPath)) {
           reply.header('Content-Type', 'application/json');
           reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
-          try { reply.header('Content-Length', String(statSync(shapedPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
+          try { reply.header('Content-Length', String(statSync(shapedPath).size)); } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
           return reply.send(createReadStream(shapedPath));
         }
         const stargets = new Map<number, string>();
@@ -172,8 +172,8 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
             const now = Date.now();
             const taskRow = getTaskNameRow(storage.db, id);
             upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
-          } catch (e) { logSwallowed('tasks-routes.ts', e); }
-        } catch (e) { logSwallowed('tasks-routes.ts', e); }
+          } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${shaped.name.replace(/["\r\n]/g, '')}"`);
         return reply.send(stext);
@@ -183,7 +183,7 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
       if (serveCachedArtifact(plainFileName, plainPath)) {
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${id}.json"`);
-        try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
         return reply.send(createReadStream(plainPath));
       }
       // 流式写盘：SQL 按 source 字典序迭代 + 分片写，避免全量映射对象与整串序列化尖峰（键序为 source 字典序）
@@ -204,13 +204,13 @@ export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
           const now = Date.now();
           const taskRow = getTaskNameRow(storage.db, id);
           upsertArtifact(storage.db, { id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id), fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang: normalizeTargetLang(getTaskTargetLang(storage.db, id)) ?? DEFAULT_TARGET_LANG, sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000, deletedAt: null, fingerprint: exportFp });
-        } catch (e) { logSwallowed('tasks-routes.ts', e); }
-      } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
+      } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
       try {
         reply.header('Content-Type', 'application/json');
         reply.header('Content-Disposition', `attachment; filename="${id}.json"`);
-        if (streamOk) { try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch (e) { logSwallowed('tasks-routes.ts', e); } }
-      } catch (e) { logSwallowed('tasks-routes.ts', e); }
+        if (streamOk) { try { reply.header('Content-Length', String(statSync(plainPath).size)); } catch (e) { logSwallowed('tasks-export-routes.ts', e); } }
+      } catch (e) { logSwallowed('tasks-export-routes.ts', e); }
       // 流式写盘失败兜底：返回内存映射（与旧行为一致）
       if (!streamOk) {
         return buildExportMap(rows.filter((r) => r.target && r.state !== 'untranslated' && r.state !== 'failed').map((r) => ({ ...r, target: resolveTarget(Number(r.idx ?? 0), String(r.target ?? ''), String(r.state ?? ''), String(r.source ?? r.target ?? '')) })));

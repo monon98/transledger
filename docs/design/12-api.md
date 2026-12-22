@@ -7,7 +7,7 @@
 ## 通用约定与认证
 
 - **认证默认开启**：`src/config/env.ts` 的 `AUTH_ENABLED` 为 `optional().transform(v => v !== 'false')`；未设置、空串或任何非 `'false'` 值均开启，仅精确的字符串 `AUTH_ENABLED=false` 关闭。
-- 开启时，除白名单外所有 REST 端点要求 `Authorization: Bearer <token>`（`src/presentation/http/routes/auth.ts` preHandler）。白名单仅为：`GET /`（302→`/ui`）、`GET /health`、`GET /readyz`、`GET /ui`、`GET /app`、`GET /web/*`、`POST /auth/login`、`GET /auth/session`。`/ws` 特殊处理：只接受一次性 `?ticket=`，不再接受 `?token=` 或 WS 上的 Bearer；`POST /auth/ws-ticket` 本身需要 Bearer。未授权返回 401 `{error:'unauthorized'}`。
+- 开启时，除白名单外所有 REST 端点要求 `Authorization: Bearer <token>`（`src/presentation/http/routes/auth.ts` preHandler）。白名单仅为：`GET /`（302→`/ui`）、`GET /health`、`GET /readyz`、`GET /ui`、`GET /app`、`GET /web/*`、`POST /auth/login`、`GET /auth/session`、`POST /auth/logout`。`/ws` 特殊处理：只接受一次性 `?ticket=`，不再接受 `?token=` 或 WS 上的 Bearer；`POST /auth/ws-ticket` 本身需要 Bearer。未授权返回 401 `{error:'unauthorized'}`。
 - 登录：`POST /auth/login {username, password}` → `{token, expiresAt}`；默认账号/密码 `admin`/`admin`（`ADMIN_USER`/`ADMIN_PASS` 可覆盖，启动时默认值告警）。token 是 32 字节随机 hex，仅存进程内存，TTL 24 小时，进程重启失效。按 IP 15 分钟窗口内累计 10 次失败锁定 15 分钟并返回 429 `{error:'too many attempts'}`。单管理员，无多用户/角色模型。
 - 会话探测：`GET /auth/session` 无需令牌，返回 `{authEnabled, authenticated}`。`authEnabled=false` 时 `authenticated=true`；认证开启时无有效 Bearer 则 `authenticated=false`。
 - 退出登录：`POST /auth/logout` 无需令牌、始终幂等返回 `{ok:true}`；若携带有效 `Authorization: Bearer <token>` 则从进程内存中删除该令牌。

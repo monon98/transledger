@@ -38,7 +38,7 @@ export function registerOpsLogRoutes({ app }: { app: FastifyInstance }): void {
             if (ymd && !name.includes(ymd)) continue;
             rotatedFiles.push(pathMod.join(dir, name));
           }
-        } catch (e) { logSwallowed('ops-routes.ts', e); }
+        } catch (e) { logSwallowed('ops-log-routes.ts', e); }
       }
       const logFiles = [...rotatedFiles, env.LOG_PATH];
       // 有界保留（M2）：仅保留当页窗口，或 tail/无参数模式下末尾 N 行；total 用计数器精确统计，不再全量驻留

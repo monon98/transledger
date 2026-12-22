@@ -45,7 +45,7 @@ export function createGlossaryTranslateJobManager({ storage, broadcast, audit }:
   try {
     const interrupted = failInterruptedGlossaryTranslateJobs(storage.db, Date.now());
     if (interrupted > 0) log.warn({ interrupted }, 'marked interrupted glossary translate jobs as failed');
-  } catch (e) { logSwallowed('glossary-routes.ts', e); }
+  } catch (e) { logSwallowed('glossary-translate-jobs.ts', e); }
 
   const parseFailures = (raw: unknown): Array<{ term: string; scope: string; error: string }> => {
     try {
@@ -78,10 +78,10 @@ export function createGlossaryTranslateJobManager({ storage, broadcast, audit }:
         started_at: job.startedAt, finished_at: job.finishedAt ?? null, current_term: job.currentTerm ?? null,
         error: job.error ?? null, failures: JSON.stringify(job.failures), cancel_requested: (job.status === 'cancelled' || cancelRequestedJobs.has(job.id)) ? 1 : 0, updated_at: Date.now(),
       });
-    } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    } catch (e) { logSwallowed('glossary-translate-jobs.ts', e); }
   };
   const broadcastJob = (job: TranslateJobSnapshot): void => {
-    try { broadcast({ type: 'glossary-translate-job', job: { ...job, failures: job.failures.slice(0, 20) } }); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    try { broadcast({ type: 'glossary-translate-job', job: { ...job, failures: job.failures.slice(0, 20) } }); } catch (e) { logSwallowed('glossary-translate-jobs.ts', e); }
   };
   const pruneTranslateJobs = (): void => {
     if (translateJobs.size > 30) {
@@ -90,7 +90,7 @@ export function createGlossaryTranslateJobManager({ storage, broadcast, audit }:
         if (j.status !== 'running') { translateJobs.delete(id); cancelRequestedJobs.delete(id); }
       }
     }
-    try { pruneGlossaryTranslateJobs(storage.db, 30); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    try { pruneGlossaryTranslateJobs(storage.db, 30); } catch (e) { logSwallowed('glossary-translate-jobs.ts', e); }
   };
 
   const runningBatchForScope = (scope: string): string => {
@@ -164,7 +164,7 @@ export function createGlossaryTranslateJobManager({ storage, broadcast, audit }:
       try {
         const row = getGlossaryTranslateJob(storage.db, jobId);
         if (row) { job = jobFromRow(row); translateJobs.set(job.id, job); }
-      } catch (e) { logSwallowed('glossary-routes.ts', e); }
+      } catch (e) { logSwallowed('glossary-translate-jobs.ts', e); }
     }
     return job;
   };
@@ -188,7 +188,7 @@ export function createGlossaryTranslateJobManager({ storage, broadcast, audit }:
       return { ok: true, job: { ...job, failures: job.failures.slice(0, 20) }, alreadyFinished: true };
     }
     cancelRequestedJobs.add(jobId);
-    try { markGlossaryTranslateJobCancelRequested(storage.db, jobId, Date.now()); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    try { markGlossaryTranslateJobCancelRequested(storage.db, jobId, Date.now()); } catch (e) { logSwallowed('glossary-translate-jobs.ts', e); }
     return { ok: true, job: { ...job, failures: job.failures.slice(0, 20) } };
   };
 

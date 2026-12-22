@@ -55,7 +55,7 @@ export function createGlossaryChangeHelpers(storage: Storage): GlossaryChangeHel
         ts: Date.now(),
         meta: JSON.stringify(meta),
       });
-    } catch (e) { logSwallowed('glossary-routes.ts', e); }
+    } catch (e) { logSwallowed('glossary-change-helpers.ts', e); }
   };
   // 两态归一：fixed 原样，其余（含存量 candidate）按 keep
   const normKind = (k: unknown): 'keep' | 'fixed' => (k === 'fixed' ? 'fixed' : 'keep');

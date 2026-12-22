@@ -4,7 +4,7 @@ import { state } from './state';
 import { api } from './api';
 import { ApiError, assertApiSuccess } from './api-error';
 import { RecurringPoller } from './async-lifecycle';
-import { authToken } from './auth';
+import { authToken, isAuthLost } from './auth';
 import { showToast, pager } from './ui';
 import { initTargetLangSelect } from './target-lang';
 import { initImportFlow, setImportProgress, termStatusHtml, waitForImportCompletion } from './import-flow';
@@ -114,6 +114,7 @@ document.getElementById('rtLoadBtn')!.addEventListener('click', () => { state.pa
 document.getElementById('rtTaskSelect')!.addEventListener('change', () => { state.pageState.retranslate = 1; loadRetranslate(); });
 
 async function loadAll() {
+  if (isAuthLost()) return;
   if (state.loadAllRunning) { state.loadAllQueued = true; return; }
   state.loadAllRunning = true;
   try {
@@ -229,6 +230,7 @@ document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
 (async () => {
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   async function fetchWsTicket() {
+    if (isAuthLost()) return '';
     try {
       const _tok = authToken;
       const r = await api('/auth/ws-ticket', { method: 'POST', headers: _tok ? { Authorization: 'Bearer ' + _tok } : {} });
@@ -236,10 +238,12 @@ document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
     } catch (_) { return ''; }
   }
   async function connectWs() {
+    if (isAuthLost()) return;
     let opened = false;
     let retried = false;
     try {
       const _wsTicket = await fetchWsTicket();
+      if (isAuthLost()) return;
       const wsUrl = wsProto + '//' + location.host + '/ws' + (_wsTicket ? ('?ticket=' + encodeURIComponent(String(_wsTicket))) : '');
       const ws = new WebSocket(wsUrl);
       ws.onopen = () => {
@@ -395,14 +399,17 @@ document.getElementById('refreshBtn')!.addEventListener('click', loadAll);
         // 断线/漏事件时提示刷新，避免静默不同步；令牌失效由 401 处理（清令牌并回登录页）
         const banner = document.getElementById('wsBanner')!;
         if (banner) banner.style.display = 'block';
+        if (isAuthLost()) return;
         if (!opened && !retried) { retried = true; setTimeout(connectWs, 0); return; }
         setTimeout(connectWs, 3000);
       };
       ws.onerror = () => { /* onclose will handle reconnect */ };
     } catch {
+      if (isAuthLost()) return;
       setTimeout(connectWs, 3000);
     }
   }
+  connectWs();
 })();
 
 
@@ -411,7 +418,7 @@ scheduleLoadAll();
 // 上一次请求完成后才安排下一次，慢请求不会因固定间隔而重叠。
 const tasksFallbackPoller = new RecurringPoller({
   intervalMs: 4000,
-  shouldPoll: () => !state.wsConnected && !document.hidden && currentRoute() === 'tasks' && state.hasActiveTasks,
+  shouldPoll: () => !isAuthLost() && !state.wsConnected && !document.hidden && currentRoute() === 'tasks' && state.hasActiveTasks,
   poll: () => loadTasks(),
 });
 tasksFallbackPoller.start();

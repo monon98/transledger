@@ -94,7 +94,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
     if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
     let rec: ArtifactRow | undefined;
-    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-artifact-routes.ts', e); }
     if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
     const now = Date.now();
     const retentionDays = normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT));
@@ -109,7 +109,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     } catch (e) {
       const code = (e as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT' || code === 'ENOTDIR') { reply.code(404); return { error: 'not found' }; }
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-artifact-routes.ts', e);
       reply.code(500);
       return { error: 'failed to read artifact' };
     }
@@ -134,7 +134,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
     if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
     let rec: ArtifactRow | undefined;
-    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { rec = getArtifactByIdOrFileName(storage.db, dec); } catch (e) { logSwallowed('ops-artifact-routes.ts', e); }
     if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
     const now = Date.now();
     const retentionDays = normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT));
@@ -149,7 +149,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     } catch (e) {
       const code = (e as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT' || code === 'ENOTDIR') { reply.code(404); return { error: 'not found' }; }
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-artifact-routes.ts', e);
       reply.code(500);
       return { error: 'failed to read artifact' };
     }
@@ -229,7 +229,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
         reply.code(400);
         return { error: 'artifact file not found' };
       }
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-artifact-routes.ts', e);
       reply.code(500);
       return { error: 'failed to read artifact file' };
     }
@@ -269,7 +269,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
         targetLang, sizeBytes: st.size, sourceFileName, createdAt: now, expiresAt, deletedAt: null,
       });
     } catch (e) {
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-artifact-routes.ts', e);
       reply.code(500);
       return { error: 'failed to save artifact' };
     }
@@ -280,7 +280,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
     if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
     let rec: ArtifactRow | undefined;
-    try { rec = getArtifactById(storage.db, dec); } catch (e) { logSwallowed('ops-routes.ts', e); }
+    try { rec = getArtifactById(storage.db, dec); } catch (e) { logSwallowed('ops-artifact-routes.ts', e); }
     if (!rec || rec.deleted_at) { reply.code(404); return { error: 'not found' }; }
     const recordId = String(rec.id ?? dec);
     const fileName = sanitizeName(rec.file_name ?? dec);
@@ -289,14 +289,14 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
       let shared = false;
       try {
         shared = listArtifactFileRefs(storage.db, recordId).some((ref) => safeOutputPath(ref.file_path ?? ref.file_name) === fp);
-      } catch (e) { logSwallowed('ops-routes.ts', e); }
+      } catch (e) { logSwallowed('ops-artifact-routes.ts', e); }
       if (!shared) {
         try {
           await unlink(fp);
         } catch (e) {
           const code = (e as NodeJS.ErrnoException | null)?.code;
           if (code !== 'ENOENT') {
-            logSwallowed('ops-routes.ts', e);
+            logSwallowed('ops-artifact-routes.ts', e);
             reply.code(500);
             return { error: 'failed to delete artifact file' };
           }
@@ -307,7 +307,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     try {
       deleteArtifactById(storage.db, recordId);
       deleted = true;
-    } catch (e) { logSwallowed('ops-routes.ts', e); }
+    } catch (e) { logSwallowed('ops-artifact-routes.ts', e); }
     if (!deleted) {
       reply.code(500);
       return { error: 'failed to delete artifact record' };
@@ -329,7 +329,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     try {
       setSetting('artifactRetentionDays', String(n));
     } catch (e) {
-      logSwallowed('ops-routes.ts', e);
+      logSwallowed('ops-artifact-routes.ts', e);
       reply.code(500);
       return { error: 'failed to save artifact retention' };
     }

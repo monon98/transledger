@@ -1,4 +1,4 @@
-import { authToken, notifyUnauthorized, setToken } from './auth';
+import { authToken, isAuthLost, notifyUnauthorized, setToken } from './auth';
 import { ApiError, apiErrorFromResponse } from './api-error';
 import { parseContentDispositionFilename } from './format/download-format';
 
@@ -48,6 +48,9 @@ export async function downloadWithAuth(url: string, filename: string) {
 }
 
 export async function api(path: string, opts?: RequestInit & { timeoutMs?: number }) {
+  if (isAuthLost()) {
+    throw new ApiError('登录已失效，请重新登录', { status: 401, code: 'unauthorized' });
+  }
   const o: RequestInit = { ...opts };
   const timeoutMs = (opts as { timeoutMs?: number } | undefined)?.timeoutMs;
   delete (o as { timeoutMs?: unknown }).timeoutMs;

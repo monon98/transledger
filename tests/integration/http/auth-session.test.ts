@@ -50,9 +50,13 @@ describe('auth session and logout', () => {
     expect(tasks.statusCode).toBe(200);
   });
 
-  it('POST /auth/logout requires a valid token when auth is enabled', async () => {
+  it('POST /auth/logout is public and idempotent without a valid token when auth is enabled', async () => {
     const res = await app.inject({ method: 'POST', url: '/auth/logout' });
-    expect(res.statusCode).toBe(401);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload)).toEqual({ ok: true });
+    const expired = await app.inject({ method: 'POST', url: '/auth/logout', headers: { authorization: 'Bearer not-a-real-token' } });
+    expect(expired.statusCode).toBe(200);
+    expect(JSON.parse(expired.payload)).toEqual({ ok: true });
   });
 
   it('POST /auth/logout revokes only the calling token', async () => {

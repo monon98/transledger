@@ -199,13 +199,13 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
         // 设为需重译
         markLedgerRetranslate(storage.db, tid, Number(r.idx));
         // 重新入队（若未在队列）
-        try { insertQueuePending(storage.db, { taskId: tid, idx: Number(r.idx), sourceHash: createHash('sha256').update(String(r.source)).digest('hex'), preferredNode: nodeId, priority: 1 }); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+        try { insertQueuePending(storage.db, { taskId: tid, idx: Number(r.idx), sourceHash: createHash('sha256').update(String(r.source)).digest('hex'), preferredNode: nodeId, priority: 1 }); } catch (e) { logSwallowed('glossary-crud-routes.ts', e); }
         // 若已存在队列行，重置为 pending 并提升优先级、更新翻译节点
-        try { updateQueuePendingPreferred(storage.db, { taskId: tid, idx: Number(r.idx), preferredNode: nodeId }); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+        try { updateQueuePendingPreferred(storage.db, { taskId: tid, idx: Number(r.idx), preferredNode: nodeId }); } catch (e) { logSwallowed('glossary-crud-routes.ts', e); }
         count++;
       }
       // 将任务状态置为 pending，便于重新运行
-      try { setTaskStatusFrom(storage.db, tid, 'pending', Date.now(), ['done', 'running', 'pending_delete']); } catch (e) { logSwallowed('glossary-routes.ts', e); }
+      try { setTaskStatusFrom(storage.db, tid, 'pending', Date.now(), ['done', 'running', 'pending_delete']); } catch (e) { logSwallowed('glossary-crud-routes.ts', e); }
     }
     broadcast({ type: 'glossary-translated', term, kind, target, count });
     auditGlossary('glossary.translate', term, taskIdNormTr, { kind, target: String(target).slice(0, 120), affected: count, skippedManual, includeManual, nodeId });
