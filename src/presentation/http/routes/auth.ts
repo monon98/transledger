@@ -50,7 +50,7 @@ export function registerAuth(app: FastifyInstance): void {
     if (exp <= now) { tokens.delete(t); return false; }
     return true;
   };
-  app.post('/auth/login', { schema: { tags: ['认证与系统'], summary: '管理员登录', body: { type: 'object', properties: { username: { type: 'string' }, password: { type: 'string' } }, required: ['username', 'password'] } } }, async (req, reply) => {
+  app.post('/auth/login', { schema: { tags: ['认证与系统'], summary: '管理员登录', body: { type: 'object', properties: { username: { type: 'string', description: '管理员用户名（须与运行环境 ADMIN_USER 一致）' }, password: { type: 'string', description: '管理员登录密码（须与运行环境 ADMIN_PASS 一致）' } }, required: ['username', 'password'] } } }, async (req, reply) => {
     const ip = clientIp(req);
     const now = Date.now();
     const st = loginAttempts.get(ip) ?? { count: 0, resetAt: now + 15 * 60 * 1000, blockedUntil: 0 };

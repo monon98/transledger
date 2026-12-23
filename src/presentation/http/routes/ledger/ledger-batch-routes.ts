@@ -15,7 +15,7 @@ export interface LedgerBatchRouteDeps {
 }
 
 export function registerLedgerBatchRoutes({ app, storage }: LedgerBatchRouteDeps): void {
-  app.post('/ledger/batch-retranslate', { schema: { tags: ['账本'], summary: '批量标记需重译', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } }, includeManual: { type: 'boolean' } } } } }, async (req) => {
+  app.post('/ledger/batch-retranslate', { schema: { tags: ['账本'], summary: '批量标记需重译', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', description: '要标记的账本词条数组；每项含 taskId/task_id 与 idx', items: { type: 'object', properties: { taskId: { type: 'string', description: '任务 ID' }, task_id: { type: 'string', description: '兼容字段（当前接口仅读取 taskId）' }, idx: { type: 'number', description: '词条在任务内的序号（从 0 开始的整数）' } } } }, includeManual: { type: 'boolean', description: 'true 时也处理人工译文条目；默认跳过人工条目' } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown; includeManual?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
     const includeManual = body?.includeManual === true;
@@ -40,7 +40,7 @@ export function registerLedgerBatchRoutes({ app, storage }: LedgerBatchRouteDeps
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
-  app.post('/ledger/batch-keep-original', { schema: { tags: ['账本'], summary: '批量人工保留原文', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
+  app.post('/ledger/batch-keep-original', { schema: { tags: ['账本'], summary: '批量人工保留原文', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', description: '要保留原文的词条数组；每项含 taskId/task_id 与 idx', items: { type: 'object', properties: { taskId: { type: 'string', description: '任务 ID' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, idx: { type: 'number', description: '词条在任务内的序号（从 0 开始的整数）' } } } } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
     let affected = 0;
@@ -67,7 +67,7 @@ export function registerLedgerBatchRoutes({ app, storage }: LedgerBatchRouteDeps
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
-  app.post('/ledger/batch-translated', { schema: { tags: ['账本'], summary: '批量设为翻译完成', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
+  app.post('/ledger/batch-translated', { schema: { tags: ['账本'], summary: '批量设为翻译完成', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', description: '要确认为翻译完成的词条数组；每项含 taskId/task_id 与 idx', items: { type: 'object', properties: { taskId: { type: 'string', description: '任务 ID' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, idx: { type: 'number', description: '词条在任务内的序号（从 0 开始的整数）' } } } } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
     let affected = 0;

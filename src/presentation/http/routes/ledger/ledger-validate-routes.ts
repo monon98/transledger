@@ -60,7 +60,7 @@ export function registerLedgerValidateRoutes({ app, storage, broadcast }: Ledger
     j.cancelled = true;
     return { ok: true, jobId: j.id, status: j.status };
   });
-  app.post('/ledger/validate-all', { schema: { tags: ['账本'], summary: '全量校验（同步或异步任务）', body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' }, async: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Body: { taskId?: unknown; async?: unknown } }>, reply: FastifyReply) => {
+  app.post('/ledger/validate-all', { schema: { tags: ['账本'], summary: '全量校验（同步或异步任务）', body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string', description: '要校验的任务 ID' }, async: { type: 'boolean', description: 'true 时立即返回 202 与 jobId，后台执行并可通过 validate-all/:jobId 轮询；默认同步等待结果' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Body: { taskId?: unknown; async?: unknown } }>, reply: FastifyReply) => {
     const body = (req.body ?? null) as { taskId?: unknown; async?: unknown } | null;
     const taskId = body?.taskId !== undefined ? String(body.taskId) : '';
     if (!taskId) return { error: 'taskId required' };

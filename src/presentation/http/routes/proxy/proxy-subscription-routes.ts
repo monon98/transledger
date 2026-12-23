@@ -23,7 +23,7 @@ export function registerProxySubscriptionRoutes({ app, storage, state, runtime }
   const proxyLog = state.log;
   const { fetchSubscription, sortSubs } = runtime;
 
-  app.post('/proxy/import', { schema: { tags: ['代理池'], summary: '导入 Clash YAML 订阅', body: { type: 'object', properties: { subscriptionUrl: { type: 'string' }, yaml: { type: 'string' } } } } }, async (req) => {
+  app.post('/proxy/import', { schema: { tags: ['代理池'], summary: '导入 Clash YAML 订阅', body: { type: 'object', properties: { subscriptionUrl: { type: 'string', description: '可选订阅 URL；传入时把导入的端点归属到该订阅（不存在则创建）' }, yaml: { type: 'string', description: 'Clash YAML 文本（proxies 列表），解析出的端点导入代理池' } } } } }, async (req) => {
     const body = (req.body ?? null) as { subscriptionUrl?: unknown; yaml?: unknown } | null;
     const subUrl = body?.subscriptionUrl ?? null;
     const existedBefore = typeof subUrl === 'string' && subUrl ? !!proxyPool.subscriptions.find((s) => s.url === subUrl) : false;
@@ -42,7 +42,7 @@ export function registerProxySubscriptionRoutes({ app, storage, state, runtime }
     }
   });
 
-  app.post('/proxy/import-url', { schema: { tags: ['代理池'], summary: '从 URL 导入订阅', body: { type: 'object', required: ['url'], properties: { url: { type: 'string' } } } } }, async (req) => {
+  app.post('/proxy/import-url', { schema: { tags: ['代理池'], summary: '从 URL 导入订阅', body: { type: 'object', required: ['url'], properties: { url: { type: 'string', description: '要抓取并自动刷新保存的订阅 URL（必填）' } } } } }, async (req) => {
     const body = (req.body ?? null) as { url?: unknown } | null;
     const url = typeof body?.url === 'string' ? body.url : null;
     if (!url) return { error: 'url required' };
@@ -60,7 +60,7 @@ export function registerProxySubscriptionRoutes({ app, storage, state, runtime }
     }
   });
 
-  app.post('/proxy/remove-subscription', { schema: { tags: ['代理池'], summary: '移除订阅', body: { type: 'object', required: ['url'], properties: { url: { type: 'string' }, removeEndpoints: { type: 'boolean' } } } } }, async (req) => {
+  app.post('/proxy/remove-subscription', { schema: { tags: ['代理池'], summary: '移除订阅', body: { type: 'object', required: ['url'], properties: { url: { type: 'string', description: '订阅 URL 或订阅 ID' }, removeEndpoints: { type: 'boolean', description: 'true 时同时删除该订阅下受影响的端点；默认仅移除订阅记录' } } } } }, async (req) => {
     const body = (req.body ?? null) as { url?: unknown; removeEndpoints?: unknown } | null;
     const url = typeof body?.url === 'string' ? body.url : null;
     if (!url) return { error: 'url required' };
@@ -79,7 +79,7 @@ export function registerProxySubscriptionRoutes({ app, storage, state, runtime }
     return { removedSubscription: url, affectedEndpoints: affected, removedEndpoints: removeEndpoints ? affected : 0, subscriptions: sortSubs(proxyPool.subscriptions) };
   });
 
-  app.post('/proxy/refresh', { schema: { tags: ['代理池'], summary: '刷新全部或指定订阅', body: { type: 'object', properties: { url: { type: 'string' } } } } }, async (req) => {
+  app.post('/proxy/refresh', { schema: { tags: ['代理池'], summary: '刷新全部或指定订阅', body: { type: 'object', properties: { url: { type: 'string', description: '只刷新该订阅 URL/ID；缺省刷新全部已保存订阅' } } } } }, async (req) => {
     const body = (req.body ?? null) as { url?: unknown } | null;
     const url = typeof body?.url === 'string' ? body.url : null;
     try {
@@ -121,7 +121,7 @@ export function registerProxySubscriptionRoutes({ app, storage, state, runtime }
     }
   });
 
-  app.post('/proxy/refresh-subscription', { schema: { tags: ['代理池'], summary: '刷新单个订阅', body: { type: 'object', properties: { url: { type: 'string' } } } } }, async (req) => {
+  app.post('/proxy/refresh-subscription', { schema: { tags: ['代理池'], summary: '刷新单个订阅', body: { type: 'object', properties: { url: { type: 'string', description: '要刷新的订阅 URL 或订阅 ID（必填）' } } } } }, async (req) => {
     const body = (req.body ?? null) as { url?: unknown } | null;
     const url = typeof body?.url === 'string' ? body.url : null;
     if (!url) return { error: 'url required' };

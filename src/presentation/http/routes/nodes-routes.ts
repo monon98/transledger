@@ -54,7 +54,7 @@ export function registerNodesRoutes({ app, storage, sanitizeName }: NodesRouteDe
     tags: ['翻译节点'],
     summary: '更新翻译节点（启用状态/优先级）',
     description: '请求体仅允许 enabled（布尔）与/或 priority（安全整数），至少一个；不转换类型，未知字段拒绝。成功返回 {ok:true,node}，节点不存在 404，非法体 400。配置在后续调度读取时生效。',
-    params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
+    params: { type: 'object', required: ['id'], properties: { id: { type: 'string', description: '翻译节点 ID（规范名）' } } },
   };
   // 旧入口保留兼容，但不再绕过 enabled/priority 校验，也不再忽略同请求携带的 priority。
   app.post('/nodes/:id/enabled', { schema: updateNodeSchema }, updateNode);

@@ -38,7 +38,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
   const { autoTranslateTerm } = translator;
   // 批量删除低频候选术语：仅 kind=candidate 且 count<=maxCount，按 scope（global/任务id/all）限定。
   // 注册在 /glossary/:term 之前，避免参数路由捕获 batch-delete。
-  app.post('/glossary/batch-delete', { schema: { tags: ['术语库'], summary: '批量删除低频候选术语', body: { type: 'object', properties: { maxCount: { type: 'number' }, max_count: { type: 'number' }, scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/glossary/batch-delete', { schema: { tags: ['术语库'], summary: '批量删除低频候选术语', body: { type: 'object', properties: { maxCount: { type: 'number', description: '删除频次不超过该值的候选术语（非负数字；maxCount 优先于 max_count）' }, max_count: { type: 'number', description: 'maxCount 的 snake_case 别名' }, scope: { type: 'string', description: '作用域：global（全局）/ all（全部）/ 任务 ID（也可用 taskId/task_id 指定）' }, taskId: { type: 'string', description: '任务 ID 作用域（与 scope 同义，scope 优先）' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { maxCount?: unknown; max_count?: unknown; scope?: unknown; taskId?: unknown; task_id?: unknown } | null;
     const maxCount = Number(body?.maxCount ?? body?.max_count);
     if (!Number.isFinite(maxCount) || maxCount < 0) return { ok: false, error: 'maxCount 无效' };
@@ -51,7 +51,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
   });
 
   // 人工添加术语前的频次预览：返回当前作用域源文子串命中数与低频标记（<5）
-  app.get('/glossary/:term/frequency', { schema: { tags: ['术语库'], summary: '查询术语命中频次', params: pathParamsSchema('term'), querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string } }>) => {
+  app.get('/glossary/:term/frequency', { schema: { tags: ['术语库'], summary: '查询术语命中频次', params: pathParamsSchema('term'), querystring: { type: 'object', properties: { taskId: { type: 'string', description: '任务 ID 作用域；缺省为全局' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string } }>) => {
     const { term } = req.params;
     const taskId = normalizeTermScope(req.query?.taskId ?? req.query?.task_id);
     try {
@@ -71,7 +71,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
     } catch (e) { return { ok: false, term, taskId, count: 0, lowFrequency: true, error: errMsg(e) }; }
   });
 
-  app.post('/glossary/:term', { schema: { tags: ['术语库'], summary: '新增或编辑术语', body: { type: 'object', properties: { kind: { type: 'string' }, target: { type: ['string', 'null'] }, taskId: { type: 'string' }, task_id: { type: 'string' }, source: { type: 'string' }, retranslate: { type: 'boolean' }, count: { type: 'number' }, confirmLowFrequency: { type: 'boolean' }, createOnly: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term', { schema: { tags: ['术语库'], summary: '新增或编辑术语', params: pathParamsSchema('term'), body: { type: 'object', properties: { kind: { type: 'string', description: '术语类型：keep（保留原文）/ fixed（固定译文）/ candidate（候选）' }, target: { type: ['string', 'null'], description: '术语译文；fixed 生效，keep 忽略并删除译文；空 fixed 由服务端自动补译' }, taskId: { type: 'string', description: '任务 ID 作用域；缺省为全局术语' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, source: { type: 'string', description: '来源：manual（人工添加/编辑）/ extracted（自动抽取）；缺省保留既有来源（新建按 extracted）' }, retranslate: { type: 'boolean', description: '是否记录该术语需重译标记（1）；词条联动仍由术语类型/译文变化检测触发' }, count: { type: 'number', description: '术语命中频次；人工术语缺省按统一匹配器重算，自动抽取编辑缺省保留原值' }, confirmLowFrequency: { type: 'boolean', description: '人工新增且频次小于 5 时须显式 true 确认，否则不入库并返回 needsConfirm' }, createOnly: { type: 'boolean', description: '仅新增入口：当前作用域已存在同名术语时返回 exists，不覆盖既有行' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as GlossaryUpsertBody | null;
     const taskIdNorm = normalizeTermScope(body?.taskId ?? body?.task_id);
@@ -174,7 +174,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
     auditGlossary('glossary.upsert', term, taskIdNorm, { scope: taskIdNorm || 'global', kind, target: finalTargetStr ? finalTargetStr.slice(0, 120) : null, prevKind, prevTarget: prevTarget ? prevTarget.slice(0, 120) : null, source: sourceIn, targetSource, targetNodeId, changed, reset, skippedManual });
     return { ok: true, reset, skippedManual };
   });
-  app.post('/glossary/:term/translate', { schema: { tags: ['术语库'], summary: '按术语标记受影响词条重译', body: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' }, includeManual: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term/translate', { schema: { tags: ['术语库'], summary: '按术语标记受影响词条重译', params: pathParamsSchema('term'), body: { type: 'object', properties: { taskId: { type: 'string', description: '任务 ID 作用域；缺省作用于全部任务' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, nodeId: { type: 'string', description: '首选翻译节点 ID，写入队列 preferredNode；缺省由调度选择' }, node_id: { type: 'string', description: 'nodeId 的 snake_case 别名' }, includeManual: { type: 'boolean', description: 'true 时同时重译人工条目（默认豁免）' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as { taskId?: unknown; task_id?: unknown; nodeId?: unknown; node_id?: unknown; includeManual?: unknown } | null;
     const taskId = body?.taskId ?? body?.task_id ?? null;
@@ -213,7 +213,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
     return { ok: true, term, kind, target, affected: count, skippedManual };
   });
   // 术语冲突检测（只读）：跨作用域 kind 不一致、fixed 译文不一致、仅大小写不同的拼写。
-  app.get('/glossary/conflicts', { schema: { tags: ['术语库'], summary: '检测术语冲突', querystring: { type: 'object', properties: { scope: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { scope?: string } }>) => {
+  app.get('/glossary/conflicts', { schema: { tags: ['术语库'], summary: '检测术语冲突', querystring: { type: 'object', properties: { scope: { type: 'string', description: '检测作用域：all（默认）/ global / 任务 ID' } } } } }, async (req: FastifyRequest<{ Querystring: { scope?: string } }>) => {
     try {
       const scopeRaw = req.query?.scope == null ? 'all' : String(req.query.scope);
       let rows = listGlossaryDedupCandidates(storage.db, 'all');
@@ -230,7 +230,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
 
   // 不声明 body schema：前端 DELETE 默认不带 body，声明对象型 body 会被 Fastify 400 拒绝（body must be object）。
   // taskId / retranslateAffected 仍兼容 query 与可选 JSON body 两种传法。
-  app.delete('/glossary/:term', { schema: { tags: ['术语库'], summary: '删除术语', params: pathParamsSchema('term'), querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, retranslateAffected: { type: 'string' }, includeManual: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; retranslateAffected?: string; includeManual?: string }; Body: { taskId?: unknown; task_id?: unknown; retranslateAffected?: unknown; includeManual?: unknown } | null }>) => {
+  app.delete('/glossary/:term', { schema: { tags: ['术语库'], summary: '删除术语', params: pathParamsSchema('term'), querystring: { type: 'object', properties: { taskId: { type: 'string', description: '要删除的任务级术语所属任务 ID；缺省删除全局术语' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, retranslateAffected: { type: 'string', description: '1 时在无既有术语行时异步标记源文包含该术语的词条需重译（查询参数仅识别 1）' }, includeManual: { type: 'string', description: '1 或 true 时异步重译也包含人工条目（默认豁免）' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; retranslateAffected?: string; includeManual?: string }; Body: { taskId?: unknown; task_id?: unknown; retranslateAffected?: unknown; includeManual?: unknown } | null }>) => {
     const { term } = req.params;
     const body = (req.body ?? null) as { taskId?: unknown; task_id?: unknown; retranslateAffected?: unknown; includeManual?: unknown } | null;
     const taskId = String(req.query?.taskId ?? req.query?.task_id ?? body?.taskId ?? body?.task_id ?? '');
@@ -283,7 +283,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
   // 不声明 body schema：前端以无 body 的 POST 调用，且有调用方把 taskId 放在 query/body 两种位置。
-  app.post('/glossary/:term/retranslate-affected', { schema: { tags: ['术语库'], summary: '标记受影响词条重译', params: pathParamsSchema('term'), querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, includeNoTranslation: { type: 'string' }, includeManual: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; includeNoTranslation?: string; includeManual?: string }; Body: { taskId?: unknown; task_id?: unknown; includeNoTranslation?: unknown; includeManual?: unknown } | null }>) => {
+  app.post('/glossary/:term/retranslate-affected', { schema: { tags: ['术语库'], summary: '标记受影响词条重译', params: pathParamsSchema('term'), querystring: { type: 'object', properties: { taskId: { type: 'string', description: '任务 ID 作用域；缺省处理全部任务的受影响词条' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, includeNoTranslation: { type: 'string', description: '1 或 true 时也处理 no_translation 状态的词条' }, includeManual: { type: 'string', description: '1 或 true 时也处理人工条目（默认豁免）' } } } } }, async (req: FastifyRequest<{ Params: { term: string }; Querystring: { taskId?: string; task_id?: string; includeNoTranslation?: string; includeManual?: string }; Body: { taskId?: unknown; task_id?: unknown; includeNoTranslation?: unknown; includeManual?: unknown } | null }>) => {
     const { term } = req.params;
     const taskId = String(req.query?.taskId ?? req.query?.task_id ?? req.body?.taskId ?? req.body?.task_id ?? '');
     const includeNoTranslation = req.query?.includeNoTranslation === '1' || req.query?.includeNoTranslation === 'true' || req.body?.includeNoTranslation === true || req.body?.includeNoTranslation === '1';
@@ -309,7 +309,7 @@ export function registerGlossaryCrudRoutes({ app, storage, broadcast, runInTrans
     } catch (e) { return { ok: false, error: errMsg(e) }; }
   });
 
-  app.get('/glossary', { schema: { tags: ['术语库'], summary: '分页查询术语', querystring: { type: 'object', properties: { scope: { type: 'string' }, kind: { type: 'string' }, pending: { type: 'string' }, q: { type: 'string' }, targetSource: { type: 'string' }, target_source: { type: 'string' }, pageSize: { type: 'string' }, page: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
+  app.get('/glossary', { schema: { tags: ['术语库'], summary: '分页查询术语', querystring: { type: 'object', properties: { scope: { type: 'string', description: '作用域：all（默认，按术语去重求和）/ global / 任务 ID' }, kind: { type: 'string', description: '术语类型筛选：all（默认）/ keep / fixed / candidate' }, pending: { type: 'string', description: '1 或 true 时仅看待补译 fixed 术语（kind=fixed 且无译文）' }, q: { type: 'string', description: '按术语原文或译文模糊搜索（小写包含）' }, targetSource: { type: 'string', description: '译文来源筛选：manual（人工）/ auto（自动）/ all（默认）' }, target_source: { type: 'string', description: 'targetSource 的 snake_case 别名' }, pageSize: { type: 'string', description: '每页条数，1–200（默认 10）' }, page: { type: 'string', description: '页码，从 1 开始（默认 1）' } } } } }, async (req: FastifyRequest<{ Querystring: Record<string, unknown> }>) => {
     try {
       const q = (req?.query ?? {}) as Record<string, unknown>;
       const scope = q.scope === undefined ? 'all' : String(q.scope);

@@ -39,7 +39,7 @@ export function registerProxyCoreRoutes({ app, storage, state, runtime }: ProxyC
     refreshProgress: proxyPool.refreshProgress,
   }));
 
-  app.post('/proxy/enabled', { schema: { tags: ['代理池'], summary: '启用或停用代理池', body: { type: 'object', required: ['enabled'], properties: { enabled: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/proxy/enabled', { schema: { tags: ['代理池'], summary: '启用或停用代理池', body: { type: 'object', required: ['enabled'], properties: { enabled: { type: 'boolean', description: 'true 启用代理池，false 停用（停用后不再挑选新代理）' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as { enabled?: unknown } | null;
     proxyPool.enabled = !!body?.enabled;
     saveProxy();
@@ -47,7 +47,7 @@ export function registerProxyCoreRoutes({ app, storage, state, runtime }: ProxyC
     return { enabled: proxyPool.enabled };
   });
 
-  app.post('/proxy/max-parallel', { schema: { tags: ['代理池'], summary: '设置最大并行代理数（待应用）', body: { type: 'object', required: ['maxParallel'], properties: { maxParallel: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/proxy/max-parallel', { schema: { tags: ['代理池'], summary: '设置最大并行代理数（待应用）', body: { type: 'object', required: ['maxParallel'], properties: { maxParallel: { type: 'number', description: '最大并行代理数（≥1 的数字）；写入待应用快照，下次开始翻译生效' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as { maxParallel?: unknown } | null;
     const v = Number(body?.maxParallel);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxParallel' };
@@ -58,7 +58,7 @@ export function registerProxyCoreRoutes({ app, storage, state, runtime }: ProxyC
     return { ok: true, applied: false, maxParallel: pendingMp.maxParallel };
   });
 
-  app.post('/proxy/max-active', { schema: { tags: ['代理池'], summary: '设置最大活跃端点数（待应用）', body: { type: 'object', required: ['maxActive'], properties: { maxActive: { type: 'number' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/proxy/max-active', { schema: { tags: ['代理池'], summary: '设置最大活跃端点数（待应用）', body: { type: 'object', required: ['maxActive'], properties: { maxActive: { type: 'number', description: '最大活跃端点数（≥1 的数字）；写入待应用快照，下次开始翻译生效' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? null) as { maxActive?: unknown } | null;
     const v = Number(body?.maxActive);
     if (!Number.isFinite(v) || v < 1) return { error: 'invalid maxActive' };
@@ -69,7 +69,7 @@ export function registerProxyCoreRoutes({ app, storage, state, runtime }: ProxyC
     return { ok: true, applied: false, maxActive: pendingMa.maxActive };
   });
 
-  app.post('/proxy/add-endpoint', { schema: { tags: ['代理池'], summary: '手动添加代理端点', body: { type: 'object', required: ['host', 'port', 'protocol'], properties: { host: { type: 'string' }, port: { type: 'number' }, protocol: { type: 'string' }, username: { type: 'string' }, password: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/proxy/add-endpoint', { schema: { tags: ['代理池'], summary: '手动添加代理端点', body: { type: 'object', required: ['host', 'port', 'protocol'], properties: { host: { type: 'string', description: '代理主机名或 IP' }, port: { type: 'number', description: '代理端口' }, protocol: { type: 'string', description: '代理协议（如 http/https/socks5，按端点校验）' }, username: { type: 'string', description: '代理认证用户名（可选）' }, password: { type: 'string', description: '代理认证密码（可选）' } }, additionalProperties: false } } }, async (req) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = proxyPool.addManualEndpoint(body);
     if (!result.ok) return { error: result.error };
@@ -80,7 +80,7 @@ export function registerProxyCoreRoutes({ app, storage, state, runtime }: ProxyC
     return { ok: true, endpoint, total: proxyPool.endpoints.length };
   });
 
-  app.post('/proxy/settings', { schema: { tags: ['代理池'], summary: '保存代理设置（待应用快照）', body: { type: 'object', properties: { refreshIntervalMs: { type: 'number' }, autoRefresh: { type: 'boolean' }, pingIntervalMs: { type: 'number' }, maxProxyRetries: { type: 'number' }, thresholds: { type: 'object' }, maxParallel: { type: 'number' }, maxActive: { type: 'number' }, pickStrategy: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/proxy/settings', { schema: { tags: ['代理池'], summary: '保存代理设置（待应用快照）', body: { type: 'object', properties: { refreshIntervalMs: { type: 'number', description: '订阅自动刷新间隔（毫秒），60000–86400000' }, autoRefresh: { type: 'boolean', description: '是否启用订阅自动刷新' }, pingIntervalMs: { type: 'number', description: '端点健康检查间隔（毫秒），10000–2147483647' }, maxProxyRetries: { type: 'number', description: '代理失败最大重试次数（非负整数）' }, thresholds: { type: 'object', description: '分级阈值对象：可含 pingDegraded、pingUnhealthy、pingRemove（连续失败次数，正整数且须满足 pingDegraded ≤ pingUnhealthy ≤ pingRemove）与 subscriptionFailRemove（正整数）' }, maxParallel: { type: 'number', description: '最大并行代理数（≥1 整数）' }, maxActive: { type: 'number', description: '最大活跃端点数（≥1 整数）' }, pickStrategy: { type: 'string', description: '挑选策略：latency_rr（延迟轮询）/ round_robin（轮询）/ fastest（最快）' } }, additionalProperties: false } } }, async (req) => {
     const validated = validateProxySettingsPatch(req.body, state.effective());
     if (!validated.ok) return { error: validated.error };
     state.setPending(validated.settings);
@@ -117,7 +117,7 @@ export function registerProxyCoreRoutes({ app, storage, state, runtime }: ProxyC
     return { endpoints: sortEndpoints() };
   });
 
-  app.post('/proxy/delete-endpoint', { schema: { tags: ['代理池'], summary: '删除代理端点', body: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req) => {
+  app.post('/proxy/delete-endpoint', { schema: { tags: ['代理池'], summary: '删除代理端点', body: { type: 'object', required: ['id'], properties: { id: { type: 'string', description: '要删除的代理端点 ID' } } } } }, async (req) => {
     const body = (req.body ?? null) as { id?: unknown } | null;
     if (!body?.id) return { error: 'id required' };
     proxyPool.deleteEndpoint(String(body.id));
@@ -126,7 +126,7 @@ export function registerProxyCoreRoutes({ app, storage, state, runtime }: ProxyC
     return { total: proxyPool.endpoints.length };
   });
 
-  app.post('/proxy/set-active', { schema: { tags: ['代理池'], summary: '设置端点激活状态', body: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, active: { type: 'boolean' } } } } }, async (req) => {
+  app.post('/proxy/set-active', { schema: { tags: ['代理池'], summary: '设置端点激活状态', body: { type: 'object', required: ['id'], properties: { id: { type: 'string', description: '代理端点 ID' }, active: { type: 'boolean', description: 'true 激活端点（占用活跃名额，最多 10 个），false 取消激活' } } } } }, async (req) => {
     const body = (req.body ?? null) as { id?: unknown; active?: unknown } | null;
     if (!body?.id) return { error: 'id required' };
     const ok = proxyPool.setActive(String(body.id), !!body.active);

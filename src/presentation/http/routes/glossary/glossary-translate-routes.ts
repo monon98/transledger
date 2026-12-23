@@ -38,7 +38,7 @@ export function registerGlossaryTranslateRoutes({ app, storage, broadcast, helpe
   type PendingSingleSelection = { term: string; scope: string; expiresAt: number; candidates: TermTranslationVote[] };
   const pendingSingleSelections = new Map<string, PendingSingleSelection>();
   const SINGLE_SELECTION_TTL_MS = 2 * 60 * 1000;
-  app.post('/glossary/:term/translate-single', { schema: { tags: ['术语库'], summary: '翻译单个术语', body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, selectionToken: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, scope: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term/translate-single', { schema: { tags: ['术语库'], summary: '翻译单个术语', params: pathParamsSchema('term'), body: { type: 'object', properties: { nodeId: { type: 'string', description: '指定翻译节点 ID；缺省并行采样最多 3 个启用节点并返回候选' }, node_id: { type: 'string', description: 'nodeId 的 snake_case 别名' }, selectionToken: { type: 'string', description: '候选译文一次性令牌；与 nodeId 同传时直接应用该候选而不重新请求翻译节点，过期或已使用需重新翻译' }, taskId: { type: 'string', description: '任务 ID 作用域；缺省为全局' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, scope: { type: 'string', description: '作用域（global 或任务 ID）；仅当 taskId 与 task_id 均未传时生效' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as { nodeId?: unknown; node_id?: unknown; selectionToken?: unknown; taskId?: unknown; task_id?: unknown; scope?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
@@ -140,7 +140,7 @@ export function registerGlossaryTranslateRoutes({ app, storage, broadcast, helpe
     }
   });
 
-  app.post('/glossary/translate-all', { schema: { tags: ['术语库'], summary: '一键翻译作用域内 fixed 术语', body: { type: 'object', properties: { scope: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, overwriteManual: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/glossary/translate-all', { schema: { tags: ['术语库'], summary: '一键翻译作用域内 fixed 术语', body: { type: 'object', properties: { scope: { type: 'string', description: '作用域：global 或任务 ID（优先于 taskId/task_id）；缺省 global' }, nodeId: { type: 'string', description: '兼容字段（当前接口未使用，仍按多节点共识采样）' }, node_id: { type: 'string', description: 'nodeId 的 snake_case 别名（当前接口未使用）' }, taskId: { type: 'string', description: '任务 ID 作用域（scope 未传时生效）' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, overwriteManual: { type: 'boolean', description: 'true 时覆盖人工译文术语；默认跳过 target_source=manual 的术语' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { scope?: unknown; nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown; overwriteManual?: unknown } | null;
     const scopeNorm = normalizeTermScope(body?.scope ?? body?.taskId ?? body?.task_id);
     const targetLang = targetLangForScope(scopeNorm);
@@ -217,7 +217,7 @@ export function registerGlossaryTranslateRoutes({ app, storage, broadcast, helpe
       return { ok: false, error: errMsg(e) };
     }
   });
-  app.post('/glossary/translate-pending', { schema: { tags: ['术语库'], summary: '批量补译空 fixed 术语', body: { type: 'object', properties: { scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/glossary/translate-pending', { schema: { tags: ['术语库'], summary: '批量补译空 fixed 术语', body: { type: 'object', properties: { scope: { type: 'string', description: '作用域：global/all（全部）或任务 ID；优先于 taskId/task_id' }, taskId: { type: 'string', description: '任务 ID 作用域（scope 未传时生效）' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { scope?: unknown; taskId?: unknown; task_id?: unknown } | null;
     // global 与 all 都是全部任务；显式空串沿用「全部待补译」历史约定，禁止把 global 当成某个任务 ID。
     const raw = body?.scope ?? body?.taskId ?? body?.task_id;

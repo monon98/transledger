@@ -28,12 +28,12 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     type: 'object',
     properties: {
       limit: { type: 'string', description: '每页条数，默认 20，范围 1–100（别名 pageSize/page_size）' },
-      pageSize: { type: 'string' },
-      page_size: { type: 'string' },
+      pageSize: { type: 'string', description: '每页条数别名，范围 1–100（同 limit）' },
+      page_size: { type: 'string', description: 'pageSize 的 snake_case 别名' },
       offset: { type: 'string', description: '非负安全整数；传 offset 时优先于 page' },
       page: { type: 'string', description: '页码，从 1 开始' },
-      taskId: { type: 'string' },
-      task_id: { type: 'string' },
+      taskId: { type: 'string', description: '按任务 ID 精确筛选' },
+      task_id: { type: 'string', description: 'taskId 的 snake_case 别名' },
       lang: { type: 'string', description: '目标语言精确匹配，不区分大小写' },
       format: { type: 'string', description: 'all/json/txt/zip/other' },
       ext: { type: 'string', description: 'format 的别名' },
@@ -181,7 +181,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     return reply.send(createReadStream(fp));
   });
 
-  app.post('/artifacts', { schema: { tags: ['运行维护'], summary: '登记产物记录', body: { type: 'object', properties: { sourceFileName: { type: 'string' }, source_file_name: { type: 'string' }, fileName: { type: 'string' }, filename: { type: 'string' }, file_name: { type: 'string' }, lang: { type: 'string' }, suffix: { type: 'string' }, filePath: { type: 'string' }, file_path: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, taskName: { type: 'string' }, task_name: { type: 'string' }, targetLang: { type: 'string' }, target_lang: { type: 'string' }, id: { type: 'string' }, kind: { type: 'string' }, sizeBytes: { type: 'number' }, size_bytes: { type: 'number' } } } } }, async (req, reply) => {
+  app.post('/artifacts', { schema: { tags: ['运行维护'], summary: '登记产物记录', body: { type: 'object', properties: { sourceFileName: { type: 'string', description: '源文件名（含扩展名）；与 source_file_name/fileName 等同义，优先级最高' }, source_file_name: { type: 'string', description: 'sourceFileName 的 snake_case 别名' }, fileName: { type: 'string', description: '产物文件名；缺省为 sourceFileName.lang' }, filename: { type: 'string', description: 'fileName 的兼容别名' }, file_name: { type: 'string', description: 'fileName 的 snake_case 别名' }, lang: { type: 'string', description: '语言代码，用于拼接默认产物名后缀；缺省 zh' }, suffix: { type: 'string', description: 'lang 的兼容别名' }, filePath: { type: 'string', description: '产物文件路径（须指向允许输出目录内的已存在文件）；缺省 data/output/fileName' }, file_path: { type: 'string', description: 'filePath 的 snake_case 别名' }, taskId: { type: 'string', description: '关联任务 ID（可选）' }, task_id: { type: 'string', description: 'taskId 的 snake_case 别名' }, taskName: { type: 'string', description: '关联任务显示名（可选，最长 200 字符）' }, task_name: { type: 'string', description: 'taskName 的 snake_case 别名' }, targetLang: { type: 'string', description: '产物目标语言；缺省取 lang' }, target_lang: { type: 'string', description: 'targetLang 的 snake_case 别名' }, id: { type: 'string', description: '产物 ID 由服务端生成；请求中传入该字段返回 400' }, kind: { type: 'string', description: '产物类型；当前仅允许 final' }, sizeBytes: { type: 'number', description: '兼容字段（当前忽略，大小以磁盘文件实际值为准）' }, size_bytes: { type: 'number', description: 'sizeBytes 的 snake_case 别名' } } } } }, async (req, reply) => {
     const body = (req.body ?? null) as {
       sourceFileName?: unknown; source_file_name?: unknown; fileName?: unknown; filename?: unknown; file_name?: unknown;
       lang?: unknown; suffix?: unknown; filePath?: unknown; file_path?: unknown;
@@ -336,7 +336,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
   app.get('/settings/artifacts', { schema: { tags: ['运行维护'], summary: '查询产物保留期', description: '返回 {retentionDays}，默认 7 天，范围 1–3650。' } }, async () => ({
     retentionDays: normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT)),
   }));
-  app.post('/settings/artifacts', { schema: { tags: ['运行维护'], summary: '设置产物保留期', body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
+  app.post('/settings/artifacts', { schema: { tags: ['运行维护'], summary: '设置产物保留期', body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number', description: '产物保留天数，1–3650 的整数，默认 7' } }, additionalProperties: false } } }, async (req, reply) => {
     const body = (req.body ?? null) as { retentionDays?: unknown; retention_days?: unknown } | null;
     const n = body?.retentionDays;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > ARTIFACT_RETENTION_MAX) {

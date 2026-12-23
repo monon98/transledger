@@ -88,7 +88,7 @@ export function registerOpsSettingsRoutes({ app, storage, setSetting, getRetenti
     try { logger.info({ scope: 'settings', codeSnippetFilter: body.enabled }, 'code snippet filter updated'); } catch (e) { logSwallowed('ops-settings-routes.ts', e); }
     return { ok: true, enabled: isCodeSnippetFilterEnabled(storage.db) };
   });
-  app.post('/settings/logs', { schema: { tags: ['运行维护'], summary: '设置日志保留期', body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
+  app.post('/settings/logs', { schema: { tags: ['运行维护'], summary: '设置日志保留期', body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number', description: '日志保留天数，正整数；超期日志会被清理' } }, additionalProperties: false } } }, async (req, reply) => {
     const body = (req.body ?? null) as { retentionDays?: unknown } | null;
     const n = body?.retentionDays;
     if (typeof n !== 'number' || !Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
@@ -105,7 +105,7 @@ export function registerOpsSettingsRoutes({ app, storage, setSetting, getRetenti
   // 日志等级：落 app_settings 并即时生效（无需重启）。开发模式选 debug 记录每个操作；
   // 生产模式默认 info 只记重要日志，可按需选 error/warn/info/debug/trace/silent
   app.get('/settings/log-level', { schema: { tags: ['运行维护'], summary: '查询日志等级', description: '返回 {level（当前生效）,saved（持久化值或 null）,levels（可选等级列表）}。' } }, async () => ({ level: getLogLevel(), saved: repoGetSetting(storage.db, 'logLevel') ?? null, levels: [...LOG_LEVELS] }));
-  app.post('/settings/log-level', { schema: { tags: ['运行维护'], summary: '设置日志等级', body: { type: 'object', properties: { level: { type: 'string' }, value: { type: 'string' } }, additionalProperties: false } } }, async (req, reply) => {
+  app.post('/settings/log-level', { schema: { tags: ['运行维护'], summary: '设置日志等级', body: { type: 'object', properties: { level: { type: 'string', description: '日志等级：trace/debug/info/warn/error/fatal/silent' }, value: { type: 'string', description: 'level 的兼容别名，与 level 二选一' } }, additionalProperties: false } } }, async (req, reply) => {
     const body = (req.body ?? null) as { level?: unknown; value?: unknown } | null;
     const raw = body?.level ?? body?.value;
     if (!isLogLevel(raw)) {

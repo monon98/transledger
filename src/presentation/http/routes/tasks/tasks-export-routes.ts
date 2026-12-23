@@ -24,7 +24,7 @@ export interface TaskExportRouteDeps {
 export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
   const { app, storage, sanitizeName, getRetentionDays } = ctx;
 
-    app.get('/tasks/:id/export', { schema: { tags: ['任务'], summary: '导出任务译文', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { format: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+    app.get('/tasks/:id/export', { schema: { tags: ['任务'], summary: '导出任务译文', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { format: { type: 'string', description: '导出格式：json/txt/zip（txt 兼容旧值 rvpacker-txt）；缺省按任务导入格式与模板自动选择' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
 
       const id = sanitizeName(req.params?.id);
       const rows = listLedgerExportRows(storage.db, id);

@@ -60,7 +60,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     return map;
   };
 
-    app.get('/tasks', { schema: { tags: ['任务'], summary: '查询任务列表', querystring: { type: 'object', properties: { excludePendingDelete: { type: 'string' }, status: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { excludePendingDelete?: string; status?: string } }>) => {
+    app.get('/tasks', { schema: { tags: ['任务'], summary: '查询任务列表', querystring: { type: 'object', properties: { excludePendingDelete: { type: 'string', description: '1 或 true 时排除 pending_delete 状态的延迟删除任务' }, status: { type: 'string', description: '按任务状态精确筛选（pending/running/paused/failed/done/cancelled/pending_delete 等）' } } } } }, async (req: FastifyRequest<{ Querystring: { excludePendingDelete?: string; status?: string } }>) => {
       const excludePendingDelete = req.query?.excludePendingDelete === 'true' || req.query?.excludePendingDelete === '1';
       const status = req.query?.status;
       const tasks = listTasksFiltered(storage.db, { excludePendingDelete, status });
@@ -131,7 +131,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return { ok: true, count: failedRows.length };
     });
 
-    app.post('/tasks/:id/retranslate-marked', { schema: { tags: ['任务'], summary: '重译已标记词条', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { managed: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.post('/tasks/:id/retranslate-marked', { schema: { tags: ['任务'], summary: '重译已标记词条', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { managed: { type: 'string', description: '兼容参数（当前接口未使用）' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const curStatus = getTaskStatus(storage.db, id);
       const cur = curStatus !== undefined ? { status: curStatus } : undefined;
@@ -158,7 +158,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     // 版本管理：列出任务各词条的翻译版本（前后对比）
-    app.get('/tasks/:id/versions', { schema: { tags: ['任务'], summary: '查询词条版本列表', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { managed: { type: 'string' }, includePendingDelete: { type: 'string' }, paged: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { managed?: string; paged?: string; page?: string; pageSize?: string } }>) => {
+    app.get('/tasks/:id/versions', { schema: { tags: ['任务'], summary: '查询词条版本列表', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { managed: { type: 'string', description: '1 或 true 时仅看需重译/待选择状态词条，并附带状态计数' }, includePendingDelete: { type: 'string', description: '兼容参数（当前接口未使用）' }, paged: { type: 'string', description: '1 或 true 时启用分页并返回 total/page/pageSize' }, page: { type: 'string', description: '页码，从 1 开始（默认 1，仅分页模式生效）' }, pageSize: { type: 'string', description: '每页条数，1–500（默认 100，仅分页模式生效）' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { managed?: string; paged?: string; page?: string; pageSize?: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const managed = req.query?.managed === '1' || req.query?.managed === 'true';
       const q = req.query;
@@ -207,7 +207,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     // 重译管理：仅返回待选择（retranslated）与需重译词条
-    app.get('/tasks/:id/retranslate-entries', { schema: { tags: ['任务'], summary: '查询待重译词条', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { includePendingDelete: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { includePendingDelete?: string } }>) => {
+    app.get('/tasks/:id/retranslate-entries', { schema: { tags: ['任务'], summary: '查询待重译词条', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { includePendingDelete: { type: 'string', description: '1 或 true 时允许查询 pending_delete 状态任务（默认对这类任务返回空列表）' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { includePendingDelete?: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const includePendingDelete = req.query?.includePendingDelete === 'true' || req.query?.includePendingDelete === '1';
       try {

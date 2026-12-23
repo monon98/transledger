@@ -16,7 +16,7 @@ export function registerOpsLogRoutes({ app }: { app: FastifyInstance }): void {
   // /logs 查询结果缓存：键含全部参数，指纹为各文件 mtime+size，文件变化即失效；上限 32 条防内存膨胀
   const logsCache = new Map<string, { fp: string; result: unknown }>();
 
-  app.get('/logs', { schema: { tags: ['运行维护'], summary: '查询运行日志', querystring: { type: 'object', properties: { date: { type: 'string' }, limit: { type: 'string' }, offset: { type: 'string' }, q: { type: 'string' }, level: { type: 'string' }, tail: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { date?: string; limit?: string; offset?: string; q?: string; level?: string; tail?: string } }>) => {
+  app.get('/logs', { schema: { tags: ['运行维护'], summary: '查询运行日志', querystring: { type: 'object', properties: { date: { type: 'string', description: '按日期筛选日志，格式 YYYY-MM-DD（含对应轮转文件）' }, limit: { type: 'string', description: '返回条数，1–1000，默认 100' }, offset: { type: 'string', description: '偏移量，从 0 开始，默认 0' }, q: { type: 'string', description: '按字面关键词筛选，不区分大小写' }, level: { type: 'string', description: '最低日志等级：trace/debug/info/warn/error/fatal，或数值等级；all 表示不限' }, tail: { type: 'string', description: '1 或 true 时启用尾窗读取：仅读主日志末尾 limit 条匹配记录（忽略 offset）' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { date?: string; limit?: string; offset?: string; q?: string; level?: string; tail?: string } }>) => {
     const date = req.query?.date;
     const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined || req.query?.q !== undefined || req.query?.level !== undefined || req.query?.tail !== undefined;
     const tail = req.query?.tail === '1' || req.query?.tail === 'true';

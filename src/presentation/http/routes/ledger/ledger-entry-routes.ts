@@ -28,7 +28,7 @@ export interface LedgerEntryRouteDeps {
 }
 
 export function registerLedgerEntryRoutes({ app, storage, buildAdapters }: LedgerEntryRouteDeps): void {
-  app.post('/ledger/:taskId/:idx/retranslate', { schema: { tags: ['账本'], summary: '标记单条词条需重译', body: { type: 'object', properties: { keepOriginal: { type: 'boolean' }, retranslate: { type: 'boolean' }, includeNoTranslation: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/ledger/:taskId/:idx/retranslate', { schema: { tags: ['账本'], summary: '标记单条词条需重译', params: pathParamsSchema('taskId', 'idx'), body: { type: 'object', properties: { keepOriginal: { type: 'boolean', description: 'true 时按人工保留原文处理：先备份旧译文到 entry_backups，再落 kept_original 并清候选版本；优先于 retranslate' }, retranslate: { type: 'boolean', description: 'true 时将词条标为需重译（清除候选版本，保留当前译文与独立备份）' }, includeNoTranslation: { type: 'boolean', description: '与 retranslate 联用：允许把 no_translation 状态的词条也标为需重译' } }, additionalProperties: false } } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown; includeNoTranslation?: unknown } | null;
     try {
@@ -116,7 +116,7 @@ export function registerLedgerEntryRoutes({ app, storage, buildAdapters }: Ledge
     return { ok: true, source: row.source, candidates, missingNodes };
   });
 
-  app.post('/ledger/:taskId/:idx/apply-translation', { schema: { tags: ['账本'], summary: '采纳人工译文', body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, nodeId: { type: 'string' } } } } }, async (req) => {
+  app.post('/ledger/:taskId/:idx/apply-translation', { schema: { tags: ['账本'], summary: '采纳人工译文', params: pathParamsSchema('taskId', 'idx'), body: { type: 'object', required: ['text'], properties: { text: { type: 'string', description: '人工采纳的译文文本；与 source 相同时按保留原文落 kept_original，非空才生效' }, nodeId: { type: 'string', description: '译文来源翻译节点 ID；缺省记为 manual' } } } } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const body = (req.body ?? null) as { text?: unknown; nodeId?: unknown } | null;
     const text = body?.text !== undefined ? String(body.text) : '';

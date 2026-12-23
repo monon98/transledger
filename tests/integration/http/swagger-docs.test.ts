@@ -63,6 +63,21 @@ function paramNames(op: any, location: 'query' | 'path' | 'header'): string[] {
   return (op?.parameters ?? []).filter((p: any) => p.in === location).map((p: any) => p.name);
 }
 
+function walkSchema(schema: any, path: string, missing: string[]): void {
+  if (!schema || typeof schema !== 'object') return;
+  if (schema.properties && typeof schema.properties === 'object') {
+    for (const [key, prop] of Object.entries<any>(schema.properties)) {
+      const label = `${path}.${key}`;
+      if (!prop || typeof prop.description !== 'string' || !prop.description.trim()) missing.push(label);
+      walkSchema(prop, label, missing);
+    }
+  }
+  if (schema.items) walkSchema(schema.items, `${path}[]`, missing);
+  for (const key of ['allOf', 'anyOf', 'oneOf']) {
+    if (Array.isArray(schema[key])) schema[key].forEach((s: any, i: number) => walkSchema(s, `${path}.${key}[${i}]`, missing));
+  }
+}
+
 describe('Swagger API docs', () => {
   it('defaults API_DOCS_ENABLED by NODE_ENV and allows explicit override', () => {
     const saved = snapshotEnv();
@@ -137,6 +152,29 @@ describe('Swagger API docs', () => {
       expect(operation(doc, 'POST', '/tasks/import-zip').description).toContain('multipart/form-data');
       expect(operation(doc, 'POST', '/settings/entry-concurrency').description).toContain('value');
       expect(operation(doc, 'GET', '/proxy').description).toContain('endpoints');
+
+      // 所有已声明参数与请求体字段（含嵌套属性/数组元素）都要有中文含义，路径占位符也必须有对应 path 参数声明。
+      const undocumented: string[] = [];
+      const missingPathParams: string[] = [];
+      for (const [path, pathItem] of Object.entries<any>(doc.paths ?? {})) {
+        for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
+          const op = pathItem?.[method];
+          if (!op) continue;
+          const label = `${method.toUpperCase()} ${path}`;
+          const declaredPathNames = new Set(paramNames(op, 'path'));
+          for (const match of path.matchAll(/\{([^}]+)\}/g)) {
+            if (!declaredPathNames.has(match[1])) missingPathParams.push(`${label} {${match[1]}}`);
+          }
+          for (const p of op.parameters ?? []) {
+            if (!p.description || !String(p.description).trim()) undocumented.push(`${label} [${p.in}] ${p.name}`);
+          }
+          for (const [media, content] of Object.entries<any>(op.requestBody?.content ?? {})) {
+            walkSchema(content?.schema, `${label} [body:${media}]`, undocumented);
+          }
+        }
+      }
+      expect(undocumented).toEqual([]);
+      expect(missingPathParams).toEqual([]);
 
       // WebSocket 路由由 @fastify/websocket 主动隐藏，不属于 OpenAPI 路径。
       expect(doc.paths?.['/ws']).toBeUndefined();
