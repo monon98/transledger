@@ -12,6 +12,18 @@ TransLedger 把长篇翻译变成一本可追溯的账：导入的每一行都�
 
 它适合 RPG Maker 工程、Twine 叙事、游戏脚本和成批的普通文本——**导入有据、翻译有门禁、失败有出口、导出有形状**。
 
+## 🖼️ 界面预览
+
+以下截图由 `pnpm screenshots:readme` 在隔离的临时库中生成。演示任务与译文均为虚构，并刻意保留了已完成、待翻译、已暂停、失败、待选择与需重译等部分处理进展，方便同时看到各页的主要状态；脚本不读写项目的 `data/`，结束后会自动关闭临时服务并清理临时数据。点击小图可查看原始尺寸。
+
+![任务列表：5 个处于不同阶段的演示任务，展示进度、状态徽标与操作入口](docs/assets/screenshots/tasks.png)
+
+| **术语管理** | **翻译审校** |
+| :---: | :---: |
+| [<img src="docs/assets/screenshots/glossary.png" width="430" alt="术语管理：人工术语与自动提取术语并存">](docs/assets/screenshots/glossary.png) | [<img src="docs/assets/screenshots/review.png" width="430" alt="翻译审校：已完成、需重译、待选择、未翻译与无需翻译状态同屏">](docs/assets/screenshots/review.png) |
+| **重译管理** | **产物管理** |
+| [<img src="docs/assets/screenshots/retranslate.png" width="430" alt="重译管理：待选候选版本与需重译条目">](docs/assets/screenshots/retranslate.png) | [<img src="docs/assets/screenshots/artifacts.png" width="430" alt="产物管理：可下载 JSON/TXT 产物、来源任务与保留期">](docs/assets/screenshots/artifacts.png) |
+
 ---
 
 ## ✨ 功能
@@ -26,7 +38,7 @@ TransLedger 把长篇翻译变成一本可追溯的账：导入的每一行都�
 - 🔀 **翻译节点与代理池** —— 内置 8 个免费适配器和 `local-llama` 本地适配器（默认关闭；付费适配器当前不在实现内）；节点可启停并设优先级，调度器按优先级与失败率选节点，失败会冷却、连续失败升级熔断（CLOSED / OPEN / HALF_OPEN，全部节点失败后本轮统一冷却），批次与并发上限参与调度。代理池支持订阅导入、手动添加端点、健康检查、延迟优先轮询/纯轮询/固定最快策略；达到阈值后端点降级、休眠并退避复测（不会物理删除）。详见 [32 · 代理池](docs/design/32-proxy-pool.md)、[33 · 翻译节点管理](docs/design/33-node-management.md)。
 - 🧮 **全局并发与调度** —— 所有任务共享全局并发预算（默认 5，可在设置中调整为 1–200，下次开始翻译时生效）；每个任务有独立的工作目录与队列，节点调用受节点上限和全局预算约束。
 - 🔍 **全量校验审校** —— 手动「全量校验」对账目中的已完成/保留/重译条目复检门禁并释放误判终态；增量导入时只校验非复用条目。审校页列出待选择版本的 `retranslated` 条目供人工定版。详见 [35 · 导入任务完成流程与自动质量校验](docs/implementation/35-task-import-completion-flow.md)。
-- 📡 **进度刷新** —— 服务端提供 WebSocket `/ws`（先 `POST /auth/ws-ticket` 取一次性票据）并每 3 秒广播任务/节点进度；当前前端（HEAD `e621eca`）的连接与重连代码已写好，但缺少首次 `connectWs()` 调用，任务页实际由每 4 秒一次的轮询兜底（页面可见且有导入/运行中任务时）。没有 SSE 或事件回放。详见 [11 · Web UI 与认证](docs/design/11-web-ui.md)。
+- 📡 **进度刷新** —— 服务端提供 WebSocket `/ws`（先 `POST /auth/ws-ticket` 取一次性票据）并每 3 秒广播任务/节点进度；前端启动即连接，建连失败会重试、断线后提示并每 3 秒重连，收到进度事件按当前页合并刷新。仅当 WebSocket 断开、页面可见、处于任务页且存在导入/运行中任务时，才每 4 秒串行轮询兜底。没有 SSE 或事件回放。详见 [11 · Web UI 与认证](docs/design/11-web-ui.md)。
 - 🔐 **认证** —— `AUTH_ENABLED` 默认开启（仅显式设为 `false` 关闭），默认管理员为 `admin` / `admin`，**生产环境请务必通过环境变量修改**。Web 控制台提供独立登录页、启动时会话探测、401 回登录页与退出登录；前端不再自动登录或硬编码默认凭据。
 - 🗃️ **产物管理** —— 任务导出的 JSON/TXT/ZIP 会登记到「产物管理」页，受保留期约束（默认 7 天，可设 1–3650 天）；删除有译文的任务时会尽力先导出并登记可下载产物，再延迟约 5 分钟清理（导出失败不会取消删除）。
 
@@ -111,7 +123,7 @@ pnpm dev
 
 - 在任务行点击 **「开始翻译 / 继续翻译 / 重新翻译」**：分别对应首次启动、从暂停/中断处恢复、已完成任务的重新运行。运行中或导入中的任务不可重复启动。任务启动后沿用已保存的目标语言；已有译文的旧任务继续按原语言运行，尚无保存语言的旧任务首次启动未传语言时沿用原有 `zh-CN` 默认并保存为任务自己的语言，不受全局导入默认修改影响。
 - 运行中可 **暂停**（等待当前批次停止）或 **取消**；暂停/取消后可再次开始，进度来自持久化的队列与台账，重启守护进程后不会丢失。
-- 当前任务页通过每 4 秒轮询（仅页面可见且存在导入/运行中任务时）刷新进度，进度本身来自持久化的队列与台账，刷新页面或重启守护进程后不会丢失；服务端 WebSocket 推送与客户端连接代码见 [11 · Web UI 与认证](docs/design/11-web-ui.md)。
+- 任务页进度优先由 WebSocket 实时推送；仅当连接断开、页面可见且存在导入/运行中任务时，才每 4 秒串行轮询兜底。进度本身来自持久化的队列与台账，刷新页面或重启守护进程后不会丢失；断线重连与事件处理见 [11 · Web UI 与认证](docs/design/11-web-ui.md)。
 
 ### 4. 校验、重译与选版
 
@@ -251,9 +263,10 @@ data/              运行时数据：SQLite 台账、任务侧车文件、产物
 | `pnpm test` | Vitest 全量测试 |
 | `pnpm test:coverage` | 带覆盖率阈值的测试（CI 同款） |
 | `pnpm test:e2e` | Playwright 浏览器回归（先构建并启动真实守护进程；需安装 Chromium） |
+| `pnpm screenshots:readme` | 构建后启动临时服务并写入演示数据，生成 README 界面截图到 `docs/assets/screenshots/`（需 Chromium） |
 | `pnpm cli` / `pnpm merge` | 命令行工具入口（见上文用法） |
 
-2026-12-22（HEAD `e621eca` + A1 目标语言 / A2 登录页工作树改动）本机实测：Vitest **109 个测试文件、1230 条用例通过**（约 27.55s）；Playwright 运行 **13 个 spec、34 条用例全部通过**；`pnpm run lint`（ESLint + 三套 tsconfig）与 `pnpm run build` 通过。若在受限沙箱终端里 Vitest 报 `EPERM` 加载配置，请换用普通终端或放开进程创建权限（属于沙箱限制，不是用例失败）。
+2026-12-23（HEAD `6abda14` + 本次 README 截图脚本改动）本机实测：Vitest **110 个测试文件、1237 条用例通过**；`pnpm run lint`（ESLint + 三套 tsconfig）与 `pnpm run build` 通过；`pnpm screenshots:readme` 在隔离临时库中生成 5 张截图并完成清理。Playwright 端到端回归上一轮记录为 **13 个 spec、34 条用例通过**（2026-12-22，HEAD `e621eca` 工作树）。若在受限沙箱终端里 Vitest 报 `EPERM` 加载配置，请换用普通终端或放开进程创建权限（属于沙箱限制，不是用例失败）。
 
 ## 📚 文档地图
 

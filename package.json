@@ -13,6 +13,7 @@
     "watch:web": "vite build --watch --config web/vite.config.ts",
     "start": "node dist/runtime/daemon/server.js",
     "watchdog": "node dist/runtime/watchdog/watchdog.js",
+    "screenshots:readme": "pnpm run build && node scripts/readme-screenshots.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
