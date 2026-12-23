@@ -5,6 +5,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { enqueueMany, claimNext, deleteQueueEntry } from '../../infrastructure/storage/queue.js';
 import { appendLedger, resolveEntryState, type EntryState } from '../../infrastructure/storage/ledger.js';
+import { getLedgerState } from '../../infrastructure/storage/repositories/ledger.js';
+import { clearSelectedByIdx, getLatestVersionTarget, insertEntryVersion } from '../../infrastructure/storage/repositories/versions.js';
 import { isSkippableText } from '../../domain/text/rules.js';
 import { isCodeSnippetFilterEnabled } from '../../infrastructure/storage/repositories/settings.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
@@ -41,8 +43,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       let priorState: EntryState | undefined;
       // 这里简化：直接通过 resolveEntryState 计算新状态
       // 需要先读取 prior state
-      const stmt = db.prepare('SELECT state FROM ledger WHERE task_id=? AND idx=?');
-      const row = stmt.get(taskId, c.idx) as { state?: string } | undefined;
+      const row = getLedgerState(db, taskId, c.idx);
       if (row?.state) priorState = row.state as EntryState;
       
       // 统一结算
@@ -63,7 +64,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       // 确定要保存的 target
       let targetToSave = r.target;
       if (!r.ok) {
-        try { const old = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (old?.target) targetToSave = String(old.target); } catch (e) { logSwallowed('queue-service.ts', e); }
+        try { const old = getLedgerState(db, taskId, c.idx); if (old?.target) targetToSave = String(old.target); } catch (e) { logSwallowed('queue-service.ts', e); }
       }
       
       // 处理特殊状态的 target
@@ -77,7 +78,7 @@ export function createQueueService(db: DatabaseSync): QueueService {
       
       // 写入 ledger 前捕获旧译文（保留原文留痕用）
       let priorKeptTarget = '';
-      try { const oldRow = db.prepare('SELECT target FROM ledger WHERE task_id=? AND idx=?').get(taskId, c.idx) as { target?: string } | undefined; if (oldRow?.target && String(oldRow.target) !== String(r.source ?? '')) priorKeptTarget = String(oldRow.target); } catch (e) { logSwallowed('queue-service.ts', e); }
+      try { const oldRow = getLedgerState(db, taskId, c.idx); if (oldRow?.target && String(oldRow.target) !== String(r.source ?? '')) priorKeptTarget = String(oldRow.target); } catch (e) { logSwallowed('queue-service.ts', e); }
 
       // 写入 ledger
       appendLedger(db, {
@@ -89,10 +90,10 @@ export function createQueueService(db: DatabaseSync): QueueService {
       // 保留原文版本留痕：不删版本行，仅取消选中；无版本行但有真实旧译文时留痕为未选中版本
       if (resolved.state === 'kept_original') {
         try {
-          db.prepare('UPDATE entry_versions SET selected=0 WHERE task_id=? AND idx=?').run(taskId, c.idx);
-          const latestVer = db.prepare('SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1').get(taskId, c.idx) as { target?: string } | undefined;
-          if (!latestVer && priorKeptTarget) {
-            db.prepare('INSERT INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)').run(taskId, c.idx, priorKeptTarget, r.nodeId ? String(r.nodeId) : 'manual', 0, Date.now() - 1000);
+          clearSelectedByIdx(db, taskId, c.idx);
+          const latestVer = getLatestVersionTarget(db, taskId, c.idx);
+          if (latestVer == null && priorKeptTarget) {
+            insertEntryVersion(db, { taskId, idx: c.idx, target: priorKeptTarget, nodeId: r.nodeId ? String(r.nodeId) : 'manual', selected: 0, createdAt: Date.now() - 1000, sourceHash: '' });
           }
         } catch (e) { logSwallowed('queue-service.ts', e); }
       }

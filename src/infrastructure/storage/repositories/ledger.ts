@@ -478,6 +478,92 @@ export function applySelectedVersionToLedger(db: DatabaseSync, taskId: string, i
   cachedPrepare(db, "UPDATE ledger SET target=?, origin='manual', node_id=?, state=?, state_reason=NULL, error=NULL WHERE task_id=? AND idx=?").run(target, nodeId ?? 'manual', state, taskId, idx);
 }
 
+/** 任务是否已有非空译文（用于目标语言锁定判断）。 */
+export function hasLedgerTranslatedTarget(db: DatabaseSync, taskId: string): boolean {
+  return cachedGet<{ x?: unknown }>(db, "SELECT 1 AS x FROM ledger WHERE task_id=? AND target IS NOT NULL AND target <> '' LIMIT 1", taskId) !== undefined;
+}
+
+/** 运行期读取条目 idx 与源文（按 idx 升序；不含译文大字段）。 */
+export function listLedgerIdxSourceByTask(db: DatabaseSync, taskId: string): { idx: number; source?: unknown }[] {
+  return cachedAll<{ idx: number; source?: unknown }>(db, 'SELECT idx, source FROM ledger WHERE task_id=?', taskId);
+}
+
+/** 查询可供同 hash 兄弟条目复用的最近完成译文与翻译节点。 */
+export function getLedgerSiblingReuse(db: DatabaseSync, taskId: string, sourceHash: string, selfIdx: number): { target?: unknown; node_id?: unknown } | undefined {
+  return cachedGet<{ target?: unknown; node_id?: unknown }>(
+    db,
+    "SELECT target, node_id FROM ledger WHERE task_id=? AND source_hash=? AND idx<>? AND state IN ('translated','retranslated') AND target IS NOT NULL AND TRIM(target)<>'' ORDER BY idx DESC LIMIT 1",
+    taskId, sourceHash, selfIdx,
+  );
+}
+
+/** 读取台账行的 target 与 source（版本留痕入册用）。 */
+export function getLedgerTargetSource(db: DatabaseSync, taskId: string, idx: number): { target?: unknown; source?: unknown } | undefined {
+  return cachedGet<{ target?: unknown; source?: unknown }>(db, 'SELECT target, source FROM ledger WHERE task_id=? AND idx=?', taskId, idx);
+}
+
+/** 更新台账行的失败检查项名。 */
+export function updateLedgerError(db: DatabaseSync, taskId: string, idx: number, error: string): void {
+  cachedPrepare(db, 'UPDATE ledger SET error=? WHERE task_id=? AND idx=?').run(error, taskId, idx);
+}
+
+/** 待选择条目无候选版本时降级为需重译；有旧译文时恢复前保存的译文。 */
+export function demoteLedgerPendingSelectionToNeedsRetranslate(db: DatabaseSync, taskId: string, idx: number, priorTarget: string): number {
+  const info = priorTarget
+    ? cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate', target=? WHERE task_id=? AND idx=? AND state='retranslated'").run(priorTarget, taskId, idx)
+    : cachedPrepare(db, "UPDATE ledger SET state='needs_retranslate' WHERE task_id=? AND idx=? AND state='retranslated'").run(taskId, idx);
+  return Number(info?.changes ?? 0);
+}
+
+/** 按状态统计任务台账行数（全量校验汇总用）。 */
+export function countLedgerByState(db: DatabaseSync, taskId: string, state: string): number {
+  return countOf(db, 'SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state=?', taskId, state);
+}
+
+export interface ImportLedgerOldRow {
+  idx?: unknown;
+  source_hash?: unknown;
+  target?: unknown;
+  state?: unknown;
+  state_reason?: unknown;
+  node_id?: unknown;
+  attempts?: unknown;
+  duration_ms?: unknown;
+}
+
+/** 增量匹配读取基任务台账（仅导入复用所需字段）。 */
+export function listImportLedgerOldRows(db: DatabaseSync, taskId: string): ImportLedgerOldRow[] {
+  return cachedAll<ImportLedgerOldRow>(db, 'SELECT idx, source_hash, target, state, state_reason, node_id, attempts, duration_ms FROM ledger WHERE task_id=?', taskId);
+}
+
+/** 导入批次整行替换台账行（与旧导入 SQL 参数一致）。 */
+export function replaceLedgerRowForImport(db: DatabaseSync, r: {
+  taskId: string;
+  idx: number;
+  sourceHash: string;
+  source: string | null;
+  target: string | null;
+  origin: string | null;
+  nodeId: string | null;
+  attempts: number;
+  state: string;
+  stateReason: string | null;
+  durationMs: number;
+  createdAt: number;
+}): void {
+  cachedPrepare(db, 'INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, state, state_reason, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(r.taskId, r.idx, r.sourceHash, r.source, r.target, r.origin, r.nodeId, r.attempts, r.state, r.stateReason, r.durationMs, r.createdAt);
+}
+
+/** 导入完成后按但任务状态计数（导入自动校验后重算 pending / noTranslation）。 */
+export function countLedgerPostImportByTask(db: DatabaseSync, taskId: string): { pending?: unknown; no_translation?: unknown } | undefined {
+  return cachedGet<{ pending?: unknown; no_translation?: unknown }>(
+    db,
+    "SELECT COALESCE(SUM(state IN ('untranslated','needs_retranslate')),0) AS pending, COALESCE(SUM(state='no_translation'),0) AS no_translation FROM ledger WHERE task_id=?",
+    taskId,
+  );
+}
+
 export function deleteLedgerByTask(db: DatabaseSync, taskId: string): void {
   cachedPrepare(db, 'DELETE FROM ledger WHERE task_id=?').run(taskId);
 }

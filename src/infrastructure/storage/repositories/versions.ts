@@ -11,7 +11,7 @@ export interface EntryVersionRow {
   [key: string]: unknown;
 }
 
-export function insertEntryVersion(db: DatabaseSync, v: { taskId: string; idx: number; target: string; nodeId: string | null; selected: number; createdAt: number; sourceHash?: string }): void {
+export function insertEntryVersion(db: DatabaseSync, v: { taskId: string; idx: number; target: string | null; nodeId: string | null; selected: number; createdAt: number; sourceHash?: string }): void {
   const sh = v.sourceHash ?? (cachedGet<{ source_hash?: unknown }>(db, 'SELECT source_hash FROM ledger WHERE task_id=? AND idx=?', v.taskId, v.idx)?.source_hash) ?? '';
   cachedPrepare(db, 'INSERT INTO entry_versions (task_id, idx, source_hash, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?,?)')
     .run(v.taskId, v.idx, String(sh), v.target, v.nodeId, v.selected, v.createdAt);
@@ -36,6 +36,11 @@ export function getSelectedVersionTarget(db: DatabaseSync, taskId: string, idx: 
 export function getLatestVersionTarget(db: DatabaseSync, taskId: string, idx: number): unknown {
   const row = cachedGet<{ target?: unknown }>(db, 'SELECT target FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1', taskId, idx);
   return row?.target;
+}
+
+export function getLatestVersionNodeId(db: DatabaseSync, taskId: string, idx: number): unknown {
+  const row = cachedGet<{ node_id?: unknown }>(db, 'SELECT node_id FROM entry_versions WHERE task_id=? AND idx=? ORDER BY created_at DESC LIMIT 1', taskId, idx);
+  return row?.node_id;
 }
 
 /** 最新一条非空候选版本的译文及来源节点，供「保留原文」在无台账旧译文可备份时留痕。 */

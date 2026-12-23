@@ -29,6 +29,7 @@ import { createTaskImportService } from '../../../application/task/task-import-s
 import { createRunTranslationService } from '../../../application/translation/run-translation.js';
 import { registerTasksRoutes } from './tasks-routes.js';
 import { registerTaskImportRoutes } from './task-import-routes.js';
+import { runInTransaction as runInStorageTransaction } from '../../../infrastructure/storage/transactions.js';
 import { sanitizeName as sanitizeNameFn, safeOutputPath as safeOutputPathFn, errMsg as errMsgFn, rowCount as rowCountFn, getSetting as getSettingFn, setSetting as setSettingFn, getRetentionDays as getRetentionDaysFn } from '../http-helpers.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 
@@ -88,17 +89,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   };
   const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
   const importDb: Storage['db'] = storage.db;
-  const runInTransaction = <T,>(fn: () => T): T => {
-    importDb.exec('BEGIN');
-    try {
-      const r = fn();
-      importDb.exec('COMMIT');
-      return r;
-    } catch (e) {
-      try { importDb.exec('ROLLBACK'); } catch (e) { logSwallowed('routes.ts', e); }
-      throw e;
-    }
-  };
+  const runInTransaction = <T,>(fn: () => T): T => runInStorageTransaction(importDb, fn);
   try { markImportingTasksFailed(storage.db, Date.now()); } catch (e) { logSwallowed('routes.ts', e); }
 
   const { proxyPool, applyProxySettingsSnapshot } = registerProxyRoutes({ app, storage });

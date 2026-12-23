@@ -3,7 +3,8 @@
  */
 
 import { createStorage } from '../../infrastructure/storage/storage.js';
-import { cachedAll } from '../../infrastructure/storage/statement-cache.js';
+import { listLedgerByTask } from '../../infrastructure/storage/repositories/ledger.js';
+import { insertRunningTask } from '../../infrastructure/storage/repositories/tasks.js';
 import { createQueueService } from '../../application/queue/queue-service.js';
 import { NodeRegistry } from '../../infrastructure/nodes/registry.js';
 import { GoogleFreeNode } from '../../infrastructure/nodes/free/google-node.js';
@@ -39,8 +40,7 @@ async function main() {
     return { idx: o.idx ?? i, source: o.source ?? o.text ?? '', sourceHash: String(o.idx ?? i) };
   });
   const taskId = `task-${Date.now()}`;
-  storage.db.prepare('INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
-    .run(taskId, profile.name, 'running', Date.now(), Date.now());
+  insertRunningTask(storage.db, { id: taskId, profile: profile.name, now: Date.now() });
   queue.enqueueAll(taskId, entries.map(e => ({ idx: e.idx, sourceHash: e.sourceHash })));
 
   const node = registry.enabled()[0];
@@ -54,7 +54,7 @@ async function main() {
   })) { done++; process.stdout.write(`\r${done}/${entries.length}`); }
   process.stdout.write('\n');
 
-  const results = cachedAll<{ target?: unknown }>(storage.db, 'SELECT idx, target FROM ledger WHERE task_id=? ORDER BY idx', taskId);
+  const results = listLedgerByTask(storage.db, taskId);
   const out = results.map(r => String(r.target ?? '')).join('\n');
   writeFileSync(outputPath, out + '\n');
   console.log(`Done. Output: ${outputPath}`);

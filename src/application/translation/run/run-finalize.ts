@@ -8,9 +8,10 @@ import type { Storage } from '../../../infrastructure/storage/storage.js';
 import { LedgerRowSchema, TaskRowSchema } from '../../../domain/translation/api-schemas.js';
 import { renderJsonSkeletonText } from '../../format/zip.js';
 import { writeSourceSortedExportJson } from '../../format/export-json.js';
-import { iterateLedgerExportRowsSorted } from '../../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByState, iterateLedgerExportRowsSorted, listLedgerByTask } from '../../../infrastructure/storage/repositories/ledger.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
-import { setTaskStatusFrom } from '../../../infrastructure/storage/repositories/tasks.js';
+import { getTaskNameRow, setTaskStatusFrom } from '../../../infrastructure/storage/repositories/tasks.js';
+import { upsertArtifact } from '../../../infrastructure/storage/repositories/artifacts.js';
 import { nodeTimingSnapshot } from './run-node-timing.js';
 
 export interface FinalizeTranslationRunDeps {
@@ -36,7 +37,7 @@ export async function finalizeTranslationRun(deps: FinalizeTranslationRunDeps): 
       const man = JSON.parse(await fsPromises.readFile(`data/tasks/${id}/manifest.json`, 'utf-8')) as { format?: unknown; files?: Array<{ kind?: unknown; skeletonFile?: unknown }> };
       const rec = man.format === 'json' && Array.isArray(man.files) ? man.files[0] : undefined;
       if (rec && (rec.kind === 'json-array' || rec.kind === 'json-map') && typeof rec.skeletonFile === 'string') {
-        const rows = LedgerRowSchema.partial().array().parse(storage.db.prepare('SELECT idx, source, target, state FROM ledger WHERE task_id=? ORDER BY idx').all(id));
+        const rows = LedgerRowSchema.partial().array().parse(listLedgerByTask(storage.db, id));
         const skel = await fsPromises.readFile(`data/tasks/${id}/${rec.skeletonFile.split(/[\\/]/).pop()}`, 'utf-8');
         const tmap = new Map<number, string>();
         for (const r of rows) { if (r.target && r.state !== 'untranslated' && r.state !== 'failed') tmap.set(Number(r.idx ?? 0), String(r.target)); }
@@ -65,9 +66,13 @@ export async function finalizeTranslationRun(deps: FinalizeTranslationRunDeps): 
       const stat = await fsPromises.stat(`data/output/${id}.json`);
       const retentionDays = getRetentionDays(storage, 'artifactRetentionDays', 7);
       const now = Date.now();
-      const taskRow = TaskRowSchema.partial().nullable().parse(storage.db.prepare('SELECT name, display_name FROM tasks WHERE id=?').get(id) ?? null);
-      storage.db.prepare('INSERT OR REPLACE INTO artifacts (id, task_id, task_name, file_name, file_path, kind, target_lang, size_bytes, source_file_name, created_at, expires_at, deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(`artifact-${id}`, id, String(taskRow?.name ?? taskRow?.display_name ?? id), `${id}.json`, `data/output/${id}.json`, 'final', targetLang, stat.size, `${id}.json`, now, now + retentionDays * 86400000, null);
+      const taskRow = TaskRowSchema.partial().nullable().parse(getTaskNameRow(storage.db, id) ?? null);
+      upsertArtifact(storage.db, {
+        id: `artifact-${id}`, taskId: id, taskName: String(taskRow?.name ?? taskRow?.display_name ?? id),
+        fileName: `${id}.json`, filePath: `data/output/${id}.json`, kind: 'final', targetLang,
+        sizeBytes: stat.size, sourceFileName: `${id}.json`, createdAt: now, expiresAt: now + retentionDays * 86400000,
+        deletedAt: null,
+      });
     } catch (e) { logSwallowed('run-finalize.ts', e); }
   } catch (e) { logSwallowed('run-finalize.ts', e); }
   // 完成后清理进程临时文件
@@ -75,7 +80,7 @@ export async function finalizeTranslationRun(deps: FinalizeTranslationRunDeps): 
     const { cleanupTaskFiles } = await import('../../task/cleanup.js');
     await cleanupTaskFiles(id, true); // 保留导出文件，仅清理 pending entries 临时文件
   } catch (e) { logSwallowed('run-finalize.ts', e); }
-  const failedCnt = (rowCount((storage.db.prepare("SELECT COUNT(*) c FROM ledger WHERE task_id=? AND state='failed'").get(id) as { c?: unknown } | undefined)?.c));
+  const failedCnt = (rowCount(countLedgerByState(storage.db, id, 'failed')));
   if (failedCnt > 0) {
     setTaskStatusFrom(storage.db, id, 'failed', Date.now(), ['running']);
     const snap = nodeTimingSnapshot(id);

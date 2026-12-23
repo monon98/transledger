@@ -37,6 +37,16 @@ export function listGlossaryByTask(db: DatabaseSync, taskId: string): GlossaryRo
   return cachedAll<GlossaryRow>(db, `SELECT ${GLOSSARY_COLUMNS} FROM glossary WHERE task_id=?`, taskId);
 }
 
+/** 运行期术语快照：任务级优先于全局级（按 task_id 匹配优先排序）。 */
+export function listGlossaryForTranslation(db: DatabaseSync, taskId: string): Array<{ term?: unknown; kind?: unknown; target?: unknown }> {
+  return cachedAll<{ term?: unknown; kind?: unknown; target?: unknown }>(db, "SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=? ORDER BY (task_id=?) DESC", taskId, taskId);
+}
+
+/** 全量校验术语：任务级与全局级合并读取（保持查询自然顺序）。 */
+export function listGlossaryTermTargetsByTaskAndGlobal(db: DatabaseSync, taskId: string): Array<{ term?: unknown; kind?: unknown; target?: unknown }> {
+  return cachedAll<{ term?: unknown; kind?: unknown; target?: unknown }>(db, "SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?", taskId);
+}
+
 export function getGlossaryKindTarget(db: DatabaseSync, term: string, taskId: string): { kind?: unknown; target?: unknown; source?: unknown; count?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown } | undefined {
   return cachedGet<{ kind?: unknown; target?: unknown; source?: unknown; count?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown }>(db, 'SELECT kind, target, source, count, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND task_id=?', term, taskId);
 }
@@ -110,6 +120,15 @@ export function listGlossaryRowsByTerm(db: DatabaseSync, term: string): Array<{ 
   return cachedAll<{ kind?: unknown; target?: unknown; task_id?: unknown }>(db, 'SELECT kind, target, task_id FROM glossary WHERE term=?', term);
 }
 
+/** 导入术语时按同名查找可复用译文（全局优先，其次最新创建）。 */
+export function getGlossaryReusableTarget(db: DatabaseSync, term: string): { target?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown } | undefined {
+  return cachedGet<{ target?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown }>(
+    db,
+    "SELECT target, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1",
+    term,
+  );
+}
+
 export function insertGlossaryRow(db: DatabaseSync, g: {
   term: string;
   kind: string;
@@ -125,6 +144,62 @@ export function insertGlossaryRow(db: DatabaseSync, g: {
 }): void {
   cachedPrepare(db, 'INSERT INTO glossary (term, kind, target, task_id, retranslate, count, created_at, source, normalized_key, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.source, normalizeTermKey(g.term), g.targetSource ?? 'auto', g.targetNodeId ?? null, g.reviewedAt ?? null);
+}
+
+/** 术语提取候选入册：已存在同 (term, task_id) 时保留旧行。 */
+export function insertGlossaryIgnore(db: DatabaseSync, g: {
+  term: string;
+  kind: string;
+  target: string | null;
+  taskId: string;
+  retranslate: number;
+  count: number;
+  createdAt: number;
+  normalizedKey: string;
+  targetSource: GlossaryTargetSource;
+  targetNodeId: string | null;
+  reviewedAt: number | null;
+}): void {
+  cachedPrepare(db, 'INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run(g.term, g.kind, g.target, g.taskId, g.retranslate, g.count, g.createdAt, g.normalizedKey, g.targetSource, g.targetNodeId, g.reviewedAt);
+}
+
+export function listGlobalGlossaryRowsForDerive(db: DatabaseSync): Array<{ term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown }> {
+  return cachedAll<{ term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown }>(
+    db,
+    "SELECT term, kind, target, normalized_key, source, target_source, target_node_id, reviewed_at FROM glossary WHERE task_id IS NULL OR task_id=''",
+  );
+}
+
+/** 全局术语派生到任务：已存在同 (term, task_id) 时忽略，返回新增行数。 */
+export function insertGlossaryDerivedIgnore(db: DatabaseSync, g: {
+  term: string;
+  kind: string;
+  target: string | null;
+  taskId: string;
+  now: number;
+  normalizedKey: string | null;
+  source: string;
+  targetSource: GlossaryTargetSource;
+  targetNodeId: string | null;
+  reviewedAt: number | null;
+}): number {
+  const info = cachedPrepare(db, `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,0,1,?,?,?,?,?,?)`)
+    .run(g.term, g.kind, g.target, g.taskId, g.now, g.normalizedKey, g.source, g.targetSource, g.targetNodeId, g.reviewedAt);
+  return Number(info?.changes ?? 0);
+}
+
+export function countGlossaryByTask(db: DatabaseSync, taskId: string): number {
+  const row = cachedGet<{ c?: unknown }>(db, 'SELECT COUNT(*) c FROM glossary WHERE task_id=?', taskId);
+  return Number(row?.c ?? 0) || 0;
+}
+
+/** 基于已有任务导入时继承其术语行（含全局派生行），返回新增行数。 */
+export function inheritGlossaryFromTask(db: DatabaseSync, targetTaskId: string, baseTaskId: string, now: number): number {
+  const info = cachedPrepare(db, `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at)
+    SELECT term, kind, target, ?, retranslate, count, ?, normalized_key, COALESCE(source,'extracted'), COALESCE(target_source,'auto'), target_node_id, reviewed_at FROM glossary WHERE task_id=?`)
+    .run(targetTaskId, now, baseTaskId);
+  return Number(info?.changes ?? 0);
 }
 
 export function deleteGlossaryByTermTask(db: DatabaseSync, term: string, taskId: string): void {

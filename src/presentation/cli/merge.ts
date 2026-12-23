@@ -3,7 +3,7 @@
  * 用法：translate merge --db <sqlite> --task <taskId> --output <file>
  */
 import { createStorage } from '../../infrastructure/storage/storage.js';
-import { cachedAll } from '../../infrastructure/storage/statement-cache.js';
+import { listLedgerByTask } from '../../infrastructure/storage/repositories/ledger.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -17,7 +17,7 @@ async function main() {
   if (!taskId) { console.error('--task required'); process.exit(1); }
 
   const storage = createStorage(dbPath);
-  const rows = cachedAll<{ target?: unknown; state?: unknown }>(storage.db, 'SELECT idx, target, state FROM ledger WHERE task_id=? ORDER BY idx', taskId);
+  const rows = listLedgerByTask(storage.db, taskId);
   storage.close();
 
   if (rows.length === 0) { console.error('No ledger rows for task'); process.exit(1); }

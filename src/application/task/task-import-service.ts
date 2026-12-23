@@ -4,7 +4,7 @@ import type { ClassifiedText, EntryTextContext } from '../../domain/text/rules.j
 import type { CandidateTerm } from '../term/candidate-extractor.js';
 import type { IncrementalEntry } from '../incremental/matcher.js';
 import type { NormalizedCandidate } from '../term/term-normalizer.js';
-import { GlossaryRowSchema, EntryVersionRowSchema } from '../../domain/translation/api-schemas.js';
+import { GlossaryRowSchema } from '../../domain/translation/api-schemas.js';
 import type { Storage } from '../../infrastructure/storage/storage.js';
 import type { Logger } from 'pino';
 import { isTxtTemplate } from '../format/txt.js';
@@ -14,6 +14,11 @@ import { isCodeSnippetFilterEnabled } from '../../infrastructure/storage/reposit
 import { validateAllEntries, type ValidateAllSummary } from '../quality/validate-all.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
 import { containsTerm } from '../../domain/term/term-matcher.js';
+import { countGlossaryByTask, getGlossaryReusableTarget, inheritGlossaryFromTask, insertGlossaryDerivedIgnore, insertGlossaryIgnore, listGlobalGlossaryRowsForDerive } from '../../infrastructure/storage/repositories/glossary.js';
+import { countLedgerPostImportByTask, listImportLedgerOldRows, replaceLedgerRowForImport } from '../../infrastructure/storage/repositories/ledger.js';
+import { insertQueueOrIgnoreForRetranslate } from '../../infrastructure/storage/repositories/queue.js';
+import { insertEntryVersion, listEntryVersionsByTaskIdxs } from '../../infrastructure/storage/repositories/versions.js';
+import { setTaskStatus } from '../../infrastructure/storage/repositories/tasks.js';
 
 type Row = Record<string, unknown>;
 type GlobalTermRow = { term?: unknown; kind?: unknown; target?: unknown; normalized_key?: unknown; source?: unknown; target_source?: unknown; target_node_id?: unknown; reviewed_at?: unknown };
@@ -55,6 +60,8 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const { collectCandidateFrequencies, processTermsFromFrequencies, collectCaseCounts, mergeTermCaseCounts, emptyTermCaseCounts } = await import('../../application/term/term-normalizer.js');
     // 先分片收集未过滤频次并跨片归并，最后按全量文本数统一阈值收尾：
     // 旧实现逐片 processTerms 会丢掉跨片频次（每片 3 次、全量 120 次的术语在每片都被阈值过滤掉）。
+    // 与旧实现一致：术语阶段一开始就要求 glossary 表可读，表缺失归入术语阶段失败（task-term-error）。
+    countGlossaryByTask(importDb, id);
     const freqMerged = new Map<string, CandidateTerm>();
     // 大小写一致性统计：跨片累加词级大小写出现次数，收尾按「全小写次数 ≥ 大写次数」过滤；
     // 零星小写出现（错拼/对白/JSON 噪声）不会再把 Katelyn/Valorn/Camilla 类高频专名整条误杀。
@@ -81,12 +88,11 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
     const candidates = [...normalizedTerms].sort((a, b) => b.count - a.count).slice(0, candidateCap);
     // 导入期不再自动联网翻译术语：仅复用已有译文，缺失留空（手动分析/一键翻译时经代理与多节点补译）
     // 大小写全匹配：仅复用完全同名术语的既有译文。
-    const lookupStmt = importDb.prepare("SELECT target, target_source, target_node_id, reviewed_at FROM glossary WHERE term=? AND target IS NOT NULL AND target <> '' ORDER BY (task_id IS NULL OR task_id='') DESC, created_at DESC LIMIT 1");
     const targets = new Map<string, { target: string; targetSource: string; targetNodeId: string | null; reviewedAt: number | null } | null>();
     for (const c of candidates) {
       let existing: { target: string; targetSource: string; targetNodeId: string | null; reviewedAt: number | null } | null = null;
       try {
-        const row = GlossaryRowSchema.partial().nullable().parse(lookupStmt.get(c.term) ?? null);
+        const row = GlossaryRowSchema.partial().nullable().parse(getGlossaryReusableTarget(importDb, c.term) ?? null);
         if (row?.target) {
           existing = {
             target: String(row.target),
@@ -98,21 +104,17 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       } catch (e) { logSwallowed('task-import-service.ts', e); }
       targets.set(c.term, existing);
     }
-// 术语批量入库：单条 prepared 语句 + 单事务（旧代码逐条 prepare/INSERT）
-    const glossaryStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
     runInTransaction(() => {
       for (const c of candidates) {
         const reused = targets.get(c.term) ?? null;
-        glossaryStmt.run(c.term, c.kind, reused?.target ?? null, id, 0, c.count, Date.now(), c.normalizedKey, reused?.targetSource ?? 'auto', reused?.targetNodeId ?? null, reused?.reviewedAt ?? null);
+        insertGlossaryIgnore(importDb, { term: c.term, kind: c.kind, target: reused?.target ?? null, taskId: id, retranslate: 0, count: c.count, createdAt: Date.now(), normalizedKey: c.normalizedKey, targetSource: (reused?.targetSource ?? 'auto') as 'auto' | 'manual', targetNodeId: reused?.targetNodeId ?? null, reviewedAt: reused?.reviewedAt ?? null });
       }
     });
     // 全局术语派生：仅派生在本任务文本中实际出现的全局术语（旧 INSERT...SELECT 无条件全量派生，
     // 与本任务无关的全局术语也会被塞进每个任务）。单 token 用词元集合精确匹配，多词/非 ASCII 短语退回全文子串匹配。
     let derivedCount = 0;
     try {
-      const globalRows = importDb.prepare(
-        "SELECT term, kind, target, normalized_key, source, target_source, target_node_id, reviewed_at FROM glossary WHERE task_id IS NULL OR task_id=''",
-      ).all();
+      const globalRows = listGlobalGlossaryRowsForDerive(importDb);
       if (globalRows.length) {
         // 大小写精确：token 集合与全文均不做小写化，按统一匹配器判定全局术语是否在本文本出现。
         const tokenSet = new Set<string>();
@@ -135,11 +137,9 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           if (appears) matched.push(g);
         }
         if (matched.length) {
-          const deriveStmt = importDb.prepare(`INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at) VALUES (?,?,?,?,0,1,?,?,?,?,?,?)`);
           runInTransaction(() => {
             for (const g of matched) {
-              const r = deriveStmt.run(String(g.term ?? ''), String(g.kind ?? ''), g.target != null ? String(g.target) : null, id, Date.now(), g.normalized_key != null ? String(g.normalized_key) : null, String(g.source ?? 'extracted'), g.target_source === 'manual' ? 'manual' : 'auto', g.target_node_id != null ? String(g.target_node_id) : null, g.reviewed_at != null ? Number(g.reviewed_at) : null);
-              derivedCount += Number((r as { changes?: unknown }).changes ?? 0);
+              derivedCount += insertGlossaryDerivedIgnore(importDb, { term: String(g.term ?? ''), kind: String(g.kind ?? ''), target: g.target != null ? String(g.target) : null, taskId: id, now: Date.now(), normalizedKey: g.normalized_key != null ? String(g.normalized_key) : null, source: String(g.source ?? 'extracted'), targetSource: g.target_source === 'manual' ? 'manual' : 'auto', targetNodeId: g.target_node_id != null ? String(g.target_node_id) : null, reviewedAt: g.reviewed_at != null ? Number(g.reviewed_at) : null });
             }
           });
         }
@@ -205,14 +205,11 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       }
       let termCount = 0;
       let termError: string | null = null;
-      const countGlossaryForTask = (): number => rowCount((importDb.prepare('SELECT COUNT(*) c FROM glossary WHERE task_id=?').get(id) as { c?: unknown } | undefined)?.c);
+      const countGlossaryForTask = (): number => countGlossaryByTask(importDb, id);
       if (inheritTerms) {
         // 基于已有翻译任务创建：先继承基任务的术语行（含其全局派生行），再按下方决定是否补跑提取
         try {
-          importDb.prepare(
-            `INSERT OR IGNORE INTO glossary (term, kind, target, task_id, retranslate, count, created_at, normalized_key, source, target_source, target_node_id, reviewed_at)
-             SELECT term, kind, target, ?, retranslate, count, ?, normalized_key, COALESCE(source,'extracted'), COALESCE(target_source,'auto'), target_node_id, reviewed_at FROM glossary WHERE task_id=?`,
-          ).run(id, Date.now(), String(baseTaskIdEarly));
+          inheritGlossaryFromTask(importDb, id, String(baseTaskIdEarly), Date.now());
           termCount = countGlossaryForTask();
         } catch (e) {
           log.warn({ taskId: id, error: errMsg(e) }, 'failed to inherit glossary from base task');
@@ -267,7 +264,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       const kindsMatch = (k?: string): boolean => baseKinds.size === 0 || (!!k && (baseKinds.has(k) || (k.startsWith('json-') && (baseKinds.has('json-array') || baseKinds.has('json-map')))));
       if (baseTaskId && work.length) {
         try {
-          const oldRows = importDb.prepare('SELECT idx, source_hash, target, state, state_reason, node_id, attempts, duration_ms FROM ledger WHERE task_id=?').all(String(baseTaskId)) as IncrementalOldRow[];
+          const oldRows = listImportLedgerOldRows(importDb, String(baseTaskId)) as IncrementalOldRow[];
           const oldEntries: IncrementalEntry[] = oldRows.map((r) => ({ idx: Number(r.idx ?? 0), source: '', sourceHash: String(r.source_hash ?? ''), ...(r.state && r.target != null ? { target: String(r.target) } : {}), ...(r.state != null ? { state: String(r.state) } : {}) }));
           const { matchIncremental } = await import('../../application/incremental/matcher.js');
           const res = matchIncremental(oldEntries, work.map((e) => ({ idx: e.idx, source: e.source, sourceHash: e.sourceHash })));
@@ -323,16 +320,14 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       for (const e of pendingEntries) rows.push({ idx: e.idx, sourceHash: e.sourceHash, source: e.source ?? null, target: null, origin: null, state: 'untranslated', stateReason: null });
 
       broadcastImportProgress(id, 'ledger', 0, total);
-      const ledgerStmt = importDb.prepare('INSERT OR REPLACE INTO ledger (task_id, idx, source_hash, source, target, origin, node_id, attempts, state, state_reason, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
-      const queueStmt = importDb.prepare('INSERT OR IGNORE INTO queue (task_id, idx, source_hash, status, preferred_node, priority, avoid_node) VALUES (?,?,?,?,?,?,?)');
       const now = Date.now();
       for (let i = 0; i < rows.length; i += IMPORT_BATCH) {
         throwIfImportAborted(id);
         const batch = rows.slice(i, i + IMPORT_BATCH);
         runInTransaction(() => {
           for (const r of batch) {
-            ledgerStmt.run(id, r.idx, r.sourceHash, r.source, r.target, r.origin, r.nodeId ?? null, r.attempts ?? 0, r.state, r.stateReason ?? null, r.durationMs ?? 0, now);
-            if (r.state === 'untranslated' || r.state === 'needs_retranslate') queueStmt.run(id, r.idx, r.sourceHash, 'pending', null, 0, null);
+            replaceLedgerRowForImport(importDb, { taskId: id, idx: r.idx, sourceHash: r.sourceHash, source: r.source, target: r.target, origin: r.origin, nodeId: r.nodeId ?? null, attempts: r.attempts ?? 0, state: r.state, stateReason: r.stateReason ?? null, durationMs: r.durationMs ?? 0, createdAt: now });
+            if (r.state === 'untranslated' || r.state === 'needs_retranslate') insertQueueOrIgnoreForRetranslate(importDb, { taskId: id, idx: r.idx, sourceHash: r.sourceHash, avoidNode: null });
           }
         });
         broadcastImportProgress(id, 'ledger', Math.min(i + IMPORT_BATCH, rows.length), total);
@@ -342,12 +337,11 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       // 复用词条继承基任务历史版本（按 source_hash 映射的基 idx 复制，含原节点/选中标记）
       if (baseTaskId && reusedRows.length) {
         try {
-          const verStmt = importDb.prepare('INSERT OR IGNORE INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)');
           runInTransaction(() => {
             for (const r of reusedRows) {
               if (r.baseIdx === undefined) continue;
-              const vers = EntryVersionRowSchema.partial().array().parse(importDb.prepare('SELECT target, node_id, selected, created_at FROM entry_versions WHERE task_id=? AND idx=?').all(String(baseTaskId), r.baseIdx));
-              for (const v of vers) verStmt.run(id, r.idx, v.target != null ? String(v.target) : null, v.node_id != null ? String(v.node_id) : null, Number(v.selected ?? 0), Number(v.created_at ?? now));
+              const vers = listEntryVersionsByTaskIdxs(importDb, String(baseTaskId), [r.baseIdx]);
+              for (const v of vers) insertEntryVersion(importDb, { taskId: id, idx: r.idx, target: v.target != null ? String(v.target) : null, nodeId: v.node_id != null ? String(v.node_id) : null, selected: Number(v.selected ?? 0), createdAt: Number(v.created_at ?? now), sourceHash: '' });
             }
           });
         } catch (e) { log.warn({ taskId: id, error: errMsg(e) }, 'copying entry versions from base task failed'); }
@@ -368,7 +362,6 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       // 复用分流落未翻译的条目：旧行 failed/untranslated 若保留旧 target，先存版本行再清（设计§3）
       if (baseTaskId && reuseOldByHash.size && pendingEntries.length) {
         try {
-          const orphanStmt = importDb.prepare('INSERT OR IGNORE INTO entry_versions (task_id, idx, target, node_id, selected, created_at) VALUES (?,?,?,?,?,?)');
           runInTransaction(() => {
             for (const e of pendingEntries) {
               const o = reuseOldByHash.get(e.sourceHash);
@@ -376,7 +369,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
               if (!kindsMatch(entryKindByIdx.get(e.idx))) continue;
               const os = o.state != null ? String(o.state) : '';
               if (os !== 'failed' && os !== 'untranslated') continue;
-              orphanStmt.run(id, e.idx, String(o.target), o.node_id != null ? String(o.node_id) : null, 0, now);
+              insertEntryVersion(importDb, { taskId: id, idx: e.idx, target: String(o.target), nodeId: o.node_id != null ? String(o.node_id) : null, selected: 0, createdAt: now, sourceHash: '' });
             }
           });
         } catch (err) { log.warn({ taskId: id, error: errMsg(err) }, 'preserving superseded base targets as versions failed'); }
@@ -436,7 +429,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           ...(validateIdxFilter ? { idxFilter: validateIdxFilter } : {}),
           onProgress: (done, tot) => broadcastImportProgress(id, 'validate', done, tot),
         });
-        const postCounts = importDb.prepare("SELECT COALESCE(SUM(state IN ('untranslated','needs_retranslate')),0) AS pending, COALESCE(SUM(state='no_translation'),0) AS no_translation FROM ledger WHERE task_id=?").get(id) as { pending?: unknown; no_translation?: unknown } | undefined;
+        const postCounts = countLedgerPostImportByTask(importDb, id);
         finalPending = Number(postCounts?.pending ?? finalPending);
         finalNoTranslation = Number(postCounts?.no_translation ?? finalNoTranslation);
       } catch (e) {
@@ -451,7 +444,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
           ? { validationError }
           : {};
 
-      importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(finalPending === 0 ? 'done' : 'pending', Date.now(), id);
+      setTaskStatus(importDb, id, finalPending === 0 ? 'done' : 'pending', Date.now());
       setImportCheckpoint(id, 'imported', { stage: 'done', done: total, total, terms: termCount, termSkipped, ...(termError ? { termsError: termError } : {}), reused: reusedRows.length, imported: importedWork.length, noTranslation: finalNoTranslation, pending: finalPending, ...validationMeta });
       const reusedByState: Record<string, number> = {};
       let reusedTargetEqualsSource = 0;
@@ -474,7 +467,7 @@ export const createTaskImportService = (deps: TaskImportServiceDeps) => {
       }
       const message = errMsg(e);
       log.error({ taskId: id, error: message }, 'task import failed');
-      try { importDb.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('failed', Date.now(), id); } catch (e) { logSwallowed('task-import-service.ts', e); }
+      try { setTaskStatus(importDb, id, 'failed', Date.now()); } catch (e) { logSwallowed('task-import-service.ts', e); }
       setImportCheckpoint(id, 'import-error', { stage: 'error', done: total, total, error: message });
       broadcast({ type: 'task-import-error', id, error: message });
     } finally {

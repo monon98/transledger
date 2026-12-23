@@ -12,6 +12,8 @@ import { SocksProxyAgent } from 'socks-proxy-agent';
 import { DatabaseSync } from 'node:sqlite';
 import { ProxyEndpointRowSchema, ProxySettingRowSchema, type ProxyEndpointRow, type ProxySettingRow } from '../../domain/translation/api-schemas.js';
 import { logSwallowed } from '../logging/logger.js';
+import { getProxySettingRow } from '../storage/repositories/settings.js';
+import { listProxyEndpoints } from '../storage/repositories/proxy.js';
 
 interface ProxyEndpoint { id: string; host: string; port: number; protocol: 'http' | 'socks5'; healthy: boolean; }
 
@@ -84,9 +86,9 @@ function loadProxyConfig(): { enabled: boolean; endpoints: ProxyEndpoint[]; maxP
   const db = getProxyDb(dbPath);
   if (!db) return { enabled: false, endpoints: [], maxParallel: 3 };
   try {
-    const enabledRow = ProxySettingRowSchema.nullable().parse(db.prepare("SELECT value FROM proxy_settings WHERE key='enabled'").get());
-    const mpRow = ProxySettingRowSchema.nullable().parse(db.prepare("SELECT value FROM proxy_settings WHERE key='max_parallel'").get());
-    const rawEndpoints = db.prepare('SELECT * FROM proxy_endpoints').all();
+    const enabledRow = ProxySettingRowSchema.nullable().parse(getProxySettingRow(db, 'enabled'));
+    const mpRow = ProxySettingRowSchema.nullable().parse(getProxySettingRow(db, 'max_parallel'));
+    const rawEndpoints = listProxyEndpoints(db);
     const endpoints: ProxyEndpointRow[] = rawEndpoints.map(r => ProxyEndpointRowSchema.parse(r));
     return {
       enabled: enabledRow?.value === '1',

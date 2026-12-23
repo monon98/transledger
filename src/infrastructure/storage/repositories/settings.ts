@@ -45,6 +45,10 @@ export function getProxySetting(db: DatabaseSync, key: string): string | undefin
   return row?.value != null ? String(row.value) : undefined;
 }
 
+export function getProxySettingRow(db: DatabaseSync, key: string): { value?: unknown } | undefined {
+  return cachedGet<{ value?: unknown }>(db, 'SELECT value FROM proxy_settings WHERE key=?', key);
+}
+
 export function setProxySetting(db: DatabaseSync, key: string, value: string): void {
   cachedPrepare(db, 'INSERT INTO proxy_settings (key,value) VALUES (?,?)').run(key, value);
 }

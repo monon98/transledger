@@ -16,11 +16,14 @@ import { classifyEntryText } from '../../domain/text/rules.js';
 import { isUntranslatableShape } from '../../domain/text/special.js';
 import { buildTermGateIndex, checkTermGateWithIndex, containsKeepTerm, type TermEntry, type TermGateIndex } from '../term/term-service.js';
 import { structureChecks, semanticChecks, allowedResidueWordsFromTerms, buildSemanticCheckIndex, type SemanticCheckIndex, type SemanticCheckOptions } from './qa-gate.js';
-import { countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, markLedgerNeedsRetranslate, updateLedgerNeedsRetranslateReason, restoreLedgerTranslated, resetLedgerToUntranslated, settleNoTranslationEntry, settleKeptOriginalEntry, resetLedgerTargetForRetry, setLedgerValidateSig } from '../../infrastructure/storage/repositories/ledger.js';
+import { countLedgerByState, countLedgerByTask, listLedgerEntriesByTaskPage, markLedgerRetranslate, markLedgerNeedsRetranslate, updateLedgerNeedsRetranslateReason, restoreLedgerTranslated, resetLedgerToUntranslated, settleNoTranslationEntry, settleKeptOriginalEntry, resetLedgerTargetForRetry, setLedgerValidateSig } from '../../infrastructure/storage/repositories/ledger.js';
 import { insertQueuePending } from '../../infrastructure/storage/repositories/queue.js';
 import { hasEntryVersions } from '../../infrastructure/storage/repositories/versions.js';
 import { insertAudit } from '../../infrastructure/storage/repositories/audit.js';
 import { isCodeSnippetFilterEnabled } from '../../infrastructure/storage/repositories/settings.js';
+import { listGlossaryTermTargetsByTaskAndGlobal } from '../../infrastructure/storage/repositories/glossary.js';
+import { getLedgerState } from '../../infrastructure/storage/repositories/ledger.js';
+import { beginImmediateTransaction, commitTransaction, rollbackTransaction } from '../../infrastructure/storage/transactions.js';
 import { logSwallowed } from '../../infrastructure/logging/logger.js';
 
 export interface ValidateAllSummary {
@@ -76,11 +79,11 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
   const validateStart = Date.now();
   // 按 100 行分块事务：块内写入合并提交（减少逐行 autocommit 的 fsync)，让步点提交并释放写锁；BEGIN 失败（外部写事务中）降级 autocommit
   let txnOpen = false;
-  const beginTxn = (): void => { if (txnOpen) return; for (let attempt = 0; attempt < 10; attempt++) { try { db.exec('BEGIN IMMEDIATE'); txnOpen = true; return; } catch { txnOpen = false; } } };
-  const commitTxn = (): void => { if (!txnOpen) return; try { db.exec('COMMIT'); } catch (e) { logSwallowed('validate-all.ts', e); } txnOpen = false; };
-  const rollbackTxn = (): void => { if (!txnOpen) return; try { db.exec('ROLLBACK'); } catch (e) { logSwallowed('validate-all.ts', e); } txnOpen = false; };
+  const beginTxn = (): void => { if (txnOpen) return; for (let attempt = 0; attempt < 10; attempt++) { try { beginImmediateTransaction(db); txnOpen = true; return; } catch { txnOpen = false; } } };
+  const commitTxn = (): void => { if (!txnOpen) return; try { commitTransaction(db); } catch (e) { logSwallowed('validate-all.ts', e); } txnOpen = false; };
+  const rollbackTxn = (): void => { if (!txnOpen) return; try { rollbackTransaction(db); } catch (e) { logSwallowed('validate-all.ts', e); } txnOpen = false; };
   try {
-    const grows = GlossaryRowSchema.partial().array().parse(db.prepare("SELECT term, kind, target FROM glossary WHERE task_id = '' OR task_id=?").all(taskId));
+    const grows = GlossaryRowSchema.partial().array().parse(listGlossaryTermTargetsByTaskAndGlobal(db, taskId));
     const terms: TermEntry[] = grows.map((x) => ({ term: String(x.term ?? ''), translation: String(x.target ?? x.term ?? ''), kind: (x.kind === 'fixed' ? 'fixed' : 'keep') as TermEntry['kind'] }));
     const fixedTermsForQa: Record<string, string[]> = Object.fromEntries(terms.filter((x) => x.kind === 'fixed' && x.translation).map((x) => [x.term, [x.translation]]));
     const coverageTermsForQa: string[] = terms.filter((x) => x.kind === 'keep' || x.kind === 'fixed').map((x) => x.term);
@@ -256,7 +259,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
           }
           let priorError = '';
           try {
-            const er = db.prepare('SELECT error FROM ledger WHERE task_id=? AND idx=?').get(taskId, idx) as { error?: unknown } | undefined;
+            const er = getLedgerState(db, taskId, idx);
             priorError = String(er?.error ?? '');
           } catch { /* 读取失败时按无先前错误处理 */ }
           let marked = 0;
@@ -292,11 +295,7 @@ export async function validateAllEntries(deps: ValidateAllDeps): Promise<Validat
     }
     const durationMs = Date.now() - validateStart;
     const needsRetranslate = byReason.term + byReason.qa + byReason.term_qa;
-    const countState = (st: string): number => {
-      const r = db.prepare('SELECT COUNT(*) AS c FROM ledger WHERE task_id=? AND state=?').get(taskId, st) as { c?: unknown } | undefined;
-      const v = r?.c;
-      return (typeof v === 'number' && Number.isFinite(v)) ? v : Number(v ?? 0) || 0;
-    };
+    const countState = (st: string): number => countLedgerByState(db, taskId, st);
     const currentNeedsRetranslate = countState('needs_retranslate');
     const pendingSelection = countState('retranslated');
     const untranslatedRemaining = countState('untranslated');

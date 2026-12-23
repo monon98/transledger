@@ -64,6 +64,11 @@ export function insertImportingTask(db: DatabaseSync, t: { id: string; profile: 
     .run(t.id, t.profile, 'importing', t.now, t.now, t.name, t.name, t.targetLang ?? 'zh-CN');
 }
 
+export function insertRunningTask(db: DatabaseSync, t: { id: string; profile: string; now: number }): void {
+  cachedPrepare(db, 'INSERT INTO tasks (id, profile, status, created_at, updated_at) VALUES (?,?,?,?,?)')
+    .run(t.id, t.profile, 'running', t.now, t.now);
+}
+
 export function setTaskTargetLang(db: DatabaseSync, id: string, targetLang: string): void {
   cachedPrepare(db, 'UPDATE tasks SET target_lang=? WHERE id=?').run(targetLang, id);
 }
@@ -117,4 +122,12 @@ export interface TaskPushRow {
 
 export function listTaskPushRows(db: DatabaseSync): TaskPushRow[] {
   return cachedAll<TaskPushRow>(db, 'SELECT id, profile, status, updated_at FROM tasks');
+}
+
+export function markTaskRunStarted(db: DatabaseSync, id: string, now: number): void {
+  cachedPrepare(db, 'UPDATE tasks SET run_started_at=?, run_finished_at=NULL WHERE id=?').run(now, id);
+}
+
+export function markTaskRunFinished(db: DatabaseSync, id: string, now: number): void {
+  cachedPrepare(db, 'UPDATE tasks SET run_finished_at=? WHERE id=?').run(now, id);
 }

@@ -50,6 +50,23 @@ export function listNodeSchedulerRows(db: DatabaseSync): NodeSchedulerRow[] {
   return cachedAll<NodeSchedulerRow>(db, 'SELECT id, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes');
 }
 
+export interface NodeRunRow {
+  id?: unknown;
+  type?: unknown;
+  enabled?: unknown;
+  priority?: unknown;
+  max_chars?: unknown;
+  batch?: unknown;
+  adult?: unknown;
+  failure_count?: unknown;
+  max_concurrent?: unknown;
+}
+
+/** 翻译运行启动时读取节点配置（按运行期字段清单）。 */
+export function listNodeRunRows(db: DatabaseSync): NodeRunRow[] {
+  return cachedAll<NodeRunRow>(db, 'SELECT id, type, enabled, priority, max_chars, batch, adult, failure_count, max_concurrent FROM nodes');
+}
+
 export interface NodePushRow {
   id: string;
   type: string;
@@ -74,4 +91,12 @@ export function updateNodeFields(db: DatabaseSync, id: string, fields: { enabled
   vals.push(id);
   const result = cachedPrepare(db, `UPDATE nodes SET ${sets.join(',')} WHERE id=?`).run(...vals);
   return Number(result.changes);
+}
+
+export function resetNodeFailureCount(db: DatabaseSync, id: string): void {
+  cachedPrepare(db, 'UPDATE nodes SET failure_count = 0 WHERE id=?').run(id);
+}
+
+export function incrementNodeFailureCount(db: DatabaseSync, id: string, failureType: string): void {
+  cachedPrepare(db, 'UPDATE nodes SET failure_count = failure_count + 1, last_failure_type=? WHERE id=?').run(failureType, id);
 }
