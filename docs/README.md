@@ -29,7 +29,7 @@
 - [05 · 特殊文本处理](design/05-special-text.md) —— content-shield 检测与特殊字符归一化
 - [10 · 日志与审计追溯](design/10-logging-audit.md) —— 日志轮转、日志等级、审计查询与导出
 - [11 · Web UI 与认证](design/11-web-ui.md) —— 页面结构、静态资源服务、认证与实时推送
-- [12 · API 契约](design/12-api.md) —— 全部端点、鉴权、错误格式、任务/产物/删除与设置接口
+- [12 · API 契约](design/12-api.md) —— API 行为说明（端点清单以 Swagger 为准）、鉴权、错误格式与任务/产物/删除/设置语义
 - [28 · TXT 格式层](design/28-txt-format-layer.md) —— TXT 解析、导出结构与行处理
 - [29 · ZIP 导入与往返导出](design/29-zip-import-export.md) —— ZIP 校验、跳过原因、manifest 与导出
 - [30 · 翻译过滤与质量门禁（统一）](design/30-filtering-and-gates.md) —— 跳过规则、代码片段开关、结构与语义门禁、零候选降级
@@ -56,7 +56,7 @@
 | 想了解 | 看这份 |
 | --- | --- |
 | 进程入口、路由总数、代码模块位置、功能追溯、多任务隔离 | [architecture/system.md](architecture/system.md) |
-| 导入/导出/任务/术语/代理/节点/设置/审计/日志/认证端点 | [design/12-api.md](design/12-api.md) |
+| 导入/导出/任务/术语/代理/节点/设置/审计/日志/认证行为语义（端点见 Swagger） | [design/12-api.md](design/12-api.md) |
 | 页面、登录、静态资源、WebSocket 推送 | [design/11-web-ui.md](design/11-web-ui.md) |
 | 哪些文本跳过、代码片段开关、术语/结构/语义门禁、重译判定 | [design/30-filtering-and-gates.md](design/30-filtering-and-gates.md) |
 | 术语抽取、全局/任务级作用域、继承、删除联动 | [design/31-glossary-rules.md](design/31-glossary-rules.md) |

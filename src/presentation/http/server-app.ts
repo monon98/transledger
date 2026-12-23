@@ -68,6 +68,11 @@ export async function buildServer(dbPath: string) {
     reply.header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   });
 
+  if (env.API_DOCS_ENABLED) {
+    const { registerSwagger } = await import('./swagger.js');
+    await registerSwagger(app);
+  }
+  // 文档插件须在业务/认证/静态路由之前注册，onRoute 才能捕获全部路由。
   registerAuth(app);
   registerStaticWeb(app);
 
@@ -113,9 +118,9 @@ export async function buildServer(dbPath: string) {
     reply.code(status >= 400 && status < 600 ? status : 500).send({ error: status >= 500 ? 'internal server error' : (err as Error).message });
   });
   // Liveness: process is up (no dependency checks, never flaps on DB issues).
-  app.get('/health', async () => ({ ok: true }));
+  app.get('/health', { schema: { tags: ['认证与系统'], summary: '存活探针', description: '仅表示进程存活，不检查数据库等依赖。' } }, async () => ({ ok: true }));
   // Readiness: SQLite reachable (cheap SELECT 1); 503 when the DB is wedged/closed.
-  app.get('/readyz', async (_req, reply) => {
+  app.get('/readyz', { schema: { tags: ['认证与系统'], summary: '就绪探针', description: '检查 SQLite 是否可达；不可达返回 503 {ok:false,db:\'unreachable\'}。' } }, async (_req, reply) => {
     return storage.ping()
       ? { ok: true, db: 'reachable' }
       : reply.code(503).send({ ok: false, db: 'unreachable' });

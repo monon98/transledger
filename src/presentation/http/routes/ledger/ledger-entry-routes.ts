@@ -17,6 +17,7 @@ import type { buildNodeAdapterMap } from '../../../../infrastructure/nodes/facto
 import { DEFAULT_TARGET_LANG, normalizeTargetLang } from '../../../../domain/translation/languages.js';
 import { logSwallowed } from '../../../../infrastructure/logging/logger.js';
 import { keepOriginalWithBackup, backupManualChange, priorNodeId } from './ledger-backup-helpers.js';
+import { pathParamsSchema } from '../../schemas/common.js';
 
 const REVIEW_CANDIDATE_TIMEOUT_MS = Math.max(1000, Number(process.env.REVIEW_CANDIDATE_TIMEOUT_MS) || 20000);
 
@@ -27,7 +28,7 @@ export interface LedgerEntryRouteDeps {
 }
 
 export function registerLedgerEntryRoutes({ app, storage, buildAdapters }: LedgerEntryRouteDeps): void {
-  app.post('/ledger/:taskId/:idx/retranslate', { schema: { body: { type: 'object', properties: { keepOriginal: { type: 'boolean' }, retranslate: { type: 'boolean' }, includeNoTranslation: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/ledger/:taskId/:idx/retranslate', { schema: { tags: ['账本'], summary: '标记单条词条需重译', body: { type: 'object', properties: { keepOriginal: { type: 'boolean' }, retranslate: { type: 'boolean' }, includeNoTranslation: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const body = (req.body ?? null) as { keepOriginal?: unknown; retranslate?: unknown; includeNoTranslation?: unknown } | null;
     try {
@@ -49,7 +50,7 @@ export function registerLedgerEntryRoutes({ app, storage, buildAdapters }: Ledge
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
-  app.post('/ledger/:taskId/:idx/restore-backup', { schema: { params: { type: 'object', required: ['taskId', 'idx'], properties: { taskId: { type: 'string' }, idx: { type: 'string' } } } } }, async (req) => {
+  app.post('/ledger/:taskId/:idx/restore-backup', { schema: { tags: ['账本'], summary: '恢复词条备份译文', params: pathParamsSchema('taskId', 'idx') } }, async (req) => {
     // 找回旧译文：消耗单条备份，恢复为人工采纳译文（origin=manual），清队列与候选版本并写审计
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const n = Number(idx);
@@ -80,7 +81,7 @@ export function registerLedgerEntryRoutes({ app, storage, buildAdapters }: Ledge
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
-  app.post('/ledger/:taskId/:idx/translate-candidates', { schema: { params: { type: 'object', required: ['taskId', 'idx'], properties: { taskId: { type: 'string' }, idx: { type: 'string' } } } } }, async (req) => {
+  app.post('/ledger/:taskId/:idx/translate-candidates', { schema: { tags: ['账本'], summary: '生成候选译文', params: pathParamsSchema('taskId', 'idx') } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const row = getLedgerSource(storage.db, taskId, Number(idx));
     if (!row) return { error: 'entry not found' };
@@ -115,7 +116,7 @@ export function registerLedgerEntryRoutes({ app, storage, buildAdapters }: Ledge
     return { ok: true, source: row.source, candidates, missingNodes };
   });
 
-  app.post('/ledger/:taskId/:idx/apply-translation', { schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, nodeId: { type: 'string' } } } } }, async (req) => {
+  app.post('/ledger/:taskId/:idx/apply-translation', { schema: { tags: ['账本'], summary: '采纳人工译文', body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, nodeId: { type: 'string' } } } } }, async (req) => {
     const { taskId, idx } = req.params as { taskId: string; idx: string };
     const body = (req.body ?? null) as { text?: unknown; nodeId?: unknown } | null;
     const text = body?.text !== undefined ? String(body.text) : '';

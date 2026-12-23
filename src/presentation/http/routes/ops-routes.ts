@@ -67,7 +67,22 @@ function parseAuditQuery(raw: unknown): { filter: AuditFilter; limit: number; of
 }
 
 export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, setSetting, getRetentionDays, getEntryConcurrency }: OpsRouteDeps): void {
-  app.get('/audit', async (req) => {
+  const auditQuerySchema = {
+    type: 'object',
+    properties: {
+      limit: { type: 'string', description: '每页条数，默认 50，最大 200' },
+      offset: { type: 'string', description: '偏移量，默认 0' },
+      actor: { type: 'string', description: '操作者，user 表示人工，system 含空串/NULL 的历史系统记录' },
+      action: { type: 'string' },
+      result: { type: 'string' },
+      taskId: { type: 'string' },
+      task_id: { type: 'string' },
+      from: { type: 'string', description: '起始毫秒时间戳（含）' },
+      to: { type: 'string', description: '结束毫秒时间戳（不含）' },
+      q: { type: 'string', description: '对 id/task_id/actor/action/target/result/meta/ts 做字面 LIKE 搜索，最长 200 字符' },
+    },
+  };
+  app.get('/audit', { schema: { tags: ['运行维护'], summary: '分页查询审计记录', description: '按 ts DESC, id DESC 返回 {items,total,limit,offset,hasMore,retentionDays}。', querystring: auditQuerySchema } }, async (req) => {
     const { filter, limit, offset } = parseAuditQuery(req.query);
     const { items, total } = queryAudit(storage.db, filter, limit, offset);
     return {
@@ -79,7 +94,7 @@ export function registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, 
       retentionDays: getRetentionDays(storage, 'logRetentionDays', 30),
     };
   });
-  app.get('/audit/export', async (req, reply) => {
+  app.get('/audit/export', { schema: { tags: ['运行维护'], summary: '导出审计 CSV', description: '按与 GET /audit 相同的筛选条件导出全部匹配记录，忽略 limit/offset；返回带 BOM 的 UTF-8 CSV，CRLF 行尾。', querystring: auditQuerySchema } }, async (req, reply) => {
     const { filter } = parseAuditQuery(req.query);
     const rows = listAuditFiltered(storage.db, filter);
     reply.header('Content-Type', 'text/csv; charset=utf-8');

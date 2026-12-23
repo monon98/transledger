@@ -12,6 +12,7 @@ import { readFileSync, createReadStream, existsSync, statSync } from 'node:fs';
 import { join as pathJoin, basename as pathBasename } from 'node:path';
 import { logSwallowed } from '../../../../infrastructure/logging/logger.js';
 import { buildExportMap, readJsonSkeleton, type ExportRow } from './task-export-helpers.js';
+import { pathParamsSchema } from '../../schemas/common.js';
 
 export interface TaskExportRouteDeps {
   app: FastifyInstance;
@@ -23,7 +24,7 @@ export interface TaskExportRouteDeps {
 export const registerTaskExportRoutes = (ctx: TaskExportRouteDeps): void => {
   const { app, storage, sanitizeName, getRetentionDays } = ctx;
 
-    app.get('/tasks/:id/export', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { format: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+    app.get('/tasks/:id/export', { schema: { tags: ['任务'], summary: '导出任务译文', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { format: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
 
       const id = sanitizeName(req.params?.id);
       const rows = listLedgerExportRows(storage.db, id);

@@ -11,6 +11,7 @@ import type { Storage } from '../../../../infrastructure/storage/storage.js';
 import { logSwallowed } from '../../../../infrastructure/logging/logger.js';
 import { listActiveArtifacts, getArtifactById, getArtifactByIdOrFileName, upsertArtifact, deleteArtifactById, listArtifactFileRefs, effectiveArtifactExpiresAt, isArtifactExpired, normalizeArtifactRetentionDays, ARTIFACT_RETENTION_DEFAULT, ARTIFACT_RETENTION_MAX } from '../../../../infrastructure/storage/repositories/artifacts.js';
 import { decodeArtifactKey, artifactExtension, artifactContentDisposition, parseArtifactListQuery, type ArtifactRow } from './ops-artifact-helpers.js';
+import { pathParamsSchema } from '../../schemas/common.js';
 
 export interface OpsArtifactRouteDeps {
   app: FastifyInstance;
@@ -23,7 +24,23 @@ export interface OpsArtifactRouteDeps {
 
 export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutputPath, setSetting, getRetentionDays }: OpsArtifactRouteDeps): void {
   // 产物管理路由：列表/到期判定统一按“创建时间 + 当前保留期”，外部接口不再维护第二套 stored 到期语义。
-  app.get('/artifacts', async (req, reply) => {
+  const artifactListQuerySchema = {
+    type: 'object',
+    properties: {
+      limit: { type: 'string', description: '每页条数，默认 20，范围 1–100（别名 pageSize/page_size）' },
+      pageSize: { type: 'string' },
+      page_size: { type: 'string' },
+      offset: { type: 'string', description: '非负安全整数；传 offset 时优先于 page' },
+      page: { type: 'string', description: '页码，从 1 开始' },
+      taskId: { type: 'string' },
+      task_id: { type: 'string' },
+      lang: { type: 'string', description: '目标语言精确匹配，不区分大小写' },
+      format: { type: 'string', description: 'all/json/txt/zip/other' },
+      ext: { type: 'string', description: 'format 的别名' },
+      q: { type: 'string', description: '对 id、任务 ID、任务名、产物文件名、源文件名做不区分大小写的字面包含匹配' },
+    },
+  };
+  app.get('/artifacts', { schema: { tags: ['运行维护'], summary: '分页查询产物', description: '仅返回仍处于当前保留期内的产物；返回 {items,total,limit,offset,page,pageSize,hasMore,retentionDays}。', querystring: artifactListQuerySchema } }, async (req, reply) => {
     const parsed = parseArtifactListQuery(req.query, sanitizeName);
     if (!parsed.ok) {
       reply.code(400);
@@ -90,7 +107,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     };
   });
 
-  app.get('/artifacts/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
+  app.get('/artifacts/:id', { schema: { tags: ['运行维护'], summary: '查询产物详情', params: pathParamsSchema('id') } }, async (req, reply) => {
     const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
     if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
     let rec: ArtifactRow | undefined;
@@ -130,7 +147,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     };
   });
 
-  app.get('/artifacts/:id/download', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
+  app.get('/artifacts/:id/download', { schema: { tags: ['运行维护'], summary: '下载产物文件', params: pathParamsSchema('id') } }, async (req, reply) => {
     const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
     if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
     let rec: ArtifactRow | undefined;
@@ -164,7 +181,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     return reply.send(createReadStream(fp));
   });
 
-  app.post('/artifacts', { schema: { body: { type: 'object', properties: { sourceFileName: { type: 'string' }, source_file_name: { type: 'string' }, fileName: { type: 'string' }, filename: { type: 'string' }, file_name: { type: 'string' }, lang: { type: 'string' }, suffix: { type: 'string' }, filePath: { type: 'string' }, file_path: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, taskName: { type: 'string' }, task_name: { type: 'string' }, targetLang: { type: 'string' }, target_lang: { type: 'string' }, id: { type: 'string' }, kind: { type: 'string' }, sizeBytes: { type: 'number' }, size_bytes: { type: 'number' } } } } }, async (req, reply) => {
+  app.post('/artifacts', { schema: { tags: ['运行维护'], summary: '登记产物记录', body: { type: 'object', properties: { sourceFileName: { type: 'string' }, source_file_name: { type: 'string' }, fileName: { type: 'string' }, filename: { type: 'string' }, file_name: { type: 'string' }, lang: { type: 'string' }, suffix: { type: 'string' }, filePath: { type: 'string' }, file_path: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, taskName: { type: 'string' }, task_name: { type: 'string' }, targetLang: { type: 'string' }, target_lang: { type: 'string' }, id: { type: 'string' }, kind: { type: 'string' }, sizeBytes: { type: 'number' }, size_bytes: { type: 'number' } } } } }, async (req, reply) => {
     const body = (req.body ?? null) as {
       sourceFileName?: unknown; source_file_name?: unknown; fileName?: unknown; filename?: unknown; file_name?: unknown;
       lang?: unknown; suffix?: unknown; filePath?: unknown; file_path?: unknown;
@@ -276,7 +293,7 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
     return { ok: true, id, fileName, sizeBytes: st.size, expiresAt };
   });
 
-  app.delete('/artifacts/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req, reply) => {
+  app.delete('/artifacts/:id', { schema: { tags: ['运行维护'], summary: '删除产物', params: pathParamsSchema('id') } }, async (req, reply) => {
     const dec = decodeArtifactKey((req.params as { id: string }).id, sanitizeName);
     if (!dec) { reply.code(400); return { error: 'invalid artifact id' }; }
     let rec: ArtifactRow | undefined;
@@ -316,10 +333,10 @@ export function registerOpsArtifactRoutes({ app, storage, sanitizeName, safeOutp
   });
 
   // 保留期设置：只接受 1..3650 的整数，与清理/列表/详情/下载使用同一规范值。
-  app.get('/settings/artifacts', async () => ({
+  app.get('/settings/artifacts', { schema: { tags: ['运行维护'], summary: '查询产物保留期', description: '返回 {retentionDays}，默认 7 天，范围 1–3650。' } }, async () => ({
     retentionDays: normalizeArtifactRetentionDays(getRetentionDays(storage, 'artifactRetentionDays', ARTIFACT_RETENTION_DEFAULT)),
   }));
-  app.post('/settings/artifacts', { schema: { body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
+  app.post('/settings/artifacts', { schema: { tags: ['运行维护'], summary: '设置产物保留期', body: { type: 'object', required: ['retentionDays'], properties: { retentionDays: { type: 'number' } }, additionalProperties: false } } }, async (req, reply) => {
     const body = (req.body ?? null) as { retentionDays?: unknown; retention_days?: unknown } | null;
     const n = body?.retentionDays;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > ARTIFACT_RETENTION_MAX) {

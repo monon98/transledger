@@ -16,6 +16,7 @@ import { listLedgerSourcesByTask } from '../../../infrastructure/storage/reposit
 import { getCheckpointData } from '../../../infrastructure/storage/repositories/checkpoint.js';
 import { CheckpointPayloadSchema, type CheckpointPayload } from '../../../infrastructure/storage/checkpoint.js';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
+import { pathParamsSchema } from '../schemas/common.js';
 
 export interface TaskImportRouteDeps {
   app: FastifyInstance;
@@ -39,7 +40,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
     importingTasks, runningTasks, runTaskImport, runTermExtraction, runTranslationService, broadcastImportProgress, setImportCheckpoint,
   } = ctx;
 
-    app.post('/tasks', { schema: { body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, targetLang: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, forceReanalyzeTerms: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' }, jsonSkeleton: { type: 'string' }, jsonKind: { type: 'string' } } } } }, async (req, reply) => {
+    app.post('/tasks', { schema: { tags: ['任务'], summary: '创建任务并导入词条', body: { type: 'object', properties: { entries: { type: 'array', items: { type: 'object' } }, baseTaskId: { type: 'string' }, base_task_id: { type: 'string' }, targetLang: { type: 'string' }, skipTermAnalysis: { type: 'boolean' }, forceReanalyzeTerms: { type: 'boolean' }, fileName: { type: 'string' }, sourceFileName: { type: 'string' }, filename: { type: 'string' }, source_file_name: { type: 'string' }, name: { type: 'string' }, taskName: { type: 'string' }, id: { type: 'string' }, profile: { type: 'string' }, format: { type: 'string' }, rvpackerTemplate: { type: 'object' }, jsonSkeleton: { type: 'string' }, jsonKind: { type: 'string' } } } } }, async (req, reply) => {
       const body = req.body as ImportBody | null;
       const rawTargetLang = body?.targetLang;
       const hasExplicitTargetLang = rawTargetLang !== undefined && rawTargetLang !== null && String(rawTargetLang).trim() !== '';
@@ -75,7 +76,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
       return { id, name, importing: true };
     });
 
-    app.post('/tasks/import-zip', async (req, reply) => {
+    app.post('/tasks/import-zip', { schema: { tags: ['任务'], summary: '从 ZIP 导入任务（multipart）', description: 'multipart/form-data，含一个 zip 文件（.txt/.json 词条）与可选字段 name/taskName/目标 id/profile/targetLang/baseTaskId/skipTermAnalysis/forceReanalyzeTerms；目标语言必须与 baseTaskId 一致。成功返回 {id,name,importing:true,report}，重名/冲突 409、包体非法或无可解析文件 400。' } }, async (req, reply) => {
       // 用 parts() 顺序无关地收集字段与文件：req.file() 只保证 file 之前的字段进 fields，
       // 浏览器 FormData 先 append 文件时 baseTaskId 等字段会落在文件之后，必须遍历全部分片。
       const fields = new Map<string, string>();
@@ -170,7 +171,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
     });
 
     // 重新术语分析：对存量任务（旧导入阈值等问题导致术语过少/缺失）按当前提取器重新生成术语，并更新 checkpoint 术语状态
-    app.post('/tasks/:id/terms/extract', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.post('/tasks/:id/terms/extract', { schema: { tags: ['任务'], summary: '重新提取或补充术语', params: pathParamsSchema('id') } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       if (importingTasks.has(id)) return { ok: false, error: 'importing', message: '任务正在导入，请等待导入完成后再进行术语分析' };
       if (runningTasks.has(id)) return { ok: false, error: 'already running', message: '任务正在翻译，请先暂停后再重新进行术语分析' };
@@ -203,7 +204,7 @@ export const registerTaskImportRoutes = (ctx: TaskImportRouteDeps): void => {
       }
     });
 
-    app.post('/tasks/:id/run', { schema: { body: { type: 'object', properties: { targetLang: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+    app.post('/tasks/:id/run', { schema: { tags: ['任务'], summary: '开始或恢复翻译', body: { type: 'object', properties: { targetLang: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const body = req.body as { targetLang?: unknown } | null;
       const raw = typeof body?.targetLang === 'string' ? body.targetLang.trim() : '';
       const requestedTargetLang = raw ? normalizeTargetLang(raw) : undefined;

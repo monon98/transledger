@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { logSwallowed } from '../../../infrastructure/logging/logger.js';
 import { buildExportMap, readJsonSkeleton } from './tasks/task-export-helpers.js';
 import { registerTaskExportRoutes } from './tasks/tasks-export-routes.js';
+import { pathParamsSchema } from '../schemas/common.js';
 
 type SqlVal = string | number | bigint | null | Uint8Array;
 type Row = Record<string, unknown>;
@@ -59,7 +60,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     return map;
   };
 
-    app.get('/tasks', { schema: { querystring: { type: 'object', properties: { excludePendingDelete: { type: 'string' }, status: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { excludePendingDelete?: string; status?: string } }>) => {
+    app.get('/tasks', { schema: { tags: ['任务'], summary: '查询任务列表', querystring: { type: 'object', properties: { excludePendingDelete: { type: 'string' }, status: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { excludePendingDelete?: string; status?: string } }>) => {
       const excludePendingDelete = req.query?.excludePendingDelete === 'true' || req.query?.excludePendingDelete === '1';
       const status = req.query?.status;
       const tasks = listTasksFiltered(storage.db, { excludePendingDelete, status });
@@ -76,7 +77,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
 
     registerTaskExportRoutes({ app, storage, sanitizeName, getRetentionDays });
 
-    app.get('/tasks/:id/progress', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.get('/tasks/:id/progress', { schema: { tags: ['任务'], summary: '查询任务翻译进度', params: pathParamsSchema('id') } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       let stage = 'none', data: unknown = null;
       try { const r = getCheckpoint(storage.db, id); if (r) { stage = String(r.stage ?? 'none'); try { if (r.data != null) { const parsed = CheckpointPayloadSchema.safeParse(JSON.parse(String(r.data))); if (parsed.success) data = parsed.data; } } catch (e) { logSwallowed('tasks-routes.ts', e); } } } catch (e) { logSwallowed('tasks-routes.ts', e); }
@@ -99,7 +100,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return { stage, data, done, total, noTranslation, stateCounts, terms: getTermAnalysisState(id), ...(st ? { runStats: st } : {}) };
     });
 
-    app.post('/tasks/:id/retry-failed', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.post('/tasks/:id/retry-failed', { schema: { tags: ['任务'], summary: '重试失败词条', params: pathParamsSchema('id') } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const curStatus = getTaskStatus(storage.db, id);
       const cur = curStatus !== undefined ? { status: curStatus } : undefined;
@@ -130,7 +131,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return { ok: true, count: failedRows.length };
     });
 
-    app.post('/tasks/:id/retranslate-marked', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { managed: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.post('/tasks/:id/retranslate-marked', { schema: { tags: ['任务'], summary: '重译已标记词条', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { managed: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const curStatus = getTaskStatus(storage.db, id);
       const cur = curStatus !== undefined ? { status: curStatus } : undefined;
@@ -157,7 +158,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     // 版本管理：列出任务各词条的翻译版本（前后对比）
-    app.get('/tasks/:id/versions', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { managed: { type: 'string' }, includePendingDelete: { type: 'string' }, paged: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { managed?: string; paged?: string; page?: string; pageSize?: string } }>) => {
+    app.get('/tasks/:id/versions', { schema: { tags: ['任务'], summary: '查询词条版本列表', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { managed: { type: 'string' }, includePendingDelete: { type: 'string' }, paged: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { managed?: string; paged?: string; page?: string; pageSize?: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const managed = req.query?.managed === '1' || req.query?.managed === 'true';
       const q = req.query;
@@ -206,7 +207,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     // 重译管理：仅返回待选择（retranslated）与需重译词条
-    app.get('/tasks/:id/retranslate-entries', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } }, querystring: { type: 'object', properties: { includePendingDelete: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { includePendingDelete?: string } }>) => {
+    app.get('/tasks/:id/retranslate-entries', { schema: { tags: ['任务'], summary: '查询待重译词条', params: pathParamsSchema('id'), querystring: { type: 'object', properties: { includePendingDelete: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string }; Querystring: { includePendingDelete?: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const includePendingDelete = req.query?.includePendingDelete === 'true' || req.query?.includePendingDelete === '1';
       try {
@@ -243,7 +244,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     // 选择某个版本：替换当前译文、清除全部版本记录、去掉需重译标识
-    app.post('/tasks/:id/versions/:versionId/select', { schema: { params: { type: 'object', required: ['id', 'versionId'], properties: { id: { type: 'string' }, versionId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string; versionId: string } }>) => {
+    app.post('/tasks/:id/versions/:versionId/select', { schema: { tags: ['任务'], summary: '选择词条版本', params: pathParamsSchema('id', 'versionId') } }, async (req: FastifyRequest<{ Params: { id: string; versionId: string } }>) => {
       const { id, versionId } = req.params;
       const v = getEntryVersionById(storage.db, Number(versionId), id);
       if (!v) return { ok: false, error: 'version not found' };
@@ -271,13 +272,13 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     // 清除某 idx 的版本选择（导出时默认用最新）
-    app.post('/tasks/:id/versions/:idx/clear-selection', { schema: { params: { type: 'object', required: ['id', 'idx'], properties: { id: { type: 'string' }, idx: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string; idx: string } }>) => {
+    app.post('/tasks/:id/versions/:idx/clear-selection', { schema: { tags: ['任务'], summary: '清除词条版本选择', params: pathParamsSchema('id', 'idx') } }, async (req: FastifyRequest<{ Params: { id: string; idx: string } }>) => {
       const { id, idx } = req.params;
       clearSelectedByIdx(storage.db, id, Number(idx));
       return { ok: true };
     });
 
-    app.delete('/tasks/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.delete('/tasks/:id', { schema: { tags: ['任务'], summary: '删除任务（立即或延迟清理）', params: pathParamsSchema('id') } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       const curStatus = getTaskStatus(storage.db, id);
       const cur = curStatus !== undefined ? { status: curStatus } : undefined;
@@ -374,7 +375,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
       return { ok: true, pendingDelete: true, exported: exportedCount, deleteAfter, message: '任务已标记删除，最终产物可在产物管理页下载/删除' };
     });
 
-    app.post('/tasks/pause-all', async () => {
+    app.post('/tasks/pause-all', { schema: { tags: ['任务'], summary: '暂停全部运行中的任务', description: '仅对数据库状态仍为 running 且有 worker 的任务登记暂停请求，返回 {ok:true,affected}；终态由各 worker 在批次边界写入。' } }, async () => {
       let affected = 0;
       try {
         for (const tid0 of Array.from(runningTasks)) {
@@ -390,7 +391,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
     });
 
     for (const action of ['pause', 'cancel']) {
-      app.post(`/tasks/:id/${action}`, { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+      app.post(`/tasks/:id/${action}`, { schema: { tags: ['任务'], summary: action === 'pause' ? '请求暂停翻译' : '请求取消翻译', params: pathParamsSchema('id') } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
         const id = sanitizeName(req.params?.id);
         const stopStatus = action === 'pause' ? 'paused' : 'cancelled';
         const status = getTaskStatus(storage.db, id);
@@ -406,7 +407,7 @@ export const registerTasksRoutes = (ctx: TasksRouteDeps): void => {
 
     // 旧版 /resume 只把状态改成 running 却不启动 worker，会让任务永久假运行。
     // 保留路径给出明确迁移提示，真正恢复统一走 POST /tasks/:id/run。
-    app.post('/tasks/:id/resume', { schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    app.post('/tasks/:id/resume', { schema: { tags: ['任务'], summary: '恢复翻译（已弃用，改用 /run）', params: pathParamsSchema('id') } }, async (req: FastifyRequest<{ Params: { id: string } }>) => {
       const id = sanitizeName(req.params?.id);
       if (getTaskStatus(storage.db, id) === undefined) return { ok: false, error: 'not found', message: '任务不存在或已删除' };
       return { ok: false, error: 'use-run', message: '请使用「开始翻译」恢复任务' };

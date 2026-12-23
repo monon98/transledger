@@ -14,6 +14,7 @@ import { selectTermConsensus, type TermTranslationVote } from '../../../../appli
 import { errMsg, type GlossaryChangeHelpers } from './glossary-change-helpers.js';
 import { validTermTranslation, type GlossaryTermTranslator } from './glossary-term-translator.js';
 import type { GlossaryTranslateJobManager, TranslateJobSnapshot } from './glossary-translate-jobs.js';
+import { pathParamsSchema } from '../../schemas/common.js';
 
 const log = childLogger('daemon');
 
@@ -37,7 +38,7 @@ export function registerGlossaryTranslateRoutes({ app, storage, broadcast, helpe
   type PendingSingleSelection = { term: string; scope: string; expiresAt: number; candidates: TermTranslationVote[] };
   const pendingSingleSelections = new Map<string, PendingSingleSelection>();
   const SINGLE_SELECTION_TTL_MS = 2 * 60 * 1000;
-  app.post('/glossary/:term/translate-single', { schema: { body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, selectionToken: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, scope: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
+  app.post('/glossary/:term/translate-single', { schema: { tags: ['术语库'], summary: '翻译单个术语', body: { type: 'object', properties: { nodeId: { type: 'string' }, node_id: { type: 'string' }, selectionToken: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, scope: { type: 'string' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Params: { term: string } }>) => {
     const { term } = req.params;
     const body = req.body as { nodeId?: unknown; node_id?: unknown; selectionToken?: unknown; taskId?: unknown; task_id?: unknown; scope?: unknown } | null;
     const nodeId = body?.nodeId ?? body?.node_id ?? null;
@@ -139,7 +140,7 @@ export function registerGlossaryTranslateRoutes({ app, storage, broadcast, helpe
     }
   });
 
-  app.post('/glossary/translate-all', { schema: { body: { type: 'object', properties: { scope: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, overwriteManual: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/glossary/translate-all', { schema: { tags: ['术语库'], summary: '一键翻译作用域内 fixed 术语', body: { type: 'object', properties: { scope: { type: 'string' }, nodeId: { type: 'string' }, node_id: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' }, overwriteManual: { type: 'boolean' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { scope?: unknown; nodeId?: unknown; node_id?: unknown; taskId?: unknown; task_id?: unknown; overwriteManual?: unknown } | null;
     const scopeNorm = normalizeTermScope(body?.scope ?? body?.taskId ?? body?.task_id);
     const targetLang = targetLangForScope(scopeNorm);
@@ -216,7 +217,7 @@ export function registerGlossaryTranslateRoutes({ app, storage, broadcast, helpe
       return { ok: false, error: errMsg(e) };
     }
   });
-  app.post('/glossary/translate-pending', { schema: { body: { type: 'object', properties: { scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
+  app.post('/glossary/translate-pending', { schema: { tags: ['术语库'], summary: '批量补译空 fixed 术语', body: { type: 'object', properties: { scope: { type: 'string' }, taskId: { type: 'string' }, task_id: { type: 'string' } }, additionalProperties: false } } }, async (req) => {
     const body = req.body as { scope?: unknown; taskId?: unknown; task_id?: unknown } | null;
     // global 与 all 都是全部任务；显式空串沿用「全部待补译」历史约定，禁止把 global 当成某个任务 ID。
     const raw = body?.scope ?? body?.taskId ?? body?.task_id;
@@ -283,11 +284,11 @@ export function registerGlossaryTranslateRoutes({ app, storage, broadcast, helpe
       return { ok: false, error: errMsg(e) };
     }
   });
-  app.get('/glossary/translate-jobs/:jobId', { schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
+  app.get('/glossary/translate-jobs/:jobId', { schema: { tags: ['术语库'], summary: '查询术语翻译任务', params: pathParamsSchema('jobId') } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
     const job = getJob(String(req.params.jobId));
     if (!job) return { ok: false, error: 'job not found' };
     return { ok: true, job: { ...job, failures: job.failures.slice(0, 200) } };
   });
 
-  app.post('/glossary/translate-jobs/:jobId/cancel', { schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => cancelJob(String(req.params.jobId)));
+  app.post('/glossary/translate-jobs/:jobId/cancel', { schema: { tags: ['术语库'], summary: '取消术语翻译任务', params: pathParamsSchema('jobId') } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => cancelJob(String(req.params.jobId)));
 }

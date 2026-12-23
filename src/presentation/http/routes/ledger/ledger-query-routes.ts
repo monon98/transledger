@@ -15,7 +15,7 @@ export interface LedgerQueryRouteDeps {
 export function registerLedgerQueryRoutes({ app, storage }: LedgerQueryRouteDeps): void {
   // 未分页整表拉取护栏：超阈值任务拒绝整表回传（曾单次同步阻塞事件循环约 2.3s 并触发长 GC 停滞），调用方改走 paged=1
   const LEDGER_LEGACY_MAX_ROWS = 50000;
-  app.get('/ledger', { schema: { querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, paged: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' }, status: { type: 'string' }, sourceKeyword: { type: 'string' }, targetKeyword: { type: 'string' }, regex: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { taskId?: string; task_id?: string; paged?: string; page?: string; pageSize?: string; status?: string; sourceKeyword?: string; targetKeyword?: string; regex?: string } }>, reply: FastifyReply) => {
+  app.get('/ledger', { schema: { tags: ['账本'], summary: '查询账本词条', querystring: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, paged: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' }, status: { type: 'string' }, sourceKeyword: { type: 'string' }, targetKeyword: { type: 'string' }, regex: { type: 'string' } } } } }, async (req: FastifyRequest<{ Querystring: { taskId?: string; task_id?: string; paged?: string; page?: string; pageSize?: string; status?: string; sourceKeyword?: string; targetKeyword?: string; regex?: string } }>, reply: FastifyReply) => {
     const taskId = req.query?.taskId ?? req.query?.task_id;
     try {
       if (req.query?.paged === '1' && taskId) {

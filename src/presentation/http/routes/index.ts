@@ -108,7 +108,7 @@ export function registerRoutes(app: FastifyInstance, storage: Storage): RouteCon
   registerOpsRoutes({ app, storage, sanitizeName, safeOutputPath, setSetting, getRetentionDays, getEntryConcurrency });
 
 
-  app.get('/ws', { websocket: true }, (socket: WebSocket) => {
+  app.get('/ws', { websocket: true, schema: { tags: ['认证与系统'], summary: 'WebSocket 实时推送', description: '认证开启时先 POST /auth/ws-ticket 取一次性票据，再以 ?ticket= 握手；连接建立后立即收到 {type:\'hello\'}。' } }, (socket: WebSocket) => {
     try {
       wsClients.add(socket);
       socket.send(JSON.stringify({ type: 'hello' }));

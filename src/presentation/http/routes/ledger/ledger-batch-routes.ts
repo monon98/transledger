@@ -15,7 +15,7 @@ export interface LedgerBatchRouteDeps {
 }
 
 export function registerLedgerBatchRoutes({ app, storage }: LedgerBatchRouteDeps): void {
-  app.post('/ledger/batch-retranslate', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } }, includeManual: { type: 'boolean' } } } } }, async (req) => {
+  app.post('/ledger/batch-retranslate', { schema: { tags: ['账本'], summary: '批量标记需重译', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } }, includeManual: { type: 'boolean' } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown; includeManual?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
     const includeManual = body?.includeManual === true;
@@ -40,7 +40,7 @@ export function registerLedgerBatchRoutes({ app, storage }: LedgerBatchRouteDeps
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
-  app.post('/ledger/batch-keep-original', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
+  app.post('/ledger/batch-keep-original', { schema: { tags: ['账本'], summary: '批量人工保留原文', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
     let affected = 0;
@@ -67,7 +67,7 @@ export function registerLedgerBatchRoutes({ app, storage }: LedgerBatchRouteDeps
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   });
 
-  app.post('/ledger/batch-translated', { schema: { body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
+  app.post('/ledger/batch-translated', { schema: { tags: ['账本'], summary: '批量设为翻译完成', body: { type: 'object', required: ['entries'], properties: { entries: { type: 'array', items: { type: 'object', properties: { taskId: { type: 'string' }, task_id: { type: 'string' }, idx: { type: 'number' } } } } } } } }, async (req) => {
     const body = (req.body ?? null) as { entries?: unknown } | null;
     const entries = Array.isArray(body?.entries) ? body.entries : [];
     let affected = 0;

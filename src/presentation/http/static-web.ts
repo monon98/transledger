@@ -15,12 +15,13 @@ export function registerStaticWeb(app: FastifyInstance): void {
     }
     reply.code(404).send({ error: 'web app not found' });
   };
-  app.get('/', async (_req: FastifyRequest, reply: FastifyReply) => {
+  app.get('/', { schema: { tags: ['认证与系统'], summary: '跳转到 Web 管理界面', description: '302 重定向到 /ui。' } }, async (_req: FastifyRequest, reply: FastifyReply) => {
     reply.redirect('/ui', 302);
   });
-  app.get('/ui', serveWeb);
-  app.get('/app', serveWeb);
-  app.get('/web/*', { schema: { params: { type: 'object', properties: { '*': { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { '*': string } }>, reply: FastifyReply) => {
+  const webPageSchema = { tags: ['认证与系统'], summary: 'Web 管理界面', description: '返回 dist-web/index.html；未构建前端时 404 {error:\'web app not found\'}。' };
+  app.get('/ui', { schema: webPageSchema }, serveWeb);
+  app.get('/app', { schema: { ...webPageSchema, summary: 'Web 管理界面（兼容入口）' } }, serveWeb);
+  app.get('/web/*', { schema: { tags: ['认证与系统'], summary: 'Web 静态资源', description: '按路径返回 dist-web 下的前端资源，支持 ETag 与 304。', params: { type: 'object', properties: { '*': { type: 'string' } } } } }, async (req: FastifyRequest<{ Params: { '*': string } }>, reply: FastifyReply) => {
     const rel = String((req.params as { '*': string })['*'] || '').replace(/\.\./g, '');
     const webRoot = distWebRoot;
     const fp = path.resolve(webRoot, rel);

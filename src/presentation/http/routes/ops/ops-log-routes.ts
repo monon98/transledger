@@ -9,14 +9,14 @@ import { logSwallowed } from '../../../../infrastructure/logging/logger.js';
 
 export function registerOpsLogRoutes({ app }: { app: FastifyInstance }): void {
   // 日志：刷新确认接口保留兼容，不再为了“刷新”整文件数行；日志页直接 GET /logs 取最新数据。
-  app.post('/logs/refresh', async () => {
+  app.post('/logs/refresh', { schema: { tags: ['运行维护'], summary: '刷新日志（兼容确认）', description: '仅返回 {ok:true,refreshedAt} 确认，不读取或清理日志文件。' } }, async () => {
     return { ok: true, refreshedAt: Date.now() };
   });
 
   // /logs 查询结果缓存：键含全部参数，指纹为各文件 mtime+size，文件变化即失效；上限 32 条防内存膨胀
   const logsCache = new Map<string, { fp: string; result: unknown }>();
 
-  app.get('/logs', { schema: { querystring: { type: 'object', properties: { date: { type: 'string' }, limit: { type: 'string' }, offset: { type: 'string' }, q: { type: 'string' }, level: { type: 'string' }, tail: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { date?: string; limit?: string; offset?: string; q?: string; level?: string; tail?: string } }>) => {
+  app.get('/logs', { schema: { tags: ['运行维护'], summary: '查询运行日志', querystring: { type: 'object', properties: { date: { type: 'string' }, limit: { type: 'string' }, offset: { type: 'string' }, q: { type: 'string' }, level: { type: 'string' }, tail: { type: 'string' } } } } }, async (req: import('fastify').FastifyRequest<{ Querystring: { date?: string; limit?: string; offset?: string; q?: string; level?: string; tail?: string } }>) => {
     const date = req.query?.date;
     const hasPaging = req.query?.limit !== undefined || req.query?.offset !== undefined || date !== undefined || req.query?.q !== undefined || req.query?.level !== undefined || req.query?.tail !== undefined;
     const tail = req.query?.tail === '1' || req.query?.tail === 'true';

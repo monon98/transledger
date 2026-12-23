@@ -9,6 +9,7 @@ import type { Storage } from '../../../../infrastructure/storage/storage.js';
 import { countLedgerByTask } from '../../../../infrastructure/storage/repositories/ledger.js';
 import { validateAllEntries } from '../../../../application/quality/validate-all.js';
 import { childLogger, logSwallowed } from '../../../../infrastructure/logging/logger.js';
+import { pathParamsSchema } from '../../schemas/common.js';
 
 const log = childLogger('daemon');
 
@@ -43,23 +44,23 @@ export function registerLedgerValidateRoutes({ app, storage, broadcast }: Ledger
     const etaMs = j.status === 'running' && j.processed > 0 && j.total > j.processed ? Math.round((elapsedMs / j.processed) * (j.total - j.processed)) : null;
     return { jobId: j.id, taskId: j.taskId, status: j.status, processed: j.processed, total: j.total, startedAt: j.startedAt, finishedAt: j.finishedAt || undefined, elapsedMs, etaMs, summary: j.summary, error: j.error };
   };
-  app.get('/ledger/validate-all/current', async () => {
+  app.get('/ledger/validate-all/current', { schema: { tags: ['账本'], summary: '查询当前全量校验任务', description: '返回运行中或最近一次校验任务的进度与结果；空闲时返回 {status:\'idle\'}。' } }, async () => {
     const j = runningValidateJob ?? [...validateJobs.values()].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
     return j ? jobView(j) : { status: 'idle' };
   });
-  app.get('/ledger/validate-all/:jobId', async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
+  app.get('/ledger/validate-all/:jobId', { schema: { tags: ['账本'], summary: '查询全量校验任务进度', description: '返回 jobId、taskId、status、processed、total、etaMs、summary/error 等；不存在返回 {error:\'job not found\'}。', params: pathParamsSchema('jobId') } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
     const j = validateJobs.get(String(req.params?.jobId ?? ''));
     if (!j) return { error: 'job not found' };
     return jobView(j);
   });
-  app.post('/ledger/validate-all/:jobId/cancel', async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
+  app.post('/ledger/validate-all/:jobId/cancel', { schema: { tags: ['账本'], summary: '取消全量校验任务', description: '请求取消运行中的校验任务，返回 {ok:true,jobId,status}；任务不存在/已结束返回 {error} 或 {ok:false}。', params: pathParamsSchema('jobId') } }, async (req: FastifyRequest<{ Params: { jobId: string } }>) => {
     const j = validateJobs.get(String(req.params?.jobId ?? ''));
     if (!j) return { error: 'job not found' };
     if (j.status !== 'running') return { ok: false, error: 'already finished', status: j.status };
     j.cancelled = true;
     return { ok: true, jobId: j.id, status: j.status };
   });
-  app.post('/ledger/validate-all', { schema: { body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' }, async: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Body: { taskId?: unknown; async?: unknown } }>, reply: FastifyReply) => {
+  app.post('/ledger/validate-all', { schema: { tags: ['账本'], summary: '全量校验（同步或异步任务）', body: { type: 'object', required: ['taskId'], properties: { taskId: { type: 'string' }, async: { type: 'boolean' } }, additionalProperties: false } } }, async (req: FastifyRequest<{ Body: { taskId?: unknown; async?: unknown } }>, reply: FastifyReply) => {
     const body = (req.body ?? null) as { taskId?: unknown; async?: unknown } | null;
     const taskId = body?.taskId !== undefined ? String(body.taskId) : '';
     if (!taskId) return { error: 'taskId required' };
